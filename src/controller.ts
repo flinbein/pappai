@@ -67,8 +67,8 @@ export class Controller {
   hooks:ControllerHooks;
   private diagnosticSecrets=new Map<string,string[]>();
   private diagnostic(workerId:string,text:string) {
-    for (const secret of this.diagnosticSecrets.get(workerId) ?? []) text=text.replaceAll(secret,'[secret]');
-    return text;
+    return this.diagnosticSecrets.get(workerId)?.some(secret=>text.includes(secret))
+      ? 'Executor diagnostic contains a masked secret' : text;
   }
   private configs = new Map<string,Config>();
   private streams=new Map<MethodStream,{node:string;runner:string}>();
@@ -416,13 +416,13 @@ export class Controller {
         const job:Assignment = {...input,appId,...(worker.profileId && {profileId:worker.profileId}),runnerType:config.runnerType,mode:config.mode,
           holdFirst:!!worker.first,settings:{...config.settings,...(config.settings.env && {env:{...config.settings.env}})},
           sandbox:this.store.sandbox(appId),maxLifetimeMs:config.maxLifetimeMs};
+        if (this.hooks.launchSettings)
+          job.settings=this.hooks.launchSettings(appId,config.runnerType,{input:item.data,caller:item.from},item.method);
         const secrets=this.hooks.diagnosticSecrets?.(appId);
         if (secrets?.length) {
           this.diagnosticSecrets.set(worker.id,secrets);
           job.sensitiveSettings=true;
         }
-        if (this.hooks.launchSettings)
-          job.settings=this.hooks.launchSettings(appId,config.runnerType,{input:item.data,caller:item.from},item.method);
         if (worker.profileId) {
           job.profileMcpNetwork=this.store.profileMcpNetwork(app,job.sandbox?.network ?? true);
           const mcp=job.settings.mcp;

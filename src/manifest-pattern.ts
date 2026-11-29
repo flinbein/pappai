@@ -2,7 +2,7 @@ type JsonObject = Record<string, any>;
 export function record(value: unknown): value is JsonObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
-const pointer = {type:'string',pattern:'^(?:/(?:[^~]|~[01])*)*$'};
+const pointer = {type:'string',pattern:'^(?:/(?:[^~/]|~[01])*)*$'};
 export const patternDefinition = {anyOf:[
   {type:'string'},
   {type:'object',additionalProperties:false,required:['select','from'],
@@ -14,7 +14,7 @@ export const patternDefinition = {anyOf:[
       propertyNames:{type:'string',minLength:1,pattern:'^[^{}]+$'},additionalProperties:{$ref:'#/$defs/pattern'}}}},
 ]};
 function segments(path: string) {
-  if (typeof path!=='string' || !/^(?:\/(?:[^~]|~[01])*)*$/.test(path)) throw Error('Invalid Pattern JSON Pointer');
+  if (typeof path!=='string' || !/^(?:\/(?:[^~/]|~[01])*)*$/.test(path)) throw Error('Invalid Pattern JSON Pointer');
   return path ? path.slice(1).split('/').map(key=>key.replaceAll('~1','/').replaceAll('~0','~')) : [];
 }
 export type PatternSources = {configuration:JsonObject;options:JsonObject;parameters:JsonObject};
@@ -33,13 +33,14 @@ function selected(value:any,parts:string[]) {
 const maxBytes=1024*1024;
 export function resolvePattern(value:any,sources:PatternSources):string {
   const active=new Set<string>();
-  let work=0;
+  let work=0,steps=0;
   function limited(value:string) {
     work+=Buffer.byteLength(value);
     if (work>maxBytes*8 || Buffer.byteLength(value)>maxBytes) throw Error('Pattern expansion exceeds size limit');
     return value;
   }
   function evaluate(value:any,depth:number):string {
+    if (++steps>8192) throw Error('Pattern evaluation exceeds work limit');
     if (depth>48) throw Error('Pattern depth exceeded');
     if (typeof value==='string') return limited(value);
     if (!expression(value)) throw Error('Invalid Pattern');
@@ -101,10 +102,17 @@ export function validateOptionReferences(settings:any,options:JsonObject) {
     }
   }
   // Schema literals are data, even when a const or an example resembles a Pattern.
-  const {features,methods,...runtime}=settings;
+  function inspectCommand(command:any) {
+    if (!record(command)) return;
+    inspect(command.command,0);
+    if (Array.isArray(command.args)) for (const arg of command.args) inspect(arg,0);
+    if (record(command.env)) for (const v of Object.values(command.env)) inspect(v,0);
+  }
+  const {features,methods,rpc,...runtime}=settings;
+  inspectCommand(rpc);
   mapPatterns(runtime,p=>inspect(p,0));
   for (const feature of Object.values<any>(features ?? {}))
-    if (feature?.command) mapPatterns(feature.command,p=>inspect(p,0));
+    if (feature?.command) inspectCommand(feature.command);
   for (const method of Object.values<any>(methods ?? {})) {
     if (!record(method)) continue;
     const {inputSchema,outputSchema,...handler}=method;

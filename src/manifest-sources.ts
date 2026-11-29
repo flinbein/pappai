@@ -11,6 +11,13 @@ import { sandboxPrivateTmp } from './sandbox.ts';
 import type { NodeRecord, PermissionContext, Store } from './store.ts';
 import { callerFileView, type FileView } from './file-delegations.ts';
 
+function resolveCommand(command:any,expand:(pattern:any)=>string) {
+  return {command:expand(command.command),args:(command.args ?? []).map(expand),
+    ...(command.env && {env:Object.fromEntries(Object.entries(command.env).map(([key,value])=>[key,expand(value)]))})};
+}
+function unconfigured() {
+  return {configuration:'',run:{type:'unconfigured',settings:{features:{}}},executors:{mode:'oneShot'}};
+}
 type Source = {manifest: any} | {file: string; override?: any};
 type CallerFileAccess = {allows:(name:string,actual:string)=>boolean; mounts?:ReadonlyMap<string,number>};
 type Hooks = {
@@ -132,22 +139,39 @@ export class ManifestSources {
       configuration TEXT, runner TEXT, authority TEXT, options TEXT NOT NULL DEFAULT '{}') STRICT`);
     store.db.exec('CREATE TABLE IF NOT EXISTS manifest_sources(appId TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, source TEXT NOT NULL, allowLinks INTEGER NOT NULL) STRICT');
   }
-  private setAuthority(id:string,actor:string,context?:PermissionContext) {
+  private setAuthority(id:string,actor:string,context?:PermissionContext,explicit=false) {
     this.store.db.prepare(`INSERT INTO app_run_choices(appId,authority) VALUES(?,?)
-      ON CONFLICT(appId) DO UPDATE SET authority=excluded.authority`).run(id,JSON.stringify({actor,context}));
+      ON CONFLICT(appId) DO UPDATE SET authority=excluded.authority`).run(id,JSON.stringify({actor,context,explicit}));
   }
-  private authorizedPair(id:string,pair:RunPair) {
+  private authorizedPair(id:string,pair:RunPair,legacy=false) {
     const row=this.store.db.prepare('SELECT authority FROM app_run_choices WHERE appId=?').get(id);
-    if (!row?.authority) return false;
-    const {actor,context}=JSON.parse(String(row.authority));
+    if (!row?.authority) return legacy;
+    const {actor,context,explicit}=JSON.parse(String(row.authority));
+    if (legacy && !explicit) return true;
     return this.store.contextAllows(actor,context,id,'methods','$.app.runnerConfiguration.set',pair);
   }
   private storedOptions(id:string):StoredOptions {
     const row=this.store.db.prepare('SELECT options FROM app_run_choices WHERE appId=?').get(id);
     return JSON.parse(String(row?.options ?? '{}'));
   }
+  private retainSensitivity(id:string,declarations:any) {
+    const saved=this.storedOptions(id);
+    let changed=false;
+    for (const [key,local] of Object.entries(saved)) {
+      if (!local.secret && Object.hasOwn(declarations,key) && declarations[key].secret) {
+        local.secret=true;
+        changed=true;
+      }
+    }
+    if (changed) this.store.db.prepare('UPDATE app_run_choices SET options=? WHERE appId=?').run(JSON.stringify(saved),id);
+    return saved;
+  }
   diagnosticSecrets(id:string) {
-    return Object.values(this.storedOptions(id)).filter(entry=>entry.secret && entry.value).map(entry=>entry.value);
+    const values=Object.values(this.storedOptions(id)).filter(entry=>entry.secret && entry.value).map(entry=>entry.value);
+    const applied=this.store.get(id)?.manifest as any;
+    const env=applied?.run?.settings?.env;
+    for (const entry of Object.values<any>(env ?? {})) if (typeof entry?.secret==='string' && entry.secret) values.push(entry.secret);
+    return values;
   }
   private selected(id:string):RunPair|null {
     const row=this.store.db.prepare('SELECT configuration,runner FROM app_run_choices WHERE appId=?').get(id);
@@ -203,13 +227,20 @@ export class ManifestSources {
   }
   private namedApplied(id:string,raw:any,source:Source,canSelect=(pair:RunPair)=>this.authorizedPair(id,pair)) {
     validateNamedManifest(raw);
+    const applied=this.store.get(id)?.manifest as any;
+    if (!this.selected(id) && typeof applied?.run?.type==='string' && applied.configuration===undefined)
+      this.select(id,{configuration:'legacy',runner:applied.run.type});
+    this.retainSensitivity(id,raw.options ?? {});
     const pairs=this.matches(raw);
     let selected=this.selected(id);
     if (!selected && pairs.length===1 && canSelect(pairs[0])) {
       selected=pairs[0]; this.select(id,selected);
     }
     const found=selected && pairs.find(p=>p.runner===selected.runner && p.configuration===selected.configuration);
-    if (!found) return {configuration:'',run:{type:'unconfigured',settings:{features:{}}},executors:{mode:'oneShot'}};
+    if (!found) return unconfigured();
+    // Preserve the selection permit when a package subsequently presents the
+    // same names in legacy format.
+    this.store.db.prepare("UPDATE app_run_choices SET authority=json_set(authority,'$.explicit',json('true')) WHERE appId=? AND authority IS NOT NULL AND json_extract(authority,'$.explicit') IS NOT 1").run(id);
     const variant=raw.run[found.configuration];
     const contract=this.hooks.configurations?.().find(r=>r.name===found.runner);
     const settings=variant.settings;
@@ -241,13 +272,29 @@ export class ManifestSources {
     const config = prepare(candidate);
     if (!this.hooks.hasRunner(config.runnerType)) throw Error('Unknown runner type');
     this.hooks.validateSettings?.(config.runnerType,config.settings);
-    return candidate;
+    const pair={configuration:'legacy',runner:config.runnerType};
+    let selected=this.selected(id);
+    if (!selected) {
+      const applied=this.store.get(id)?.manifest as any;
+      // Keep the originally applied installation even if the package file
+      // changed while the controller was offline during an upgrade.
+      if (typeof applied?.run?.type==='string' && applied.configuration===undefined)
+        selected={configuration:'legacy',runner:applied.run.type};
+      else if (!applied?.run || (canSelect ?? ((p:RunPair)=>this.authorizedPair(id,p)))(pair)) selected=pair;
+      if (selected) this.select(id,selected);
+    }
+    return selected?.configuration==='legacy' && selected.runner===pair.runner ? candidate : unconfigured();
   }
   private execution(id:string,requireApplied=true) {
     const node=this.store.get(id);
     if (!node) throw Error('APP unavailable');
     const {raw,source}=this.raw(node);
     if (!namedManifest(raw)) {
+      const selected=this.selected(id);
+      if (!selected && typeof (node.manifest as any)?.configuration==='string') throw Error('Choose a compatible APP runner configuration');
+      if (selected && (selected.configuration!=='legacy' || selected.runner!==raw.run.type))
+        throw Error('Choose a compatible APP runner configuration');
+      if (selected && !this.authorizedPair(id,selected,true)) throw Error('Runner configuration permission revoked');
       if (requireApplied && !isDeepStrictEqual(raw,node.manifest)) throw Error('Manifest changed before launch');
       return {raw,source};
     }
@@ -260,7 +307,7 @@ export class ManifestSources {
     const applied=node.manifest as any;
     if (requireApplied && (applied.configuration!==selected.configuration || applied.run.type!==selected.runner ||
       !isDeepStrictEqual(variant,applied.template))) throw Error('Runner configuration changed; refresh the applied manifest');
-    const options=launchOptions(raw.options ?? {},this.storedOptions(id));
+    const options=launchOptions(raw.options ?? {},this.retainSensitivity(id,raw.options ?? {}));
     return {raw,source,selected,variant,options};
   }
   runtime(id:string,runner:string,parameters:{input:unknown;caller:string},method?:string) {
@@ -291,8 +338,8 @@ export class ManifestSources {
         runtime={...runtime,...(method ? {methods:{[method]:normalized}} : {events:normalized})};
       }
     }
-    const resolved=codex && variant.executors.mode==='oneShot' ? runtime :
-      mapPatterns(runtime,expand);
+    const resolved=runner==='process' ? (runtime && resolveCommand(runtime,expand)) :
+      codex && variant.executors.mode==='oneShot' ? runtime : mapPatterns(runtime,expand);
     if (Buffer.byteLength(JSON.stringify(resolved ?? {}))>1024*1024) throw Error('Resolved settings exceed size limit');
     if (runner==='process') {
       if (!resolved) throw Error('Process configuration has no RPC command');
@@ -308,7 +355,7 @@ export class ManifestSources {
     const feature=Object.hasOwn(settings.features ?? {},method) ? settings.features[method] : undefined;
     if (!feature?.command) return;
     const sources={configuration:settings,options:options ?? {},parameters};
-    const result=mapPatterns(feature.command,patternResolver(sources));
+    const result=resolveCommand(feature.command,patternResolver(sources));
     const argv=[result.command,...(result.args ?? [])];
     if (!argv[0] || Buffer.byteLength(JSON.stringify(result))>1024*1024 || [ ...argv,...Object.values(result.env ?? {}) ].some(v=>typeof v!=='string' || v.includes('\0')))
       throw Error('Invalid resolved command');
@@ -343,7 +390,7 @@ export class ManifestSources {
     this.watch(node.id,'file' in source ? this.file(node.id,source.file).path : undefined);
     const candidate=this.candidate(node.id,source,!!row.allowLinks,caller);
     this.reconcile(node,candidate,true);
-    if (candidate.run.type==='unconfigured') this.hooks.failed(node.id,'Choose a compatible APP runner configuration');
+    if (candidate.configuration==='') this.hooks.failed(node.id,'Choose a compatible APP runner configuration');
   }
   private watch(id: string, file?: string) {
     const old = this.watched.get(id);
@@ -426,8 +473,8 @@ export class ManifestSources {
       if (named) validateNamedManifest(raw);
       const pairs=this.matches(raw);
       if (method==='$.app.runnerConfiguration.list') return {handled:true,result:{pairs}};
-      if (method==='$.app.runnerConfiguration.get') return {handled:true,result:{selected:named ? this.selected(node.id) : pairs[0]}};
-      const saved=this.storedOptions(node.id), declarations=raw.options ?? {};
+      if (method==='$.app.runnerConfiguration.get') return {handled:true,result:{selected:this.selected(node.id) ?? (named ? null : pairs[0])}};
+      const declarations=raw.options ?? {}, saved=this.retainSensitivity(node.id,declarations);
       if (method==='$.app.options.get') return {handled:true,result:{options:optionState(declarations,saved)}};
       const db=this.store.db;
       db.exec('SAVEPOINT configure_app');
@@ -435,7 +482,7 @@ export class ManifestSources {
         if (method==='$.app.runnerConfiguration.set') {
           const pair=pairs.find(p=>p.configuration===data.configuration && p.runner===data.runner);
           if (!pair) throw Error('Incompatible runner configuration');
-          this.setAuthority(node.id,actor,context);
+          this.setAuthority(node.id,actor,context,true);
           this.select(node.id,pair);
         } else {
           if (method==='$.app.options.set') setOptions(declarations,saved,data.values);
@@ -489,7 +536,7 @@ export class ManifestSources {
       throw error;
     }
     this.watch(node.id,'file' in source ? this.file(node.id,source.file).path : undefined);
-    if (candidate.run.type==='unconfigured') this.hooks.failed(node.id,'Choose a compatible APP runner configuration');
+    if (candidate.configuration==='') this.hooks.failed(node.id,'Choose a compatible APP runner configuration');
     if (create) this.hooks.created?.(node.id);
     if (!create && changed) this.hooks.changed(node.id);
     return {handled:true,result:create ? {id:node.id} : {}};

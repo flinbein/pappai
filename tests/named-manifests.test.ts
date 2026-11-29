@@ -55,6 +55,39 @@ test('an empty APP can be configured and a selected pair survives ambiguity and 
   await call(id,'$.app.options.unset',{keys:['token']});
   await call(id,'$.lifecycle.start');
 });
+test('changing manifest formats retains the selected installation and requires a new choice',async t=>{
+  const {call,initialized}=setup(t);
+  await initialized;
+  const source={manifest:{options:{token:{type:'text'}},run:{main:fixture}}};
+  const {id}=await call('~','$.children.createApp',{name:'Pin formats',permissions:null,source});
+  await call(id,'$.app.manifest.set',{source:{manifest:{run:{type:'process',settings:{
+    command:process.execPath,cwd:process.cwd(),features:{}}},executors:{mode:'oneShot'}}}});
+  assert.deepEqual(await call(id,'$.app.runnerConfiguration.get'),{selected:{configuration:'main',runner:'process'}});
+  await assert.rejects(call(id,'$.lifecycle.start'),/compatible/);
+  await call(id,'$.app.runnerConfiguration.set',{configuration:'legacy',runner:'process'});
+  await call(id,'$.lifecycle.start');
+  await call(id,'$.lifecycle.stop');
+  await call(id,'$.app.manifest.set',{source});
+  assert.deepEqual(await call(id,'$.app.runnerConfiguration.get'),{selected:{configuration:'legacy',runner:'process'}});
+  await assert.rejects(call(id,'$.lifecycle.start'),/compatible/);
+});
+test('promoting a saved value to secret permanently masks its prior value',async t=>{
+  const {call,initialized}=setup(t);
+  await initialized;
+  const source=secret=>({manifest:{options:{token:{type:'text',secret}},run:{main:fixture}}});
+  const {id}=await call('~','$.children.createApp',{name:'Promote option',source:source(false)});
+  await call(id,'$.app.options.set',{values:{token:'private-value'}});
+  await call(id,'$.app.manifest.set',{source:source(true)});
+  await call(id,'$.app.manifest.set',{source:source(false)});
+  const state=(await call(id,'$.app.options.get')).options.token;
+  assert.equal(state.invalid,true);
+  assert.equal(state.secret,true);
+  assert.equal(state.value,undefined);
+  await assert.rejects(call(id,'$.lifecycle.start'),/option/);
+  await call(id,'$.app.manifest.set',{source:{manifest:{run:{}}}});
+  assert.equal((await call(id,'$.app.options.get')).options.token.secret,true);
+  assert.doesNotMatch(JSON.stringify(await call(id,'$.app.options.get')),/private-value/);
+});
 test('revoking the selector permit prevents a subsequent executor launch',async t=>{
   const {call,store,initialized}=setup(t);
   await initialized;
