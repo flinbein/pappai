@@ -221,6 +221,9 @@ test('migrated PROFILE terminal rules preserve ordered grants and denies until e
   assert.equal(migrated.allows(team,profile,'fixture.secret',{}),false);
   assert.equal(migrated.allows(team,profile,'fixture.status',{}),true);
   assert.equal(migrated.get(team)!.permissions!.some(rule=>'cli' in rule),false);
+  const inspected=migrated.manage('~',team,'$.permissions.get',{}).result;
+  assert.equal(inspected.migratedProfileMethods.length,2);
+  assert.equal(inspected.migratedProfileMethods[0].deny,true);
   assert.throws(()=>migrated.create('~','team',{name:'new',permissions:rules}),/Unsupported permission/);
   const result=migrated.manage('~',team,'$.permissions.set',{permissions:[{node:profile,methods:'fixture.secret'}]});
   assert.ok(result);

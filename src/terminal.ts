@@ -106,7 +106,7 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number) 
   refresh.unref();
   const timeout=setTimeout(abort,timeoutMs);
   const cleanup=()=>{ clearInterval(refresh); clearTimeout(timeout); context.signal.removeEventListener('abort',abort); };
-  stream.once('cancel',cleanup); stream.once('finished',cleanup);
+  stream.once('cancel',cleanup);
   async function start() {
     try {
       stream.check();
@@ -130,13 +130,14 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number) 
         let diagnostic='';
         child.stderr!.on('data',bytes=>{diagnostic=(diagnostic+bytes.toString()).slice(-2048);});
         child.on('error',error=>{diagnostic=error.message;});
-        try { await stream.bridge(child.stdout!,child.stdin!); }
+        try { await stream.bridge(child.stdout!,child.stdin!,profile ? undefined : method); }
         catch(error) { throw diagnostic ? Error(diagnostic) : error; }
       }
     } catch(error) {
       if (stream.life.signal.aborted) return;
-      if (!stream.accepted) {stream.emit('startFailed',(error as Error).message); stream.finish(1);}
-      else {try {await writeBytes(stream.output,packet(2,Buffer.from((error as Error).message)));} finally {stream.finish(1);} }
+      const message=kind==='command' ? 'APP stream command failed' : (error as Error).message;
+      if (!stream.accepted) {stream.emit('startFailed',message); stream.finish(1);}
+      else {try {await writeBytes(stream.output,packet(2,Buffer.from(message)));} finally {stream.finish(1);} }
     }
   }
   setImmediate(()=>void start().catch(()=>stream.cancel()));
@@ -231,7 +232,11 @@ async function response(context:TerminalContext,params:any,socket:Socket) {
       const run=runOptions({...params.run,tty:stream.mode==='terminal'});
       const {child}=launch({...context,signal:life},run,stream.cols,stream.rows,undefined,run);
       child.stderr!.resume(); child.on('error',()=>{});
-      await stream.bridge(child.stdout!,child.stdin!);
+      try {await stream.bridge(child.stdout!,child.stdin!);}
+      catch(error) {
+        if (stream.accepted) complete(undefined,error as Error);
+        throw error;
+      }
       complete(undefined);done(stream.result);return;
     }
     stream.accept('response');
@@ -364,8 +369,9 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
     const childEnv = {...command.env,
       ...(run?.appCommand && !sandbox && broker && {PAPPAI_RPC_SOCKET:broker.path}),
       ...(view.scratch && {PAPPAI_CLI_TMP: view.scratch.path})};
+    if (run?.appCommand && !view.allows(run.cwd)) throw Error('APP working directory is unavailable');
     const data = Buffer.from(JSON.stringify({...command, env: childEnv, ...(verifyMounts.length && {verifyMounts}),
-      ...(run && {tty:run.tty,reportStdinClosed:run.reportStdinClosed,cwd:view.allows(run.cwd) ? run.cwd : '/tmp'})}));
+      ...(run && {tty:run.tty,strictCwd:run.appCommand,reportStdinClosed:run.reportStdinClosed,cwd:view.allows(run.cwd) ? run.cwd : '/tmp'})}));
     if (data.length > 65536) throw Error('Terminal command is too long');
     const header = Buffer.alloc(8);
     header.writeUInt32BE(data.length);

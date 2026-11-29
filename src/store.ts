@@ -528,7 +528,10 @@ export class Store {
       if (data.profile!==null && (typeof data.profile!=='string' || this.get(data.profile)?.type!=='profile'))
         throw Error('Invalid APP profile');
       this.db.prepare('UPDATE nodes SET profile=? WHERE id=?').run(data.profile,id);
-    } else if (method==='$.permissions.get') result={permissions:node.permissions};
+    } else if (method==='$.permissions.get') {
+      const snapshot=this.db.prepare('SELECT rules FROM migrated_profile_methods WHERE node=?').get(id);
+      result={permissions:node.permissions,...(snapshot && {migratedProfileMethods:JSON.parse(String(snapshot.rules))})};
+    }
     else if(method==='$.permissions.set') {
       validatePermissions(data.permissions);
       changed=!isDeepStrictEqual(data.permissions,node.permissions) ||

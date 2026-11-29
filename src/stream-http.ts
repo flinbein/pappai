@@ -7,7 +7,7 @@ import {MethodStream,frames,writeBytes} from './method-stream.ts';
 type Binding={
   stream:MethodStream; owner:(req:IncomingMessage)=>boolean;
   upload:boolean; uploaded:boolean; download:boolean; downloaded:boolean;
-  response?:ServerResponse; attach:EventEmitter; lost:boolean;
+  response?:ServerResponse; uploadRequest?:IncomingMessage; attach:EventEmitter; lost:boolean;
 };
 export function streamHttp(user:(req:IncomingMessage,touch?:boolean,session?:string)=>string|null,address:URL) {
   const bindings=new Map<string,Binding>();
@@ -22,7 +22,7 @@ export function streamHttp(user:(req:IncomingMessage,touch?:boolean,session?:str
       if (req.method!=='POST' || req.headers.origin!==address.origin) {res.writeHead(403).end(); return true;}
       if (req.headers['content-type']?.split(';')[0]!=='application/octet-stream') {res.writeHead(415).end(); return true;}
       if (!binding.upload || binding.uploaded || !stream.inputReady || stream.inputEnded) {res.writeHead(409).end();return true;}
-      binding.uploaded=true;
+      binding.uploaded=true;binding.uploadRequest=req;
       try {
         for await (const chunk of req) {
           stream.check();
@@ -31,6 +31,7 @@ export function streamHttp(user:(req:IncomingMessage,touch?:boolean,session?:str
         }
         stream.endInput(!req.complete); res.writeHead(204).end();
       } catch {stream.endInput(true); res.destroy();}
+      finally {binding.uploadRequest=undefined;}
     } else {
       if (req.method!=='GET' || !binding.download || binding.downloaded) {res.writeHead(409).end();return true;}
       binding.downloaded=true;binding.response=res;
@@ -51,7 +52,7 @@ export function streamHttp(user:(req:IncomingMessage,touch?:boolean,session?:str
     bindings.set(id,binding);
     let pending=0,offered=false;
     const send=(value:object)=>{if(active()) ws.send(JSON.stringify(value));};
-    const cancel=()=>{binding.response?.destroy();binding.attach.emit('change');if(active())ws.close(1011);};
+    const cancel=()=>{binding.uploadRequest?.destroy();binding.response?.destroy();binding.attach.emit('change');if(active())ws.close(1011);};
     stream.once('cancel',cancel);
     const offer=async()=>{
       if (!offered) {offered=true;send({stdoutUrl:url+'/stdout'});}
@@ -62,7 +63,12 @@ export function streamHttp(user:(req:IncomingMessage,touch?:boolean,session?:str
     stream.once('started',program=>send({started:true,program,sandboxed:true}));
     stream.once('startFailed',error=>send({startFailed:true,error}));
     stream.once('stdinReady',()=>{if(binding.upload)send({stdinUrl:url+'/stdin'});});
-    stream.once('stdinClosed',()=>{if(binding.upload)send({stdinClosed:true});});
+    stream.once('stdinClosed',()=>{
+      if (binding.upload) {
+        send({stdinClosed:true});
+        if (!binding.uploadRequest?.complete) binding.uploadRequest?.destroy();
+      }
+    });
     ws.on('message',async(raw,binary)=>{
       try {
         stream.check();

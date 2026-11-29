@@ -86,7 +86,10 @@ def run():
         try:
             os.chdir(launch['cwd'])
         except (FileNotFoundError, NotADirectoryError, PermissionError):
-            pass  # Keep the fresh /tmp if the requested cwd isn't mounted.
+            if launch.get('strictCwd'):
+                status(error='APP working directory is unavailable', startFailed=True)
+                return
+            # A nested run may retain the fresh /tmp when the requested cwd is unavailable.
 
     # The write end closes on successful exec. A failed exec reports its error
     # here, independently of program output or a legitimate exit with code 127.

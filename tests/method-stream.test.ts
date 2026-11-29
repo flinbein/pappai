@@ -36,6 +36,8 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
   const app=store.create('~','app',{name:'Stream fixture',permissions:[],manifest:{
     run:{type:'process',settings:{command:'/usr/local/bin/node',args:['-e',worker],cwd:'/tmp',features:{
       rpc:feature,channels:{...feature,pipe:true},early:{...feature,pipe:true},queued:{...feature,pipe:true},
+      broken:{...feature,pipe:true,command:{command:{select:'/input/token',from:'parameters'}}},
+      geometry:{...feature,terminal:true,command:{command:'sh',args:['-c','read value; stty size; exit 9']}},
       binary:{...feature,schema,terminal:true,pipe:true,command:{command:'sh',args:['-c','cat; printf "%s" "$LABEL" >&2'],
         env:{LABEL:{select:'/input/label',from:'parameters'}}}},
     }}},executors:{mode:'persistent'}}}).id;
@@ -52,6 +54,42 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
     assert.deepEqual(response.stdout,Buffer.alloc(262144));
     assert.equal(response.stderr.toString(),label);
   }
+  const secret='fixture-private-executable';
+  await assert.rejects(exec('pappai',['cli','--pipe',app,'broken',JSON.stringify({token:secret})]),(error:any)=>{
+    assert.match(error.stderr,/APP stream command failed/);assert.equal(error.stderr.includes(secret),false);return true;
+  });
+  const agentCode=`
+    const lines=require('node:readline').createInterface({input:process.stdin})[Symbol.asyncIterator]();
+    const send=msg=>process.stdout.write(JSON.stringify(msg)+'\\n');
+    (async()=>{
+      const job=JSON.parse((await lines.next()).value);
+      let seq=0;
+      const rpc=async(method,params)=>{
+        send({id:'request'+(++seq),method,params});
+        const msg=JSON.parse((await lines.next()).value);
+        if(msg.error)throw Error(msg.error.message);
+        return msg.result;
+      };
+      try {
+        const {id}=await rpc('stream.open',{node:job.data.node,method:'geometry',mode:'terminal'});
+        await rpc('stream.resize',{id,cols:99,rows:31});
+        await rpc('stream.write',{id,data:Buffer.from('check\\n').toString('base64')});
+        let output='';
+        while(true) {
+          const frame=await rpc('stream.read',{id});
+          if ('exitCode' in frame) {send({id:job.id,result:{output,exit:frame.exitCode}});break;}
+          output+=Buffer.from(frame.data,'base64').toString();
+        }
+      } catch(e) {send({id:job.id,error:e.message});}
+      process.exit(0);
+    })();`;
+  const agent=store.create('~','app',{name:'Stream caller',permissions:[{node:app,methods:'geometry'}],manifest:{
+    run:{type:'process',settings:{command:'/usr/local/bin/node',args:['-e',agentCode],cwd:'/tmp',features:{test:feature}}},
+    executors:{mode:'oneShot'}}}).id;
+  store.setStatus(agent,'working');
+  const geometry=await controller.call(user,{node:agent,method:'test',data:{node:app},timeoutMs:10000});
+  assert.match(geometry.output,/31 99/);
+  assert.equal(geometry.exit,9);
   assert.deepEqual(JSON.parse((await exec('pappai',['cli','--pipe',app,'early'])).stdout),{early:true});
   const delegated=await exec('sh',['-c','printf "a\\000b" | pappai cli --pipe "$1" queued','sh',app],{encoding:'buffer'});
   assert.deepEqual(delegated.stdout,Buffer.from([97,0,98]));
@@ -105,3 +143,48 @@ test('WebSocket-owned HTTP channels transfer raw bytes once and reject a foreign
   assert.equal((await closed)[0],1000); await Promise.all([upload,download]);
   assert.equal(exit,0);assert.ok(upload && download);
 });
+
+for (const scenario of ['empty','partial','cancel-download','disconnect'] as const) {
+  test('download lifecycle '+scenario,{timeout:10000}, async t=>{
+    const origin=new URL('http://localhost');
+    const http=streamHttp(()=> 'owner',origin);
+    const stream=new MethodStream('pipe',100,40,()=>{});
+    const server=createServer((req,res)=>{void http.handle(req.url!,req,res);});
+    const wss=new WebSocketServer({server});
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    const base='http://127.0.0.1:'+(server.address() as AddressInfo).port;
+    t.after(()=>{wss.close();server.closeAllConnections();server.close();});
+    wss.on('connection',(ws,req)=>{
+      void http.relay(req,ws,stream,'keyboard','download').catch(()=>{});
+      stream.accept('test');
+      if (scenario==='empty') stream.finish(0);
+      else void writeBytes(stream.output,packet(1,Buffer.alloc(1024)));
+    });
+    const ws=new WebSocket(base.replace('http:','ws:'));
+    const closed=once(ws,'close');
+    let transferred:Promise<void>|undefined;
+    ws.on('message',raw=>{
+      const info=JSON.parse(raw.toString());
+      if (info.stdoutUrl) transferred=(async()=>{
+        const response=await fetch(base+info.stdoutUrl);
+        if (scenario==='empty') {assert.equal((await response.arrayBuffer()).byteLength,0);return;}
+        const reader=response.body!.getReader();
+        const chunk=await reader.read();
+        assert.equal(chunk.value!.length,1024);
+        if (scenario==='partial') {
+          stream.finish(7);
+          await assert.rejects(reader.read());
+        } else if (scenario==='disconnect') {
+          ws.terminate();
+          await assert.rejects(reader.read());
+          assert.equal(stream.life.signal.aborted,true);
+        } else {
+          await reader.cancel();
+          await writeBytes(stream.output,packet(1,Buffer.alloc(65536)));
+          stream.finish(0);
+        }
+      })();
+    });
+    await closed;assert.ok(transferred);await transferred;
+  });
+}

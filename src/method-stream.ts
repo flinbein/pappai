@@ -53,6 +53,7 @@ export class MethodStream extends EventEmitter {
   }
   accept(program:string) {
     this.check();
+    if (this.result!==undefined) throw Error('Stream already finished');
     if (!this.accepted) { this.accepted=true; this.emit('started',program); }
   }
   ready() { if (!this.inputReady) { this.inputReady=true; this.emit('stdinReady'); } }
@@ -69,7 +70,7 @@ export class MethodStream extends EventEmitter {
     this.life.abort(); this.endInput(true);
     this.input.destroy(); this.output.destroy(); this.emit('cancel');
   }
-  async bridge(source:Readable,sink:Writable) {
+  async bridge(source:Readable,sink:Writable,publicProgram?:string) {
     const resize=()=>{
       if (this.mode!=='terminal' || sink.destroyed) return;
       const dimensions=Buffer.alloc(4); dimensions.writeUInt16BE(this.rows); dimensions.writeUInt16BE(this.cols,2);
@@ -90,7 +91,7 @@ export class MethodStream extends EventEmitter {
           const msg=JSON.parse(frame.data.toString());
           if (msg.error) throw Error(msg.error);
           if (msg.stdinClosed) { this.endInput(false,true); continue; }
-          if (msg.started) { this.accept(msg.program); this.ready(); resize(); void pump().catch(()=>this.endInput(true)); }
+          if (msg.started) { this.accept(publicProgram ?? msg.program); this.ready(); resize(); void pump().catch(()=>this.endInput(true)); }
           else if (Number.isInteger(msg.exitCode)) { this.finish(msg.exitCode); return; }
           else throw Error('Invalid stream status');
         } else {
