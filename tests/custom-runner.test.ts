@@ -13,7 +13,7 @@ test('a registered IPC runner validates and receives its own settings without pr
   const entrypoint = join(install,'adapter.cjs');
   const settingsSchema={type:'object',properties:{prefix:{type:'string'}},required:['prefix'],additionalProperties:false};
   writeFileSync(entrypoint,`
-    process.send({type:'runnerReady',payload:{methods:{version:{description:'Runner version'}},settingsSchema:${JSON.stringify(settingsSchema)}}});
+    process.send({type:'runnerReady',payload:{runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},methods:{version:{description:'Runner version'}},settingsSchema:${JSON.stringify(settingsSchema)}}});
     process.on('message', msg=>{
       if(msg.type==='runnerCall') return process.send({type:'runnerReply',payload:{id:msg.id,result:process.env.PAPPAI_RUNNER_NAME}});
       if (msg.type==='close') return process.disconnect();
@@ -50,7 +50,7 @@ test('a registered IPC runner validates and receives its own settings without pr
   await assert.rejects(call('~','$.runners.restart',{name:'prepend',entrypoint:broken}),/readiness/);
   assert.equal(await call('~','runners.prepend.version',{}),'prepend');
   const replacement=join(install,'replacement.cjs');
-  writeFileSync(replacement,`process.send({type:'runnerReady',payload:{}});process.on('message',m=>{if(m.type==='close')process.disconnect()})`);
+  writeFileSync(replacement,`process.send({type:'runnerReady',payload:{runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},}});process.on('message',m=>{if(m.type==='close')process.disconnect()})`);
   await call('~','$.runners.restart',{name:'prepend',entrypoint:replacement});
   assert.equal((await call('~','$.runners.list',{})).find(r=>r.name==='prepend').previousEntrypoint,entrypoint);
   await call('~','$.runners.restart',{name:'prepend',entrypoint});
@@ -61,7 +61,7 @@ test('a registered IPC runner validates and receives its own settings without pr
   assert.equal(existsSync(install),false);
   assert.equal(service.store.get(id)?.status,'error');
   mkdirSync(install);
-  writeFileSync(entrypoint,`process.send({type:'runnerReady',payload:{}});process.on('message',m=>{
+  writeFileSync(entrypoint,`process.send({type:'runnerReady',payload:{runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},}});process.on('message',m=>{
     if (m.type==='close')return process.disconnect();
     if (m.type==='dispatch'){const {id,appId}=m.job;process.send({type:'reply',payload:{id,appId,result:'reinstalled'}})}
   });`);
@@ -103,7 +103,7 @@ test('registered profile host reads an input through the actual caller file view
         ...(msg.error ? {error:msg.error} : {result:{bytes:Buffer.from(msg.content,'base64').length}})}});
     });
     process.send({type:'profileMethods',payload:{methods:['check']}});
-    process.send({type:'runnerReady',payload:{}});
+    process.send({type:'runnerReady',payload:{runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},}});
   `);
   const db=new DatabaseSync(':memory:');
   const service=createService({db,origin:'http://localhost',runnerRoot:dir});

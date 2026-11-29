@@ -12,7 +12,7 @@ import { WebSocket } from 'ws';
 import { createService } from '../src/server.ts';
 import { cliLaunchPlan } from '../src/runner-installation.ts';
 
-test('PROFILE CLI discovery, separate permits and interactive credential import', {timeout:30_000}, async t=>{
+test('PROFILE CLI discovery, method permits and interactive credential import', {timeout:30_000}, async t=>{
   const root=mkdtempSync(join(tmpdir(),'pappai-profile-cli-'));
   const directory=join(root,'fixture');
   mkdirSync(directory);
@@ -36,7 +36,7 @@ test('PROFILE CLI discovery, separate permits and interactive credential import'
       if(msg.type==='profileFile') send('profileReply',msg.error ? {error:msg.error} : {result:{configured:Buffer.from(msg.content,'base64').toString()==='synthetic'}});
     });
     process.send({type:'profileMethods',payload:{methods:['setup']}});
-    process.send({type:'runnerReady',payload:{profileCli:{authorize:${JSON.stringify(declaration)}}}});
+    process.send({type:'runnerReady',payload:{runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},profileCli:{authorize:${JSON.stringify(declaration)}}}});
   `);
   const db=new DatabaseSync(':memory:');
   const origin='http://localhost';
@@ -48,9 +48,9 @@ test('PROFILE CLI discovery, separate permits and interactive credential import'
   await controller.call(admin.id,{node:'~',method:'$.runners.add',data:{name:'fixture',entrypoint}});
   const cli='fixture.authorize';
   const help=controller.help(admin.id,{node:profile,features:cli,doc:true,schema:true});
-  assert.deepEqual(help[cli],{type:'cli',...declaration});
-  await assert.rejects(controller.call(admin.id,{node:profile,method:cli,data:{}}),/unavailable/);
-  const user=store.create('~','user',{name:'Operator',email:'operator@example.test',permissions:[{node:profile,methods:true}]}).id;
+  assert.deepEqual(help[cli],{type:'method',terminal:true,...declaration});
+  await assert.rejects(controller.call(admin.id,{node:profile,method:cli,data:{}}),/requires a stream/);
+  const user=store.create('~','user',{name:'Operator',email:'operator@example.test',permissions:[{node:profile,methods:'fixture.setup'}]}).id;
   store.setStatus(user,'working');
   await assert.rejects(runner.prepareCli(user,profile,cli,{}),/Permission denied/);
   await controller.call(admin.id,{node:user,method:'$.permissions.set',data:{permissions:[

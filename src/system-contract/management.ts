@@ -19,8 +19,8 @@ export const children = {
     'Supply a display name and a unique email address. For example, {"name":"Jo","email":"jo@example.org"}. Omitted permissions default to []. Start the account with $.lifecycle.start to allow sign-in.',
     object({...child, email: string}, ['name', 'email']), created),
   '$.children.createApp': method('Create a stopped APP with a manifest source.',
-    'Supply a display name and source. Pass {"file":"/workspace/jobs/manifest.json"} as source to use a file the APP can read. Alternatively supply {"manifest":...} with a complete inline manifest. The controller validates the manifest, runner and optional profile or HTTP name before returning the APP ID. Omitted permissions default to [].',
-    object({...child, source, profile: either(id, nil), httpName: either(httpName, nil)}, ['name', 'source']), created),
+    'Supply a display name. Omit the source to configure the stopped APP later. Pass {"file":"/workspace/jobs/manifest.json"} as source to use a file the APP can read. Alternatively supply {"manifest":...} with a complete inline manifest. The controller validates the manifest, runner and optional profile or HTTP name before returning the APP ID. Omitted permissions default to [].',
+    object({...child, source, profile: either(id, nil), httpName: either(httpName, nil)}, ['name']), created),
   '$.children.createProfile': method('Create a stopped authorization profile.',
     'Supply a name and optionally an ordered scope array and permissions. For example, {"name":"Build login","scope":["build-team/&"]}. Both lists default to []. Configure its runner connection on the new PROFILE. Start the profile to allow matching APPs to use it.',
     object({...child, scope}, ['name']), created),
@@ -28,7 +28,7 @@ export const children = {
 
 const registration = object({
   name: runnerName, entrypoint: either(string, nil), previousEntrypoint: either(string, nil),
-  enabled: boolean, available: boolean, settingsSchema: schemaValue,
+  enabled: boolean, available: boolean, runConfigurationSchema:schemaValue, settingsSchema: schemaValue,
   source: object({type: {enum: ['git', 'npm']}, spec: string, ref: string}, ['type', 'spec']),
 }, ['name', 'entrypoint', 'previousEntrypoint', 'enabled', 'available']);
 const installation = object({name: runnerName});

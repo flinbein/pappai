@@ -1,5 +1,6 @@
 // These schemas describe the JSON values exchanged by system calls and events.
 // Settings specific to a runner are checked against its registered settings schema.
+import { namedManifestSchema } from '../manifest-options.ts';
 export type Schema = Record<string, unknown> | boolean;
 export const string = {type: 'string'};
 export const boolean = {type: 'boolean'};
@@ -53,11 +54,12 @@ const executorOptions = {
   idleTimeoutMs: either(duration, nil), maxRestarts: {type: 'integer', minimum: 0, maximum: 10},
 };
 const mode = {enum: ['oneShot', 'persistent']};
-export const manifest = object({
+const legacyManifest = object({
   run: object({type: runnerName, settings: {type: 'object', description: 'Settings and application features declared by this runner.'}}),
   executors: object({mode, ...executorOptions}, ['mode']),
   subscriptions: manifestSubscriptions,
 }, ['run', 'executors']);
+export const manifest = either(legacyManifest,namedManifestSchema);
 const environment = {
   type: 'object', additionalProperties: either(string, nil, object({secret: either(string, {const: true})})),
 };

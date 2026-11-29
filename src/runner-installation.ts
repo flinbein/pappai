@@ -33,10 +33,26 @@ export function preparedRelease(directory:string,entrypoint:string|null) {
 }
 
 export type RunnerMethod = {type:'method';version:string;description:string;schema?:{input?:unknown;output?:unknown}};
-export type ProfileCli = {type:'cli';version:string;description:string;doc?:string;schema?:{input?:unknown}};
+export type ProfileCli = {type:'method';terminal:true;version:string;description:string;doc?:string;schema?:{input?:unknown}};
 const featureName=/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$/;
 function record(value:unknown):value is Record<string,unknown> {
   return value!==null && typeof value==='object' && !Array.isArray(value);
+}
+function closedVariant(schema:unknown):boolean {
+  if (!record(schema)) return false;
+  if (schema.type==='object' && schema.additionalProperties===false) return true;
+  return ['oneOf','anyOf'].some(key=>Array.isArray(schema[key]) && schema[key].length && schema[key].every(closedVariant));
+}
+function validateObjects(schema:any) {
+  if (!record(schema)) return;
+  if (schema.type==='object' && schema.properties && !schema.oneOf && !schema.anyOf &&
+      schema.additionalProperties!==false && !record(schema.additionalProperties))
+    throw Error('Runner schema must close objects with declared fields');
+  for (const key of ['properties','patternProperties','$defs','dependentSchemas'])
+    if (record(schema[key])) for (const child of Object.values(schema[key])) validateObjects(child);
+  for (const key of ['allOf','oneOf','anyOf','prefixItems'])
+    if (Array.isArray(schema[key])) for (const child of schema[key]) validateObjects(child);
+  for (const key of ['additionalProperties','items','if','then','else','not']) validateObjects(schema[key]);
 }
 export function runnerContract(payload:any) {
   if (!payload || typeof payload!=='object' || Array.isArray(payload) ||
@@ -50,10 +66,17 @@ export function runnerContract(payload:any) {
     for (const schema of Object.values(method.schema ?? {})) compilePolicySchema(schema);
     methods.set(name,{type:'method',version:method.version ?? '1',description:method.description,schema:method.schema});
   }
+  const runConfigurationSchema=payload.runConfigurationSchema;
+  if (!closedVariant(runConfigurationSchema))
+    throw Error('Runner requires a strict runConfigurationSchema for a complete variant');
+  validateObjects(runConfigurationSchema);
+  compilePolicySchema(runConfigurationSchema);
+  if (payload.persistentFeatures!==undefined && !record(payload.persistentFeatures)) throw Error('Invalid persistent features');
   if (payload.settingsSchema!==undefined) compilePolicySchema(payload.settingsSchema);
   const profileCli=new Map<string,ProfileCli>();
   if (payload.profileCli!==undefined && !record(payload.profileCli)) throw Error('Invalid PROFILE CLI declaration');
-  for (const [name,value] of Object.entries(payload.profileCli ?? {})) {
+  if (payload.profileTerminalMethods!==undefined && !record(payload.profileTerminalMethods)) throw Error('Invalid PROFILE terminal declaration');
+  for (const [name,value] of Object.entries({...payload.profileCli,...payload.profileTerminalMethods})) {
     if (profileCli.size>=128 || !featureName.test(name) || !record(value) || typeof value.description!=='string' ||
         (value.version!==undefined && (typeof value.version!=='string' || !value.version)) ||
         (value.doc!==undefined && typeof value.doc!=='string') ||
@@ -61,9 +84,9 @@ export function runnerContract(payload:any) {
       throw Error('Invalid PROFILE CLI feature');
     const {schema,description,doc,version}=value;
     if (schema?.input!==undefined) compilePolicySchema(schema.input);
-    profileCli.set(name,{type:'cli',description,version:version ?? '1',doc,schema});
+    profileCli.set(name,{type:'method',terminal:true,description,version:version ?? '1',doc,schema});
   }
-  return {methods,profileCli,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
+  return {methods,profileCli,runConfigurationSchema,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
 }
 
 // Only files in this administrator-installed runner's directory may become private mounts.

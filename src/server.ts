@@ -36,10 +36,13 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
   const auth = createAuth(db, origin);
   initTempRoot();
   const runner = new RunnerRegistry(store,runnerRoot);
+  store.profileTerminal=method=>runner.profileCliFeatures().has(method);
   const files = new FileDelegations(store);
   const sockets = new AppHttpSockets();
   let sources: ManifestSources;
   const controller = new Controller(store, runner, {
+    diagnosticSecrets:id=>sources.diagnosticSecrets(id),
+    launchSettings:(...args)=>sources.runtime(...args),
     executorStart(job) {
       const codex=runner.isCodex(job.runnerType ?? 'process');
       const fileSocket=files.socketFor(job.id,job.appId,codex);
@@ -48,11 +51,12 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
         if (job.sandbox) (job.runtimeMounts ??= []).push({source:fileSocket,target:destination,readonly:true});
         job.settings={...job.settings,env:{...job.settings.env,PAPPAI_FILES_SOCKET:job.sandbox ? destination : fileSocket}};
       }
-      if (job.runnerType==='process' && job.sandbox && process.platform==='linux') {
+      if (job.runnerType==='process' && process.platform==='linux') {
         const view=files.executorView(job.id);
         if (!view) throw Error('Missing executor file view');
         const source=terminals.executorSocket(job.id,job.appId,view,()=>controller.isCurrentExecutor(job.appId,job.id));
-        (job.runtimeMounts ??= []).push({source,target:'/run/pappai/terminal.sock',readonly:true});
+        if (job.sandbox) (job.runtimeMounts ??= []).push({source,target:'/run/pappai/terminal.sock',readonly:true});
+        else job.settings={...job.settings,env:{...job.settings.env,PAPPAI_RPC_SOCKET:source}};
       }
       if (job.runnerType==='process' && job.mode==='persistent' && store.get(job.appId)?.httpName && store.hasHttp(job.appId)) sockets.start(job);
     },
@@ -66,7 +70,9 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     },
     callOpened:files.callOpened.bind(files), callAssigned:files.callAssigned.bind(files),
     callClosed:files.callClosed.bind(files), unfinished:files.unfinished.bind(files),
-    executorRequest:files.executorRequest.bind(files),
+    executorRequest:(id,app,method,params)=>method.startsWith('stream.')
+      ? terminals.agentRequest(id,app,method,params,()=>controller.isCurrentExecutor(app,id))
+      : files.executorRequest(id,app,method,params),
     executorView:id=>files.executorView(id),
     manifestChanged:id=>sources.manifestChanged(id), beforeRestart:id=>sources.applyPending(id),
     profileFeatures:()=>runner.profileFeatures(),
@@ -81,9 +87,11 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       if (registry.handled) return registry;
       if (method==='$.user.recovery.send' && node.type==='user')
         return {handled:true,result:auth.requestMail(actor,node.id,context)};
-      if((method==='$.lifecycle.start' || method==='$.app.forceStart') && node.type==='app' && !runner.available((node.manifest as any)?.run?.type))
+      const managed=sources.system(actor,node,method,data,context,callerView);
+      if (managed.handled) return managed;
+      if((method==='$.lifecycle.start' || method==='$.app.forceStart') && node.type==='app' && !runner.available((store.get(node.id)?.manifest as any)?.run?.type))
         throw Error('Runner unavailable');
-      return sources.system(actor,node,method,data,context,callerView);
+      return managed;
     },
   });
   runner.setProfileReader((actor,path,worker,view,context)=>{
@@ -92,6 +100,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     return files.readProfileFile(actor,path,worker,view,context);
   });
   sources = new ManifestSources(store,{
+    configurations:()=>runner.configurations(),
     validateSettings:(name,settings)=>runner.validateSettings(name,settings),
     hasRunner:name=>runner.has(name), isPersistentRunning:id=>controller.isPersistentRunning(id),
     apply:(id,manifest)=>controller.applyManifest(id,manifest),
@@ -99,7 +108,8 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     changed:id=>controller.emitSystem(id,'$.app.manifest.sourceChanged',{},id),
     created:id=>controller.nodeCreated(id,'stopped'),
   });
-  runner.on('restarted',name=>controller.runnerRestarted(name));
+  runner.on('restarted',name=>{ sources.restore(); controller.runnerRestarted(name); });
+  runner.on('configurationsChanged',()=>sources.restore());
   const initialized=runner.initialized.then(()=>{
     sources.restore();
     controller.emitSystem('~','$.workspace.init',{});
@@ -145,6 +155,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
         if (apiPath === '/auth/logout') { terminals.checkSessions(); events.checkSessions(); }
         return;
       }
+      if (await terminals.http(path,req,res)) return;
       if (path === '/files' || path.startsWith('/files/')) {
         const actor=auth.user(req);
         if(!actor) { res.writeHead(401).end(); return; }
@@ -201,6 +212,11 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
   });
   const terminals = attachTerminals(server, address, store, auth.user, {
     prepareCli:runner.prepareCli.bind(runner),
+    track:controller.trackStream.bind(controller),
+    feature:controller.streamFeature.bind(controller),
+    command:(node,method,parameters)=>sources.streamCommand(node,method,parameters),
+    queue:controller.queueStream.bind(controller),
+    response:controller.responseStream.bind(controller),
     rpc:async (actor,method,params,view,signal,context)=>{
       if (method==='me') {
         if (context) store.validateContext(actor,context);

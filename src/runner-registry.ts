@@ -1,3 +1,4 @@
+import { processRunConfigurationSchema } from './manifest.ts';
 import type { FileView } from './file-delegations.ts';
 import { EventEmitter } from 'node:events';
 import { existsSync, renameSync, rmSync } from 'node:fs';
@@ -32,17 +33,12 @@ export class RunnerRegistry extends EventEmitter {
     return features;
   }
   async prepareCli(actor:string,node:string,method:string,input:unknown,signal?:AbortSignal) {
-    const permitted=()=>this.store.allowsCli(actor,node,method,input);
+    const permitted=()=>this.store.allows(actor,node,method,input);
     if (!permitted()) throw Error('Permission denied');
     const [name,...parts]=method.split('.');
     const key=parts.join('.');
     const host=this.hosts.get(name), feature=this.profileCliFeatures().get(method);
     if (this.store.get(node)?.type!=='profile' || !feature || !host) throw Error('CLI feature unavailable');
-    if (!input || typeof input!=='object' || Array.isArray(input) || Object.keys(input).some(k=>k!=='args' && k!=='env') ||
-        ('args' in input && (!Array.isArray(input.args) || input.args.some(arg=>typeof arg!=='string' || arg.includes('\0')))) ||
-        ('env' in input && (!input.env || typeof input.env!=='object' || Array.isArray(input.env) ||
-          Object.entries(input.env).some(([k,v])=>!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v!=='string' || v.includes('\0')))))
-      throw Error('Expected CLI arguments and environment');
     if (feature.schema?.input!==undefined && !compilePolicySchema(feature.schema.input)(input))
       throw Error('CLI input does not match schema');
     const reply=await host.adminCall('@cli.prepare',{feature:key,node,input},signal,15_000);
@@ -93,6 +89,13 @@ export class RunnerRegistry extends EventEmitter {
     const row=this.store.db.prepare('SELECT schema FROM runner_settings_schemas WHERE name=?').get(name);
     if (row && !compilePolicySchema(JSON.parse(String(row.schema)))(settings))
       throw Error('Settings do not match registered runner schema');
+  }
+  configurations() {
+    return this.entries().filter(entry=>this.available(entry.name)).flatMap(({name})=>{
+      const contract=this.contracts.get(name);
+      const schema=name==='process' ? processRunConfigurationSchema : contract?.runConfigurationSchema;
+      return schema ? [{name,schema,persistentFeatures:contract?.persistentFeatures,kind:contract?.kind}] : [];
+    });
   }
   available(name:string) { return this.hosts.has(name) && !this.busy.has(name); }
   get pid() { return this.hosts.get('process')?.pid; }
@@ -209,7 +212,8 @@ export class RunnerRegistry extends EventEmitter {
     if(op==='list') return entries.map(entry=>{
       const row=this.store.db.prepare('SELECT schema FROM runner_settings_schemas WHERE name=?').get(entry.name);
       const source=entry.managed && preparedRelease(join(this.root,entry.name),entry.entrypoint)?.source;
-      return {name:entry.name,entrypoint:entry.entrypoint,enabled:!!entry.enabled,available:this.available(entry.name),
+      const declaration=this.configurations().find(runner=>runner.name===entry.name);
+      return {name:entry.name,...(declaration && {runConfigurationSchema:declaration.schema}),entrypoint:entry.entrypoint,enabled:!!entry.enabled,available:this.available(entry.name),
         previousEntrypoint:entry.previousEntrypoint,...(source && {source}),...(row && {settingsSchema:JSON.parse(String(row.schema))})};
     });
     const {name}=data;
@@ -226,7 +230,7 @@ export class RunnerRegistry extends EventEmitter {
       const work=()=>{ authorize(); return this.change(op,name,entry,data.entrypoint); };
       if (entry?.managed || op==='add' || data.entrypoint!==undefined) return await withRunnerLock(this.root,name,work);
       return await work();
-    } finally { this.busy.delete(name); }
+    } finally { this.busy.delete(name); this.emit('configurationsChanged'); }
   }
   private async change(op:string,name:string,entry:Entry|undefined,path:unknown) {
     const db=this.store.db;

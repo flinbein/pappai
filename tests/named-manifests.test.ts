@@ -1,0 +1,108 @@
+import assert from 'node:assert/strict';
+import {copyFileSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import test from 'node:test';
+import {createService} from '../src/server.ts';
+import {resolvePattern} from '../src/manifest-pattern.ts';
+import {Store} from '../src/store.ts';
+
+const fixture={settings:{cwd:process.cwd(),rpc:{command:process.execPath,args:['-e',
+  "process.stdin.once('data',chunk=>{const m=JSON.parse(chunk);console.log(JSON.stringify({id:m.id,result:process.env.TEST_VALUE}))})"],
+  env:{TEST_VALUE:{select:'/token',from:'options'}}},features:{read:{type:'method',version:'1',description:'Read'}}},
+  executors:{mode:'oneShot'}};
+function setup(t,filename=':memory:') {
+  const db=new DatabaseSync(filename);
+  const service=createService({db,origin:'http://localhost'});
+  t.after(async()=>{await service.close();db.close()});
+  const admin=service.store.ensureAdmin('root@example.test');
+  const call=(id,method,data={},actor=admin.id)=>service.controller.call(actor,{node:id,method,data,timeoutMs:3000});
+  return {...service,call,admin};
+}
+
+test('an empty APP can be configured and a selected pair survives ambiguity and source changes',async t=>{
+  const {call,initialized}=setup(t);
+  await initialized;
+  const {id}=await call('~','$.children.createApp',{name:'named',permissions:null});
+  assert.deepEqual(await call(id,'$.app.runnerConfiguration.get'),{selected:null});
+  await assert.rejects(call(id,'$.lifecycle.start'),/compatible/);
+  const options={token:{type:'text',secret:true,required:true}};
+  const put=run=>call(id,'$.app.manifest.set',{source:{manifest:{options,run}}});
+  await put({first:fixture,second:fixture});
+  const pairs=[{configuration:'first',runner:'process'},{configuration:'second',runner:'process'}];
+  assert.deepEqual(await call(id,'$.app.runnerConfiguration.list'),{pairs});
+  await call(id,'$.app.runnerConfiguration.set',pairs[1]);
+  await assert.rejects(call(id,'$.lifecycle.start'),/token/);
+  await call(id,'$.app.options.set',{values:{token:'sensitive'}});
+  for (const method of ['$.app.options.get','$.app.manifest.get','$.app.manifest.getApplied'])
+    assert.doesNotMatch(JSON.stringify(await call(id,method)),/sensitive/);
+  await call(id,'$.lifecycle.start');
+  assert.equal(await call(id,'read'),'sensitive');
+  await call(id,'$.lifecycle.stop');
+  for (let i=0;i<100 && (await call(id,'$.lifecycle.get')).status==='stopping';i++)
+    await new Promise(done=>setTimeout(done,20));
+  await put({first:fixture});
+  assert.deepEqual(await call(id,'$.app.runnerConfiguration.get'),{selected:pairs[1]});
+  await assert.rejects(call(id,'$.lifecycle.start'),/compatible/);
+  await put({second:fixture});
+  await call(id,'$.app.manifest.set',{source:{manifest:{options:{token:{type:'text'}},run:{second:fixture}}}});
+  const fields=(await call(id,'$.app.options.get')).options;
+  assert.equal(fields.token.invalid,true);
+  assert.equal(fields.token.secret,true);
+  assert.equal(fields.token.value,undefined);
+  await assert.rejects(call(id,'$.lifecycle.start'),/option/);
+  await call(id,'$.app.options.unset',{keys:['token']});
+  await call(id,'$.lifecycle.start');
+});
+test('revoking the selector permit prevents a subsequent executor launch',async t=>{
+  const {call,store,initialized}=setup(t);
+  await initialized;
+  const source={manifest:{options:{token:{type:'text'}},run:{process:fixture}}};
+  const {id}=await call('~','$.children.createApp',{name:'check permission',permissions:null,source});
+  const permissions=[{node:id,methods:'$.app.runnerConfiguration.set'}];
+  const user=store.create('~','user',{name:'Selector',email:'selector@example.test',permissions}).id;
+  store.setStatus(user,'working');
+  await call(id,'$.app.runnerConfiguration.set',{runner:'process',configuration:'process'},user);
+  await call(id,'$.lifecycle.start');
+  await call(user,'$.permissions.set',{permissions:[]});
+  await assert.rejects(call(id,'read'),/revoked/);
+});
+test('Pattern uses JSON Pointer, one pass, active-path cycles and bounded expansion',()=>{
+  const sources={configuration:{shared:'{{later}}',cycle:{select:'/cycle',from:'configuration',resolve:true}},
+    options:{'a/b~c':'value'},parameters:{input:{number:2},caller:'user'}};
+  const shared={select:'/shared',from:'configuration',resolve:true};
+  assert.equal(resolvePattern({value:'{{a}} {{b}} {{v}} {{n}}',replace:{
+    a:shared,b:shared,v:{select:'/a~1b~0c',from:'options'},n:{select:'/input',from:'parameters'},later:'WRONG'}},sources),
+    '{{later}} {{later}} value {"number":2}');
+  assert.throws(()=>resolvePattern(sources.configuration.cycle,sources),/cycle/);
+  assert.throws(()=>resolvePattern({from:'parameters',select:'/caller',resolve:true},sources),/selector/);
+  assert.throws(()=>resolvePattern({value:'{{a}}'.repeat(2048),replace:{a:'x'.repeat(1024)}},sources),/limit/);
+});
+test('a copied legacy APP database preserves identity, profile, permissions and the source file',async t=>{
+  const root=mkdtempSync(join(tmpdir(),'pappai-migration-'));
+
+  const original=join(root,'old.sqlite'), migrated=join(root,'new.sqlite'), file=join(root,'manifest.json');
+  const db=new DatabaseSync(original), old=new Store(db);
+  const manifest={run:{type:'process',settings:{cwd:root,command:process.execPath,features:{}}},executors:{mode:'oneShot'}};
+  const profile=old.create('~','profile',{name:'credentials',scope:[true],permissions:null});
+  old.setStatus(profile.id,'working');
+  const app=old.create('~','app',{name:'original',manifest,profile:profile.id,permissions:null});
+  writeFileSync(file,JSON.stringify(manifest));
+  db.exec('CREATE TABLE manifest_sources(appId TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,source TEXT NOT NULL,allowLinks INTEGER NOT NULL) STRICT');
+  db.prepare('INSERT INTO manifest_sources VALUES(?,?,1)').run(app.id,JSON.stringify({file}));
+  db.close();copyFileSync(original,migrated);
+  const {call,store,initialized}=setup(t,migrated);
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  // The permission matcher uses Linux absolute paths in production.
+  if (process.platform==='win32') {
+    const permits=store.allowsFile.bind(store);
+    store.allowsFile=(id,path,write)=>id===app.id && path===file && !write || permits(id,path,write);
+  }
+  await initialized;
+  assert.equal(store.get(app.id)?.profile,profile.id);
+  assert.equal(store.get(app.id)?.permissions,null);
+  assert.deepEqual(await call(app.id,'$.app.manifest.get'),{file});
+  assert.deepEqual(await call(app.id,'$.app.runnerConfiguration.get'),{selected:{configuration:'legacy',runner:'process'}});
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),manifest);
+});

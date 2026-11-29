@@ -1,9 +1,7 @@
+import { createService } from '../src/server.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
-import {EventEmitter} from 'node:events';
-import {Controller} from '../src/controller.ts';
-import {Store} from '../src/store.ts';
 import {systemContract} from '../src/system-contract/index.ts';
 import type {NodeType} from '../src/permits.ts';
 
@@ -61,10 +59,11 @@ test('management schemas describe the entire replacement or change payload', () 
 
 test('help schemas describe actual responses on each supported node type', async t => {
   const db = new DatabaseSync(':memory:');
-  t.after(() => db.close());
-  const store = new Store(db);
+  const service=createService({db,origin:'http://localhost'});
+  t.after(async()=>{await service.close(); db.close();});
+  await service.initialized;
+  const {controller,store}=service;
   const admin = store.ensureAdmin('admin@example.org');
-  const controller = new Controller(store, new EventEmitter() as never);
   const manifest = {run: {type: 'process', settings: {command: 'node', cwd: process.cwd(), features: {}}}, executors: {mode: 'oneShot'}};
   const app = store.create('~', 'app', {name: 'example', manifest});
   const team = store.create('~', 'team', {name: 'example'});
@@ -75,9 +74,7 @@ test('help schemas describe actual responses on each supported node type', async
     for (const [name, entry] of entries) {
       assert.equal(help[name].doc, entry.doc, name);
       assert.deepEqual(help[name].schema, entry.schema, name);
-      // Runner registrations need a running registry. All other get/list methods
-      // in this fixture are provided directly by the controller and store.
-      if (!entry.output || name === '$.runners.list' || !/\.(get|getApplied|list)$/.test(name)) continue;
+      if (!entry.output || !/\.(get|getApplied|list)$/.test(name)) continue;
       const result = await controller.call(admin.id, {node: node.id, method: name});
       assert.equal(entry.output(result), true, name + ' ' + JSON.stringify(result));
     }

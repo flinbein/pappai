@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 
 export type Sandbox = {read: string[]; write: string[]; network: boolean} | null;
-export type InputRecord = {from:string; method?:string; event?:string; id?:string; data?:unknown; subscription?:string; outputSchema?:unknown};
+export type InputRecord = {from:string; streamMode?:'pipe'|'terminal'; method?:string; event?:string; id?:string; data?:unknown; subscription?:string; outputSchema?:unknown};
 export type RunnerSettings = Record<string,unknown> & {env?: Record<string,string>};
 export type ProcessSettings = RunnerSettings & {cwd:string;command:string;args?:string[]};
 export type Assignment<Settings extends RunnerSettings = RunnerSettings> = {
@@ -11,7 +11,7 @@ export type Assignment<Settings extends RunnerSettings = RunnerSettings> = {
   settings: Settings;
   profileId?: string; profileMcpNetwork?: boolean; outputSchema?:unknown;
   sandbox: Sandbox; maxLifetimeMs?: number; mode?: 'oneShot'|'persistent'; runnerType?:string;
-  holdFirst?: boolean;
+  holdFirst?: boolean; sensitiveSettings?:boolean;
   runtimeMounts?:Array<{source:string;target:string;readonly:boolean}>;
 };
 export class ProcessRunner extends EventEmitter {

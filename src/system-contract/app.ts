@@ -2,6 +2,8 @@ import {document, event, method} from './feature.ts';
 import {array, boolean, count, either, empty, httpName, id, manifest, nil, object, ruleId,
   source, string, subscriptions as personalRules} from './schema.ts';
 
+const pair=object({configuration:id,runner:id});
+const dictionary={type:'object'};
 export const app = {
   '$.app': document('Inspect and configure application execution.', 'Read get for the selected authorization profile, pending manifest changes and the last issue. Use executors for live capacity, manifest for configuration, http for public routing and profile to select credentials. Start and stop via $.lifecycle.', '2'),
   '$.app.get': method('Read the selected profile, pending manifest state and last issue.', 'Call with {}. A null lastIssue means no issue has been recorded. The profile field is present when a PROFILE is selected. manifestChanged is true while a validated candidate awaits application. Read $.lifecycle.get for status.', empty,
@@ -14,6 +16,14 @@ export const app = {
   '$.app.executors.get': method('Inspect active executors and queued work.', 'Returns mode, active executor count, queued item count and restarting. The limit is the configured pool size for oneShot and null for persistent. Restarting can cover an APP restart or a runner restart.', empty,
     object({mode: {enum: ['oneShot', 'persistent']}, active: count, limit: either(count, nil), queued: count, restarting: boolean})),
   '$.app.executors.failed': event('A persistent executor failed with recovery attempts remaining.', 'The controller addresses this empty event only to the APP itself. A matching manifest or personal subscription can enqueue it as work for a replacement executor. Inspect $.app.get for the recorded issue.', empty),
+  '$.app.runnerConfiguration': document('Select a manifest variant and runner installation.', 'The APP retains its selected pair across changes to the file and installed runners.'),
+  '$.app.runnerConfiguration.list': method('List compatible runner and variant pairs.', 'Read the available installations that accept each complete configuration template.',empty,object({pairs:array(pair)})),
+  '$.app.runnerConfiguration.get': method('Read the selected variant and runner.', 'Returns null when the APP needs a choice.',empty,object({selected:either(pair,nil)})),
+  '$.app.runnerConfiguration.set': method('Select an installed runner for a variant.', 'Choose one compatible pair returned by list.',pair,empty),
+  '$.app.options': document('Configure package options for this APP.', 'Values belong to the APP. Secret values are masked.'),
+  '$.app.options.get': method('Read declared options and local option state.', 'Each option reports declared, secret, required, set and invalid. Public options may include a value.',empty,object({options:dictionary})),
+  '$.app.options.set': method('Set local option values.', 'Supply the values to update. Required fields may be filled separately.',object({values:dictionary}),empty),
+  '$.app.options.unset': method('Remove local option values.', 'The current package default takes effect after removing a local value.',object({keys:array(string)}),empty),
   '$.app.manifest': document('Manage the saved source and applied APP configuration.', 'A source contains either an inline manifest or an absolute filename with optional overrides. The applied configuration determines advertised features, executor settings and manifest subscriptions. A live persistent executor can defer a validated change until it exits.'),
   '$.app.manifest.get': method('Read the saved manifest source with secrets masked.', 'Returns an object with manifest, or with file and optional override. Secret environment entries appear as {"secret":true}. For the fully resolved JSON currently in use, read getApplied.', empty, source),
   '$.app.manifest.getApplied': method('Read the effective JSON manifest with secrets masked.', 'Returns the manifest itself. For a file source this includes applied overrides and the resolved process cwd. Its content may differ from the newest valid source while a persistent executor is active.', empty, manifest),

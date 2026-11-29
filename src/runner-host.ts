@@ -77,7 +77,7 @@ function write(worker:Worker, record:object, onWritten?:()=>void) {
 
 function deliver(worker:Worker, item:InputRecord) {
   const {from,method,event,id,data,subscription} = item;
-  write(worker, {from,...(method ? {id,method} : {event,subscription}),data}, () =>
+  write(worker, {from,...(item.streamMode && {streamMode:item.streamMode}),...(method ? {id,method} : {event,subscription}),data}, () =>
     emit('written',{appId:worker.appId,workerId:worker.id,id}));
 }
 
@@ -160,6 +160,7 @@ function dispatch(job: Assignment<ProcessSettings>) {
   }
   let diagnostic = '';
   child.stderr!.on('data', (bytes: Buffer) => {
+    if (job.sensitiveSettings) return;
     diagnostic = (diagnostic + bytes.toString('utf8')).slice(-2048);
   });
   readReplies(worker);

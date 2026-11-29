@@ -3,6 +3,9 @@ import { lstat, realpath, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { openReadFile } from './file-view.ts';
+import { compilePolicySchema } from './policy-schema.ts';
+import {launchOptions,namedManifest,optionState,setOptions,validateNamedManifest,type RunPair,type StoredOptions} from './manifest-options.ts';
+import {mapPatterns,patternResolver} from './manifest-pattern.ts';
 import { prepare } from './manifest.ts';
 import { sandboxPrivateTmp } from './sandbox.ts';
 import type { NodeRecord, PermissionContext, Store } from './store.ts';
@@ -11,6 +14,7 @@ import { callerFileView, type FileView } from './file-delegations.ts';
 type Source = {manifest: any} | {file: string; override?: any};
 type CallerFileAccess = {allows:(name:string,actual:string)=>boolean; mounts?:ReadonlyMap<string,number>};
 type Hooks = {
+  configurations?(): {name:string;schema:unknown;persistentFeatures?:Record<string,unknown>;kind?:string}[];
   hasRunner(type: string): boolean;
   validateSettings?(type: string, settings: unknown): void;
   isPersistentRunning(id: string): boolean;
@@ -91,6 +95,10 @@ function readJSON(path: string, allows: (path: string)=>boolean, mounts?:Readonl
 function load(source: Source, read: (file: string)=>any) {
   if ('manifest' in source) return source.manifest;
   const manifest = read(source.file);
+  if (namedManifest(manifest)) {
+    if (source.override && Object.keys(source.override).length) throw Error('Named configurations use APP options');
+    return manifest;
+  }
   if (!object(manifest?.run?.settings) || !object(manifest.executors))
     throw Error('Invalid file manifest');
   const override = source.override ?? {};
@@ -120,7 +128,43 @@ export class ManifestSources {
   constructor(store: Store, hooks: Hooks) {
     this.store = store;
     this.hooks = hooks;
+    store.db.exec(`CREATE TABLE IF NOT EXISTS app_run_choices(appId TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+      configuration TEXT, runner TEXT, authority TEXT, options TEXT NOT NULL DEFAULT '{}') STRICT`);
     store.db.exec('CREATE TABLE IF NOT EXISTS manifest_sources(appId TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, source TEXT NOT NULL, allowLinks INTEGER NOT NULL) STRICT');
+  }
+  private setAuthority(id:string,actor:string,context?:PermissionContext) {
+    this.store.db.prepare(`INSERT INTO app_run_choices(appId,authority) VALUES(?,?)
+      ON CONFLICT(appId) DO UPDATE SET authority=excluded.authority`).run(id,JSON.stringify({actor,context}));
+  }
+  private authorizedPair(id:string,pair:RunPair) {
+    const row=this.store.db.prepare('SELECT authority FROM app_run_choices WHERE appId=?').get(id);
+    if (!row?.authority) return false;
+    const {actor,context}=JSON.parse(String(row.authority));
+    return this.store.contextAllows(actor,context,id,'methods','$.app.runnerConfiguration.set',pair);
+  }
+  private storedOptions(id:string):StoredOptions {
+    const row=this.store.db.prepare('SELECT options FROM app_run_choices WHERE appId=?').get(id);
+    return JSON.parse(String(row?.options ?? '{}'));
+  }
+  diagnosticSecrets(id:string) {
+    return Object.values(this.storedOptions(id)).filter(entry=>entry.secret && entry.value).map(entry=>entry.value);
+  }
+  private selected(id:string):RunPair|null {
+    const row=this.store.db.prepare('SELECT configuration,runner FROM app_run_choices WHERE appId=?').get(id);
+    return row?.configuration ? {configuration:String(row.configuration),runner:String(row.runner)} : null;
+  }
+  private select(id:string,pair:RunPair) {
+    this.store.db.prepare(`INSERT INTO app_run_choices(appId,configuration,runner) VALUES(?,?,?)
+      ON CONFLICT(appId) DO UPDATE SET configuration=excluded.configuration,runner=excluded.runner`)
+      .run(id,pair.configuration,pair.runner);
+  }
+  private matches(raw:any) {
+    if (!namedManifest(raw)) return [{configuration:'legacy',runner:raw.run.type as string}];
+    const pairs:RunPair[]=[];
+    for (const [configuration,variant] of Object.entries(raw.run))
+      for (const runner of this.hooks.configurations?.() ?? [])
+        if (compilePolicySchema(runner.schema)(variant)) pairs.push({configuration,runner:runner.name});
+    return pairs;
   }
   private source(node: NodeRecord): Source {
     const row = this.store.db.prepare('SELECT source FROM manifest_sources WHERE appId=?').get(node.id);
@@ -138,8 +182,8 @@ export class ManifestSources {
       return this.store.allowsFile(id,name,false);
     }};
   }
-  private candidate(id: string, source: Source, allowLinks: boolean,caller?:CallerFileAccess) {
-    const candidate = load(source, path => {
+  private read(id: string, source: Source, allowLinks: boolean,caller?:CallerFileAccess) {
+    return load(source, path => {
       try {
         const file = this.file(id,path);
         return readJSON(file.path, name=>(allowLinks || name === file.path) && file.allows(name) &&
@@ -151,10 +195,124 @@ export class ManifestSources {
         throw error;
       }
     });
+  }
+  private raw(node:NodeRecord,caller?:CallerFileAccess) {
+    const row=this.store.db.prepare('SELECT source,allowLinks FROM manifest_sources WHERE appId=?').get(node.id);
+    const source:Source=row ? JSON.parse(String(row.source)) : {manifest:node.manifest};
+    return {source,raw:this.read(node.id,source,!!row?.allowLinks,caller)};
+  }
+  private namedApplied(id:string,raw:any,source:Source,canSelect=(pair:RunPair)=>this.authorizedPair(id,pair)) {
+    validateNamedManifest(raw);
+    const pairs=this.matches(raw);
+    let selected=this.selected(id);
+    if (!selected && pairs.length===1 && canSelect(pairs[0])) {
+      selected=pairs[0]; this.select(id,selected);
+    }
+    const found=selected && pairs.find(p=>p.runner===selected.runner && p.configuration===selected.configuration);
+    if (!found) return {configuration:'',run:{type:'unconfigured',settings:{features:{}}},executors:{mode:'oneShot'}};
+    const variant=raw.run[found.configuration];
+    const contract=this.hooks.configurations?.().find(r=>r.name===found.runner);
+    const settings=variant.settings;
+    let features={...settings.features};
+    if (contract?.kind==='codex') {
+      features=variant.executors.mode==='persistent' ? {...contract.persistentFeatures} :
+        Object.fromEntries(Object.entries<any>(settings.methods ?? {}).map(([name,m])=>[name,{
+          type:'method',version:m.version ?? '1',description:m.description ?? name,...(m.doc && {doc:m.doc}),schema:{
+            ...(m.inputSchema!==undefined && {input:m.inputSchema}),...(m.outputSchema!==undefined && {output:m.outputSchema})},
+        }]));
+    }
+    if (found.runner==='process') {
+      if (settings.rpc) this.cwd(settings,source,settings.rpc);
+      for (const feature of Object.values<any>(features)) if (feature.command) this.cwd(settings,source,feature.command);
+    }
+    return {configuration:found.configuration,template:variant,run:{type:found.runner,settings:{features}},executors:variant.executors,
+      ...(raw.subscriptions && {subscriptions:raw.subscriptions})};
+  }
+  private cwd(settings:any,source:Source,command:any) {
+    const path=command.cwd ?? settings.cwd;
+    if ('file' in source) return resolve(dirname(source.file),path ?? '.');
+    if (!path || !isAbsolute(path)) throw Error('Inline process manifest requires an absolute cwd');
+    return path;
+  }
+  private candidate(id:string,source:Source,allowLinks:boolean,caller?:CallerFileAccess,canSelect?:(p:RunPair)=>boolean) {
+    const candidate=this.read(id,source,allowLinks,caller);
+    if (namedManifest(candidate)) return this.namedApplied(id,candidate,source,canSelect);
+    if (Object.hasOwn(candidate ?? {},'configuration')) throw Error('Invalid legacy manifest');
     const config = prepare(candidate);
     if (!this.hooks.hasRunner(config.runnerType)) throw Error('Unknown runner type');
     this.hooks.validateSettings?.(config.runnerType,config.settings);
     return candidate;
+  }
+  private execution(id:string,requireApplied=true) {
+    const node=this.store.get(id);
+    if (!node) throw Error('APP unavailable');
+    const {raw,source}=this.raw(node);
+    if (!namedManifest(raw)) {
+      if (requireApplied && !isDeepStrictEqual(raw,node.manifest)) throw Error('Manifest changed before launch');
+      return {raw,source};
+    }
+    validateNamedManifest(raw);
+    const selected=this.selected(id);
+    if (!selected || !this.matches(raw).some(p=>p.runner===selected.runner && p.configuration===selected.configuration))
+      throw Error('Choose a compatible APP runner configuration');
+    if (!this.authorizedPair(id,selected)) throw Error('Runner configuration permission revoked');
+    const variant=raw.run[selected.configuration];
+    const applied=node.manifest as any;
+    if (requireApplied && (applied.configuration!==selected.configuration || applied.run.type!==selected.runner ||
+      !isDeepStrictEqual(variant,applied.template))) throw Error('Runner configuration changed; refresh the applied manifest');
+    const options=launchOptions(raw.options ?? {},this.storedOptions(id));
+    return {raw,source,selected,variant,options};
+  }
+  runtime(id:string,runner:string,parameters:{input:unknown;caller:string},method?:string) {
+    const {raw,source,selected,variant,options}=this.execution(id);
+    if (!variant) {
+      const config=prepare(raw);
+      if (config.runnerType!==runner) throw Error('Runner configuration changed');
+      this.hooks.validateSettings?.(runner,config.settings);
+      return config.settings;
+    }
+    if (runner!==selected!.runner) throw Error('Runner configuration changed');
+    const settings=variant.settings;
+    const sources={configuration:settings,options:options!,parameters};
+    const expand=patternResolver(sources);
+    const codex=this.hooks.configurations?.().find(r=>r.name===runner)?.kind==='codex';
+    const {features,...rest}=settings;
+    let runtime=runner==='process' ? settings.rpc : rest;
+    if (codex && variant.executors.mode==='oneShot') {
+      const {methods,events,...base}=rest;
+      const handler=method && Object.hasOwn(methods ?? {},method) ? methods[method] : !method ? events : undefined;
+      // Parameters are scoped to the current work item. Unused handlers may
+      // legitimately reference fields that exist only on their own input.
+      for (const key of ['instructions','model','effort']) if (handler && Object.hasOwn(handler,key)) delete base[key];
+      runtime={...mapPatterns(base,expand),...(methods && {methods:{}})};
+      if (handler) {
+        const normalized=Object.fromEntries(Object.entries(handler).map(([k,v])=>[k,
+          ['instructions','model','effort'].includes(k) ? mapPatterns(v,expand) : v]));
+        runtime={...runtime,...(method ? {methods:{[method]:normalized}} : {events:normalized})};
+      }
+    }
+    const resolved=codex && variant.executors.mode==='oneShot' ? runtime :
+      mapPatterns(runtime,expand);
+    if (Buffer.byteLength(JSON.stringify(resolved ?? {}))>1024*1024) throw Error('Resolved settings exceed size limit');
+    if (runner==='process') {
+      if (!resolved) throw Error('Process configuration has no RPC command');
+      const normal={...resolved,cwd:this.cwd(settings,source,settings.rpc),features:{}};
+      return prepare({run:{type:'process',settings:normal},executors:variant.executors}).settings;
+    }
+    return {...resolved,...(codex && variant.executors.mode==='persistent' && {eventSession:true})};
+  }
+  streamCommand(id:string,method:string,parameters:{input:unknown;caller:string}) {
+    const {source,raw,selected,variant,options}=this.execution(id);
+    const settings=variant?.settings ?? raw.run.settings;
+    if ((selected?.runner ?? raw.run.type)!=='process') return;
+    const feature=Object.hasOwn(settings.features ?? {},method) ? settings.features[method] : undefined;
+    if (!feature?.command) return;
+    const sources={configuration:settings,options:options ?? {},parameters};
+    const result=mapPatterns(feature.command,patternResolver(sources));
+    const argv=[result.command,...(result.args ?? [])];
+    if (!argv[0] || Buffer.byteLength(JSON.stringify(result))>1024*1024 || [ ...argv,...Object.values(result.env ?? {}) ].some(v=>typeof v!=='string' || v.includes('\0')))
+      throw Error('Invalid resolved command');
+    return {argv,env:result.env as Record<string,string>|undefined,cwd:this.cwd(settings,source,feature.command)};
   }
   private reconcile(node: NodeRecord, candidate: any, notify: boolean) {
     const changed = !isDeepStrictEqual(candidate, this.pending.get(node.id) ?? node.manifest);
@@ -183,7 +341,9 @@ export class ManifestSources {
     if (!row) return;
     const source: Source = JSON.parse(String(row.source));
     this.watch(node.id,'file' in source ? this.file(node.id,source.file).path : undefined);
-    this.reconcile(node,this.candidate(node.id,source,!!row.allowLinks,caller),true);
+    const candidate=this.candidate(node.id,source,!!row.allowLinks,caller);
+    this.reconcile(node,candidate,true);
+    if (candidate.run.type==='unconfigured') this.hooks.failed(node.id,'Choose a compatible APP runner configuration');
   }
   private watch(id: string, file?: string) {
     const old = this.watched.get(id);
@@ -252,12 +412,42 @@ export class ManifestSources {
     }} : undefined;
     if (['$.lifecycle.start','$.app.forceStart','$.app.restart'].includes(method) && node.type === 'app') {
       if (!this.store.contextAllows(actor,context,node.id,'methods',method,data)) throw Error('Permission denied');
-      try { this.check(node,caller); }
+      try { this.check(node,caller); this.execution(node.id,false); }
       catch (error) {
         if (!caller) this.hooks.failed(node.id,'Manifest: ' + (error as Error).message);
         throw error;
       }
       return {handled:false};
+    }
+    if (node.type==='app' && (method.startsWith('$.app.options.') || method.startsWith('$.app.runnerConfiguration.'))) {
+      if (!this.store.contextAllows(actor,context,node.id,'methods',method,data)) throw Error('Permission denied');
+      const {raw}=this.raw(node,caller);
+      const named=namedManifest(raw);
+      if (named) validateNamedManifest(raw);
+      const pairs=this.matches(raw);
+      if (method==='$.app.runnerConfiguration.list') return {handled:true,result:{pairs}};
+      if (method==='$.app.runnerConfiguration.get') return {handled:true,result:{selected:named ? this.selected(node.id) : pairs[0]}};
+      const saved=this.storedOptions(node.id), declarations=raw.options ?? {};
+      if (method==='$.app.options.get') return {handled:true,result:{options:optionState(declarations,saved)}};
+      const db=this.store.db;
+      db.exec('SAVEPOINT configure_app');
+      try {
+        if (method==='$.app.runnerConfiguration.set') {
+          const pair=pairs.find(p=>p.configuration===data.configuration && p.runner===data.runner);
+          if (!pair) throw Error('Incompatible runner configuration');
+          this.setAuthority(node.id,actor,context);
+          this.select(node.id,pair);
+        } else {
+          if (method==='$.app.options.set') setOptions(declarations,saved,data.values);
+          else if (method==='$.app.options.unset') for (const key of data.keys) delete saved[key];
+          else throw Error('Unknown option operation');
+          db.prepare(`INSERT INTO app_run_choices(appId,options) VALUES(?,?)
+            ON CONFLICT(appId) DO UPDATE SET options=excluded.options`).run(node.id,JSON.stringify(saved));
+        }
+        this.check(node,caller);
+        db.exec('RELEASE configure_app');
+      } catch(error) { db.exec('ROLLBACK TO configure_app; RELEASE configure_app'); throw error; }
+      return {handled:true,result:{}};
     }
     if (method !== '$.children.createApp' && (node.type !== 'app' ||
         !['$.app.manifest.get','$.app.manifest.getApplied','$.app.manifest.set'].includes(method)))
@@ -265,11 +455,15 @@ export class ManifestSources {
     if (!this.store.contextAllows(actor,context,node.id,'methods',method,data)) throw Error('Permission denied');
     if (method === '$.app.manifest.get') return {handled:true,result:mask(this.source(node))};
     if (method === '$.app.manifest.getApplied') {
+      const applied=node.manifest as any;
+      if (typeof applied?.configuration==='string') return {handled:true,result:{
+        run:applied.template ? {[applied.configuration]:applied.template} : {},
+        ...(applied.subscriptions && {subscriptions:applied.subscriptions})}};
       const result = mask({manifest:node.manifest}) as {manifest:any};
       return {handled:true,result:result.manifest};
     }
     const create = method === '$.children.createApp';
-    const source = savedSource(data?.source,create ? undefined : this.source(node));
+    const source = savedSource(create && data?.source===undefined ? {manifest:{run:{}}} : data?.source,create ? undefined : this.source(node));
     const db = this.store.db;
     db.exec('SAVEPOINT update_manifest_source');
     let candidate;
@@ -283,7 +477,8 @@ export class ManifestSources {
       // A delegated installation can be restricted to a package by the source
       // filename in the method permit. A later symlink must not redirect it.
       const allowLinks = this.store.contextAdmin(actor,context);
-      candidate = this.candidate(node.id,source,allowLinks,caller);
+      if (!this.selected(node.id)) this.setAuthority(node.id,actor,context);
+      candidate = this.candidate(node.id,source,allowLinks,caller,pair=>this.store.contextAllows(actor,context,node.id,'methods','$.app.runnerConfiguration.set',pair));
       changed = !isDeepStrictEqual(candidate,this.pending.get(node.id) ?? node.manifest);
       db.prepare('INSERT INTO manifest_sources(appId,source,allowLinks) VALUES(?,?,?) ON CONFLICT(appId) DO UPDATE SET source=excluded.source,allowLinks=excluded.allowLinks')
         .run(node.id,JSON.stringify(source),Number(allowLinks));
@@ -294,6 +489,7 @@ export class ManifestSources {
       throw error;
     }
     this.watch(node.id,'file' in source ? this.file(node.id,source.file).path : undefined);
+    if (candidate.run.type==='unconfigured') this.hooks.failed(node.id,'Choose a compatible APP runner configuration');
     if (create) this.hooks.created?.(node.id);
     if (!create && changed) this.hooks.changed(node.id);
     return {handled:true,result:create ? {id:node.id} : {}};

@@ -1,6 +1,7 @@
 import { callerFileView, type FileView } from './file-delegations.ts';
 import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
+import { MethodStream } from './method-stream.ts';
 import { prepare } from './manifest.ts';
 import { mask as maskSource } from './manifest-sources.ts';
 import { matchesName, validNames, validNodes, type Rule } from './permits.ts';
@@ -14,6 +15,7 @@ const DAY = 86_400_000;
 type Work = InputRecord & { id:string; data:unknown; priority:number; canEvict:boolean };
 type Pending = {
   appId:string; version?:string; item:Work; worker?:string; authorize:()=>void;
+  stream?:MethodStream;
   resolve:(value:unknown)=>void; reject:(issue:Error)=>void; timer:NodeJS.Timeout;
 };
 type Worker = {
@@ -27,13 +29,15 @@ export type ControllerHooks = {
   system?:(actor:string,node:NonNullable<ReturnType<Store['get']>>,method:string,data:any,context?:PermissionContext,callerView?:FileView)=>{handled:boolean;result?:any}|undefined;
   userStopped?:()=>void;
   profileCall?:(actor:string,profileId:string,method:string,data:any,callerWorkerId?:string,signal?:AbortSignal,timeoutMs?:number,callerView?:FileView,context?:PermissionContext,authorize?:()=>void)=>Promise<unknown>;
-  profileCliFeatures?:()=>Map<string,{type:'cli';version:string;description:string;doc?:string;schema?:{input?:unknown}}>;
+  profileCliFeatures?:()=>Map<string,{type:'method';terminal:true;version:string;description:string;doc?:string;schema?:{input?:unknown}}>;
   profileFeatures?:()=>string[];
   workspaceFeatures?:()=>Map<string,{type:string;description:string;version:string;schema?:unknown}>;
   workspaceCall?:(actor:string,method:string,data:unknown,signal?:AbortSignal,timeoutMs?:number)=>Promise<unknown>;
   isCodex?:(name:string)=>boolean;
   manifestChanged?:(appId:string)=>boolean;
   beforeRestart?:(appId:string)=>void;
+  diagnosticSecrets?:(id:string)=>string[];
+  launchSettings?:(id:string,name:string,parameters:{input:unknown;caller:string},method?:string)=>Assignment['settings'];
   executorStart?:(job:Assignment)=>void;
   executorProfileRevoked?:(workerId:string)=>void;
   executorRetire?:(workerId:string,appId:string)=>void;
@@ -61,7 +65,22 @@ export class Controller {
   store:Store;
   runner:Runner;
   hooks:ControllerHooks;
+  private diagnosticSecrets=new Map<string,string[]>();
+  private diagnostic(workerId:string,text:string) {
+    for (const secret of this.diagnosticSecrets.get(workerId) ?? []) text=text.replaceAll(secret,'[secret]');
+    return text;
+  }
   private configs = new Map<string,Config>();
+  private streams=new Map<MethodStream,{node:string;runner:string}>();
+  trackStream(stream:MethodStream,node:string,method:string) {
+    const runner=this.store.get(node)?.type==='profile' ? method.split('.')[0] : this.config(node).runnerType;
+    this.streams.set(stream,{node,runner});
+    const remove=()=>{this.streams.delete(stream);stream.off('cancel',remove);stream.off('finished',remove);};
+    stream.once('cancel',remove);stream.once('finished',remove);
+  }
+  private stopStreams(node?:string,runner?:string) {
+    for(const [stream,owner] of this.streams) if ((!node || owner.node===node) && (!runner || owner.runner===runner)) stream.cancel();
+  }
   private pending = new Map<string,Pending>();
   private queues = new Map<string,Work[]>();
   private workers = new Map<string,Worker>();
@@ -86,8 +105,9 @@ export class Controller {
         runner.rejectReply(id,'Call closed',workerId);
         return;
       }
+      if (call.stream?.accepted) return runner.rejectReply(id,'Stream already accepted',workerId);
       if (error !== undefined) {
-        this.finish(id,Error(typeof error === 'string' ? error : error?.message ?? 'Executor error'));
+        this.finish(id,Error(this.diagnostic(workerId,typeof error === 'string' ? error : String(error?.message ?? 'Executor error'))));
         return;
       }
       if (hooks.unfinished?.(id)) return runner.rejectReply(id,'File upload unfinished',workerId);
@@ -122,11 +142,13 @@ export class Controller {
     runner.on('exit', msg => this.exited(msg));
     runner.on('restarting', (name:string) => {
       this.runnersRestarting.add(name);
+      this.stopStreams(undefined,name);
       for (const worker of this.workers.values()) if (worker.runnerType === name) this.retire(worker,false);
     });
     runner.on('lost', (issue:string, name?:string) => {
       if (this.closing) return;
       this.runnersDown.set(name ?? '*',String(issue));
+      this.stopStreams(undefined,name);
       const ids = new Set<string>();
       for (const app of store.workingApps()) if (!name || this.config(app.id).runnerType === name) ids.add(app.id);
       for (const worker of [...this.workers.values()]) if (!name || worker.runnerType === name) {
@@ -152,6 +174,7 @@ export class Controller {
   }
   shutdown() {
     this.closing = true;
+    this.stopStreams();
     this.reports.close();
     for (const id of this.pending.keys()) this.finish(id,Error('Controller shutting down'));
     this.queues.clear();
@@ -219,6 +242,7 @@ export class Controller {
   private status(id:string,status:'working'|'stopping'|'stopped'|'error',issue?:string) {
     const previous = this.store.get(id);
     const previousStatus = previous?.status;
+    if (status!=='working') this.stopStreams(id);
     this.store.setStatus(id,status,issue);
     if (previousStatus !== status) this.emitSystem(id,'$.lifecycle.statusChanged',{previousStatus,status});
     if (issue && issue !== previous?.lastIssue) this.emitSystem(id,'$.app.lastIssueChanged',{});
@@ -279,6 +303,7 @@ export class Controller {
     worker.abort.abort();
     clearTimeout(worker.idle);
     for (const id of worker.calls) this.finish(id,Error(issue));
+    this.diagnosticSecrets.delete(worker.id);
     this.hooks.executorExit?.(worker.id,worker.appId);
   }
   private exited(message:{id:string;appId:string;issue?:string;startFailed?:boolean;stopFailed?:boolean;permanent?:boolean}) {
@@ -296,7 +321,7 @@ export class Controller {
   private handleExit({id,appId,issue,startFailed,stopFailed,permanent}:any) {
     const worker = this.workers.get(id);
     if (!worker || worker.appId !== appId) return;
-    const reason = issue ?? (worker.calls.size ? 'Executor exited without a reply' : undefined);
+    const reason = (issue && this.diagnostic(id,String(issue))) ?? (worker.calls.size ? 'Executor exited without a reply' : undefined);
     this.release(worker,reason ?? 'Executor exited');
     if (this.closing) return;
     const app = this.store.get(appId);
@@ -391,6 +416,13 @@ export class Controller {
         const job:Assignment = {...input,appId,...(worker.profileId && {profileId:worker.profileId}),runnerType:config.runnerType,mode:config.mode,
           holdFirst:!!worker.first,settings:{...config.settings,...(config.settings.env && {env:{...config.settings.env}})},
           sandbox:this.store.sandbox(appId),maxLifetimeMs:config.maxLifetimeMs};
+        const secrets=this.hooks.diagnosticSecrets?.(appId);
+        if (secrets?.length) {
+          this.diagnosticSecrets.set(worker.id,secrets);
+          job.sensitiveSettings=true;
+        }
+        if (this.hooks.launchSettings)
+          job.settings=this.hooks.launchSettings(appId,config.runnerType,{input:item.data,caller:item.from},item.method);
         if (worker.profileId) {
           job.profileMcpNetwork=this.store.profileMcpNetwork(app,job.sandbox?.network ?? true);
           const mcp=job.settings.mcp;
@@ -411,11 +443,39 @@ export class Controller {
   async call(actor:string,params:any,signal?:AbortSignal,callerView?:FileView,context?:PermissionContext):Promise<any> {
     return this.invoke(actor,params,signal,undefined,callerView,context);
   }
+  streamFeature(actor:string,node:string,method:string,input:unknown,mode:'terminal'|'pipe',context?:PermissionContext) {
+    if (!this.store.contextAllows(actor,context,node,'methods',method,input)) throw Error('Permission denied');
+    const app=this.store.get(node);
+    if (app?.type==='profile' && mode==='terminal' && this.hooks.profileCliFeatures?.().has(method)) return 'profile';
+    if (app?.status!=='working' || app.type!=='app') throw Error('Streaming method unavailable');
+    const config=this.config(node);
+    if (this.closing || this.runnersRestarting.has(config.runnerType) || this.runnersDown.has(config.runnerType) ||
+        this.runnersDown.has('*') || this.restarting.has(node)) throw Error('Runner unavailable');
+    if (app.profile) this.store.profileFor(app);
+    const issue=inputIssue(config,method,undefined,input);
+    if (issue) throw Error(issue);
+    const feature=config.features.get(method)!;
+    if (!feature[mode]) throw Error('Method does not support '+mode);
+    return feature.command ? 'command' : 'queue';
+  }
+  queueStream(actor:string,node:string,method:string,data:unknown,stream:MethodStream,context?:PermissionContext) {
+    return this.invoke(actor,{node,method,data},stream.life.signal,undefined,undefined,context,stream);
+  }
+  responseStream(worker:string,id:string) {
+    const call=this.pending.get(id);
+    if (!call?.stream || call.worker!==worker || !this.isCurrentExecutor(call.appId,worker)) throw Error('Unknown stream call');
+    call.authorize(); call.stream.check();
+    return {stream:call.stream,complete:(value:unknown,error?:Error)=>{
+      const check=this.config(call.appId).features.get(call.item.method!)?.output;
+      if (!error && !call.stream!.accepted && check && !check(value)) throw Error('Result does not match output schema');
+      this.finish(id,error,value);
+    }};
+  }
   private requestContext(actor:string,params:any,inherited?:PermissionContext) {
     if (!inherited && params?.restrictPermissions===undefined && params?.permissions===undefined) return undefined;
     return this.store.restrict(actor,inherited,params?.restrictPermissions,params?.permissions);
   }
-  private async invoke(actor:string,params:any,signal?:AbortSignal,worker?:Worker,callerView?:FileView,inherited?:PermissionContext):Promise<any> {
+  private async invoke(actor:string,params:any,signal?:AbortSignal,worker?:Worker,callerView?:FileView,inherited?:PermissionContext,stream?:MethodStream):Promise<any> {
     if (this.closing) throw Error('Controller shutting down');
     const {node:appId,method,version} = params;
     if (typeof appId !== 'string' || typeof method !== 'string') throw Error('Expected node and method');
@@ -430,6 +490,7 @@ export class Controller {
     };
     authorize();
     if (!app) throw Error('Node not found');
+    if (app.type==='profile' && this.hooks.profileCliFeatures?.().has(method)) throw Error('Method requires a stream');
     if (app.type==='profile' && !method.startsWith('$.') && this.hooks.profileCall)
       return this.hooks.profileCall(actor,app.id,method,data,worker?.id,signal,params.timeoutMs,callerView,context,authorize);
     if (app.type==='workspace' && method.startsWith('runners.') && this.hooks.workspaceCall) {
@@ -448,9 +509,22 @@ export class Controller {
     const issue = inputIssue(config,method,version,data);
     if (issue) throw Error(issue);
     if (Buffer.byteLength(JSON.stringify({method,data})) > 10 * 1024) throw Error('Input too large');
+    const streamFeature=config.features.get(method)!;
+    if (!stream && (streamFeature.terminal || streamFeature.pipe)) throw Error('Method requires a stream');
     const timeout = params.timeoutMs ?? DAY;
     if (!Number.isInteger(timeout) || timeout < 1 || timeout > DAY) throw Error('Invalid timeout');
     if (signal?.aborted) throw Error('Call cancelled');
+    if (method === 'agent.sendMessage' && config.mode === 'persistent' &&
+        (this.hooks.isCodex?.(config.runnerType) ?? config.runnerType === 'codex')) {
+      if (actor === appId) throw Error('An agent cannot send a message to itself');
+      if (app.profile) this.store.profileFor(app);
+      const accepted = this.enqueue(appId, {
+        id:randomUUID(), from:appId, event:'$.session.message', data:{sender:actor, input:data.input},
+        priority:1000, canEvict:true,
+      });
+      if (!accepted) throw Error('Queue full');
+      return {accepted:true};
+    }
     // Interrupting a busy turn cannot wait behind that same turn in the queue.
     let interrupt:Worker|undefined;
     if ((this.hooks.isCodex?.(config.runnerType) ?? config.runnerType==='codex') && config.mode==='persistent' && method==='agent.interrupt') {
@@ -462,7 +536,7 @@ export class Controller {
     }
     const id = randomUUID();
     const feature = config.features.get(method)!;
-    const item = {id,from:actor,method,data,...(feature.schema?.output !== undefined && {outputSchema:feature.schema.output}),priority:feature.priority ?? 0,canEvict:feature.canEvict ?? false};
+    const item = {id,from:actor,method,data,...(stream && {streamMode:stream.mode}),...(feature.schema?.output !== undefined && {outputSchema:feature.schema.output}),priority:feature.priority ?? 0,canEvict:feature.canEvict ?? false};
     const cancel = (issue:string) => {
       const assigned=this.pending.get(id)?.worker;
       if (!interrupt && assigned && this.workers.get(assigned)?.runnerType!=='process') {
@@ -475,7 +549,7 @@ export class Controller {
     try {
       return await new Promise((resolve,reject) => {
         const timer = setTimeout(()=>cancel('Call timed out'),timeout);
-        this.pending.set(id,{appId,item,version,timer,resolve,reject,authorize});
+        this.pending.set(id,{appId,item,version,timer,resolve,reject,authorize,stream});
         signal?.addEventListener('abort',abort,{once:true});
         if (interrupt) {
           try {
@@ -498,6 +572,11 @@ export class Controller {
       if (worker.profileId) this.store.profileFor(this.store.get(appId)!);
       let result;
       switch (method) {
+        case 'me': {
+          const {id, parentId, type, name} = this.store.get(appId)!;
+          result = {id, parentId, type, name};
+          break;
+        }
         case 'call': result = await this.invoke(appId,params,worker.abort.signal,worker); break;
         case 'publish':
           result = await this.sendEvent(appId,params,update=>{
@@ -705,6 +784,7 @@ export class Controller {
           if (node.status !== 'working') throw Error('APP is not working');
           if (this.restarting.has(node.id)) return {};
           this.restarting.add(node.id);
+          this.stopStreams(node.id);
           try { this.hooks.beforeRestart?.(node.id); }
           catch (error) { this.restarting.delete(node.id); throw error; }
           this.failures.delete(node.id);
@@ -779,6 +859,7 @@ export class Controller {
       if (features === undefined ? nested.has(name) : !matchesName(features, name)) continue;
       result[name] = {
         type: entry.type, version: entry.version,
+        ...(entry.terminal && {terminal:true}), ...(entry.pipe && {pipe:true}),
         ...(description && {description: entry.description}),
         ...(doc && entry.doc !== undefined && {doc: entry.doc}),
         ...(schema && entry.schema !== undefined && {schema: entry.schema}),
