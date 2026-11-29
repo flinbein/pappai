@@ -138,7 +138,7 @@ export function prepare(source: any) {
       input?: ReturnType<typeof compileSchema>;
       output?: ReturnType<typeof compileSchema>;
       data?: ReturnType<typeof compileSchema>;
-      terminal?: boolean; pipe?: boolean; command?:{argv:any[];env?:Record<string,any>};
+      terminal?: boolean; pipe?: boolean; command?:{command:unknown;args?:unknown[];cwd?:string;env?:Record<string,unknown>};
       priority?: number;
       canEvict?: boolean;
     }

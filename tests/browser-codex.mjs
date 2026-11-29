@@ -32,7 +32,7 @@ export async function exerciseRunnerInstaller(page, exec, detached, codex, captu
     : `process.on('message', ({type, id, method, data}) => {
         if (type === 'close') process.disconnect();
         if (type === 'runnerCall') {
-          const result = method === '@cli.prepare' ? {files:[],argv:['pappai','help',data.node,'probe.verify']} : {echo:data.value};
+          const result = method === '@cli.prepare' ? {files:[],argv:['/bin/echo','probe.verify']} : {echo:data.value};
           process.send({type:'runnerReply',payload:{id,result}});
         }
       });

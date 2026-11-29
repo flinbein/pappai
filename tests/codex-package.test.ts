@@ -22,6 +22,10 @@ test('installed Codex package imports an authorized profile and handles typed wo
   const workspaceResults = new Map<string,string>();
   let toolTarget = '', offeredTools:string[] = [];
   let persistentApp = '';
+  let streamTarget = '', streamMode = '', streamId = '';
+  const streamChunks:string[]=[];
+  let streamExit:number|undefined;
+  let providerFailure:unknown;
   const waitingForInterrupt = Promise.withResolvers<void>();
   await writeFile(authFile,JSON.stringify({OPENAI_API_KEY:apiKey}),{mode:0o600});
   t.after(async()=>{await rm(root,{recursive:true,force:true});await rm(source,{recursive:true,force:true});});
@@ -46,11 +50,41 @@ test('installed Codex package imports an authorized profile and handles typed wo
       {name:'pappai_call',args:{node:toolTarget,method:'$.app.executors.get',data:{}}},
       {name:'pappai_discover',args:{}},
       {name:'pappai_help',args:{node:toolTarget,features:'$.app',description:false}},
+      {name:'pappai_me',args:{}},
     ];
-    const items = toolTurn ? tools.map(({name,args},index)=>({
+    let items:any[] = toolTurn ? tools.map(({name,args},index)=>({
       type:'function_call',name,call_id:'workspace_'+index,id:'fc_'+index,status:'completed',
       arguments:JSON.stringify(args),
     })) : [msg];
+    if (streamMode) {
+      try {
+        const previous = request.input.filter((item:any)=>item.type==='function_call_output').at(-1);
+        let args:Record<string,unknown>={node:streamTarget,method:'greet',input:{},mode:streamMode};
+        let next='pappai_stream_open';
+        if (previous) {
+          const payload=typeof previous.output==='string' ? previous.output : previous.output[0].text;
+          const result=JSON.parse(payload);
+          if (!streamId) {
+            assert.equal(typeof result.id,'string');
+            streamId=result.id;
+          } else if (result.data!==undefined) {
+            assert.equal(result.channel,'stdout');
+            streamChunks.push(Buffer.from(result.data,'base64').toString());
+          } else {
+            assert.equal(result.exitCode,0);
+            streamExit=result.exitCode;
+          }
+          args={id:streamId};
+          next='pappai_stream_read';
+        }
+        if (streamExit===undefined) items=[{type:'function_call',name:next,
+          id:'fc_'+turns.length,call_id:'stream_'+turns.length,status:'completed',arguments:JSON.stringify(args)}];
+      } catch (error) {
+        providerFailure=error;
+        res.writeHead(400).end('Unexpected workspace tool result');
+        return;
+      }
+    }
     if (toolTurn) offeredTools=request.tools.map((tool:{name:string})=>tool.name);
     for (const item of request.input) if (item.type==='function_call_output') workspaceResults.set(item.call_id,JSON.stringify(item.output));
     const events=[{type:'response.created',response:{id}},
@@ -117,6 +151,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.match(workspaceResults.get('workspace_1') ?? '',/Permission denied/);
   assert.match(workspaceResults.get('workspace_2') ?? '',/inspectee/);
   assert.match(workspaceResults.get('workspace_3') ?? '',/provides/);
+  assert.ok(workspaceResults.get('workspace_4')?.includes(inspector));
   await call(profile,'$.profile.scope.set',{scope:[persistentApp]});
   await call(persistentApp,'$.lifecycle.start');
   const interrupted=assert.rejects(call(persistentApp,'agent.execute',{input:'HOLD-UNTIL-INTERRUPTED'}),/interrupted/);
@@ -124,5 +159,50 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.deepEqual(await call(persistentApp,'agent.interrupt'),{interrupted:true});
   await interrupted;
   assert.equal(turns.length,6);
+  const named = async (name:string, variant:unknown) => {
+    const {id} = await call('~','$.children.createApp',{name,profile,permissions:[],
+      source:{manifest:{run:{asAgent:variant}}}});
+    await call(profile,'$.profile.scope.set',{scope:[id]});
+    await call(id,'$.lifecycle.start');
+    return id;
+  };
+  const namedShot = await named('named method',{executors:{mode:'oneShot'},settings:{model:'gpt-5.4',methods:{
+    classify:{inputSchema:{type:'string'},outputSchema:{type:'integer'},instructions:'Classify the supplied string.'},
+  }}});
+  assert.equal(await call(namedShot,'classify','NAMED-INPUT'),7);
+  const userInputs=JSON.parse(turns[6]).filter((item:any)=>item.role==='user')
+    .flatMap((item:any)=>item.content).map((item:any)=>item.text);
+  assert.ok(userInputs.includes(JSON.stringify('NAMED-INPUT')));
+  assert.ok(!userInputs.some((text:string)=>text?.includes('"method":"classify"')));
+
+  const namedSession = await named('named session',{executors:{mode:'persistent'},settings:{model:'gpt-5.4'}});
+  assert.deepEqual(await call(namedSession,'agent.sendMessage',{input:'NAMED-SESSION-MESSAGE'}),{accepted:true});
+  const history=await call(namedSession,'agent.getHistory');
+  const message=history.messages.find((m:any)=>m.role==='user' && m.text.includes('NAMED-SESSION-MESSAGE'));
+  assert.deepEqual(JSON.parse(message.text),{from:namedSession,event:'$.session.message',
+    data:{sender:admin.id,input:'NAMED-SESSION-MESSAGE'}});
+  assert.ok(history.messages.some((m:any)=>m.role==='assistant'));
+  const {id:target}=await call('~','$.children.createApp',{name:'stream destination',permissions:[],source:{manifest:{
+    executors:{mode:'oneShot'},run:{type:'process',settings:{command:'/bin/true',cwd:'/tmp',features:{
+      greet:{type:'method',version:'1',description:'Print a greeting',terminal:true,pipe:true,
+        command:{command:'/bin/echo',args:['stream-ok']}},
+    }}},
+  }}});
+  streamTarget=target;
+  await call(target,'$.lifecycle.start');
+  await call(namedShot,'$.permissions.set',{permissions:[{node:target,methods:'greet'}]});
+  await call(profile,'$.profile.scope.set',{scope:[namedShot]});
+  await call(namedShot,'$.lifecycle.start');
+  for (const mode of ['pipe','terminal']) {
+    streamMode=mode;
+    streamId='';
+    streamExit=undefined;
+    streamChunks.length=0;
+    try { await call(namedShot,'classify','READ-'+mode); }
+    catch (error) { throw providerFailure ?? error; }
+    assert.equal(streamExit,0);
+    assert.equal(streamChunks.join('').trim(),'stream-ok');
+  }
+  streamMode='';
   assert.deepEqual(await call(profile,'codex.remove'),{configured:false});
 });

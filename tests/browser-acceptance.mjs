@@ -161,7 +161,13 @@ async function launchTerminal(page, commandLine) {
 }
 
 async function assertTerminalState(tab, state) {
-  await tab.and(tab.page().locator(`[data-state="${state}"]`)).waitFor();
+  try {
+    await tab.and(tab.page().locator(`[data-state="${state}"]`)).waitFor();
+  } catch (error) {
+    const detail = await tab.locator('.terminal-tab-dot').getAttribute('title', {timeout:1000}).catch(() => null);
+    const screen = await tab.page().locator('.terminal-frame:not([hidden]) .xterm-rows').allTextContents();
+    throw Error('Expected terminal state ' + state + ', got ' + (detail ?? 'no selected terminal') + ': ' + screen.join('').trim(), {cause:error});
+  }
   const dot = tab.locator('.terminal-tab-dot');
   assert.ok(await dot.isVisible());
   const color = await dot.evaluate((el, state) => getComputedStyle(el, state === 'failed' ? '::before' : null).backgroundColor, state);
