@@ -158,7 +158,7 @@ test('TEAM defaults delegate creation on the team and node management below it',
   assert.equal(store.allows(user.id,team.id,'$.team.members.add'),false);
   assert.equal(store.allows(user.id,user.id,'$.permissions.set'),true);
   assert.equal(store.allows(user.id,'~','$.children.createTeam'),false);
-  assert.equal(store.allowsCli(user.id,user.id,'shell',{}),true);
+  assert.equal(store.allows(user.id,user.id,'shell',{}),true);
   assert.equal(store.allowsEvent(user.id,user.id,'update'),true);
   assert.equal(store.canDiscover(user.id,user.id),true);
   assert.equal(store.hasHttp(user.id),false);
@@ -203,4 +203,27 @@ test('membership writes authorize the selected member on the receiving TEAM', t=
     assert.equal(manage({memberId:profile.id}).changed,true);
   }
   assert.equal(store.get(profile.id)?.parentId,'~');
+});
+
+test('migrated PROFILE terminal rules preserve ordered grants and denies until explicit replacement', t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const original=new Store(db);
+  const profile=original.create('~','profile',{name:'profile'}).id;
+  const team=original.create('~','team',{name:'ops',permissions:[]}).id;
+  const rules=[{node:profile,cli:{'fixture.login':{const:{reject:true}}},deny:true},
+    {node:profile,cli:'fixture.login'},{node:profile,methods:true}];
+  db.exec('DROP TRIGGER replace_migrated_methods; DROP TABLE migrated_profile_methods');
+  db.prepare('UPDATE nodes SET permissions=? WHERE id=?').run(JSON.stringify(rules),team);
+  const migrated=new Store(db);
+  migrated.profileTerminal=method=>['fixture.login','fixture.secret'].includes(method);
+  assert.equal(migrated.allows(team,profile,'fixture.login',{}),true);
+  assert.equal(migrated.allows(team,profile,'fixture.login',{reject:true}),false);
+  assert.equal(migrated.allows(team,profile,'fixture.secret',{}),false);
+  assert.equal(migrated.allows(team,profile,'fixture.status',{}),true);
+  assert.equal(migrated.get(team)!.permissions!.some(rule=>'cli' in rule),false);
+  assert.throws(()=>migrated.create('~','team',{name:'new',permissions:rules}),/Unsupported permission/);
+  const result=migrated.manage('~',team,'$.permissions.set',{permissions:[{node:profile,methods:'fixture.secret'}]});
+  assert.ok(result);
+  assert.equal(migrated.allows(team,profile,'fixture.secret',{}),true);
+  assert.equal(migrated.allows(team,profile,'fixture.login',{}),false);
 });

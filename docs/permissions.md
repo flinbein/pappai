@@ -22,7 +22,7 @@ When `permissions` is omitted, a new TEAM receives these two rules. Selectors re
 
 ```json
 [
-  {"node":"./**","methods":true,"cli":true,"events":true,"delivery":true,"discover":true},
+  {"node":"./**","methods":true,"events":true,"delivery":true,"discover":true},
   {"node":".","methods":["$.children.createTeam","$.children.createUser","$.children.createApp","$.children.createProfile"]}
 ]
 ```
@@ -42,7 +42,6 @@ Choose the action that corresponds to the operation you intend to perform.
 | Action `type` | Other action fields | Permission checked |
 | --- | --- | --- |
 | `call` | `node`, `method`, optional `data` | Invoke a method with this input. |
-| `cli` | `node`, `method`, optional `input` | Launch a CLI feature with this input. |
 | `event` | `node`, `event`, optional `data` | Receive an event from the given source node. |
 | `delivery` | `node` | See delivery information about this recipient when publishing. |
 | `discover`, `help` | `node` | Discover the node directly. |
@@ -78,11 +77,13 @@ File `write` permits reading and writing. Denying `read` removes both. Denying `
 
 `network` enables process network access. The separate `http` permission allows incoming public HTTP requests. Binding an authorization PROFILE preserves the APP's effective permissions for its own work. Profile-defined MCP connections also require the relevant permissions of the selected PROFILE. See [Codex APPs](codex.md) and [webhook configuration](webhook.md).
 
-Use `cli` to allow a USER to launch an interactive feature on a matching node. It supports the same name selectors, input schemas and ordered deny rules as `methods`. Calls made by the interactive program undergo their own method checks. For example, the following grants device login on one PROFILE. Include a discover rule if the user needs to find the PROFILE in the panel.
+Use `methods` to allow a USER to launch a terminal or pipe method. Its name selector, input schema and ordered deny rules apply to every advertised mode. Calls made by the interactive program undergo their own method checks. For example, the following grants device login on one PROFILE. Include a discover rule if the user needs to find the PROFILE in the panel.
 
 ```json
 [
-  {"node":"PROFILE_ID","discover":true,"cli":"codex.authorize","methods":["codex.setup","codex.status"]},
+  {"node":"PROFILE_ID","discover":true,"methods":["codex.authorize","codex.setup","codex.status"]},
   {"network":true}
 ]
 ```
+
+After upgrading, existing permission lists retain their former CLI decisions for PROFILE terminal methods, including denies and the absence of a grant. To adopt unified permissions, replace the list with explicit method grants after reviewing the previously separate interactive grants.

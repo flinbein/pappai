@@ -16,7 +16,7 @@ test('catalog inventory locates grants, denies, dormant rules and both sides of 
     {methods:{'$.app.start':{type:'object',properties:{force:{const:true}}}}},
     {nodeType:'user',methods:'$.children.*'},
     {events:['notice','$.node.permissions.updated'],deny:true},
-    {cli:true,read:'/data'},
+    {read:'/data'},
   ]}).id;
   const findings=catalogUpgradeFindings(db);
   assert.equal(findings.length,4);

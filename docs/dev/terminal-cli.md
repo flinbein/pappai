@@ -12,7 +12,7 @@ The built-in process runner also mounts this socket in each sandboxed APP execut
 | `pappai help [--schema] [--doc] NODE [FEATURE]` | Request help. Flags include the schema and documentation when available. |
 | `pappai discover [JSON]` | Request the visible node directory. The current operation lists all visible entries. |
 | `pappai emit EVENT [JSON]` | Publish an application event as the effective caller. |
-| `pappai cli NODE METHOD [JSON]` | Prepare an interactive CLI feature with the supplied JSON and relay its PTY. |
+| `pappai cli [--terminal|--pipe] NODE METHOD [JSON]` | Open a method in terminal or pipe mode with JSON input. Terminal mode is the default. |
 | `pappai cli NODE METHOD -- [ARG ...]` | Supply `{"args":[...]}` as feature input. The feature must accept this input shape. |
 | `pappai run PROGRAM [ARG ...]` | Start a separate bubblewrap process. Everything after `run` is the program and its literal arguments. |
 
@@ -37,7 +37,7 @@ The terminal launcher pins filesystem grants by descriptor before starting bubbl
 
 An ordinary manual WebSocket launch accepts `{argv,env?,cols?,rows?}` or the older `{command,cols?,rows?}`. The Python bridge passes the argument array directly to exec. It splits the legacy command with POSIX quoting. Environment overrides apply only to the requested program. The controller reserves names starting with `PAPPAI_`.
 
-A feature launch accepts `{cli:{node,method,input},cols?,rows?}`. The controller checks the caller's CLI grant and asks the runner to prepare the action. It pins each approved regular file by descriptor and mounts that inode read-only at `/run/pappai/cli/0`, `/run/pappai/cli/1`, and so on inside a new sandbox. An unrestricted caller's action receives the standard read-only system mounts, private `/tmp` and network access. The optional forced sandbox of an ordinary unrestricted shell also restricts its nested actions' network access. For a restricted caller, the caller's sandbox determines filesystem and network access.
+A feature launch accepts `{cli:{node,method,input},cols?,rows?}`. The controller checks the caller's method grant and asks the runner to prepare the action. It pins each approved regular file by descriptor and mounts that inode read-only at `/run/pappai/cli/0`, `/run/pappai/cli/1`, and so on inside a new sandbox. An unrestricted caller's action receives the standard read-only system mounts, private `/tmp` and network access. The optional forced sandbox of an ordinary unrestricted shell also restricts its nested actions' network access. For a restricted caller, the caller's sandbox determines filesystem and network access.
 
 The runner's `@cli.prepare` reply can include `calls: ["setup", "status"]`. Each name grants one method in this runner's namespace on the target PROFILE, subject to the caller's current permissions. Actions with calls can also use `me` and `run`. An empty list omits the socket. When omitted, the list defaults to empty except for the existing `authorize` feature, which defaults to `setup` and `status`. Action sockets reject nested CLI feature launches, impersonation and unrelated RPC.
 
@@ -48,3 +48,22 @@ Running `pappai cli` from a shell forwards the nested PTY's bytes, terminal size
 The Linux controller running as root also listens at `/run/pappai-admin/rpc.sock` in a root-owned directory with mode 0700. This directory is outside sandbox mounts. The CLI uses that endpoint in a direct container shell. Its default caller is the workspace (`~`). The controller logs local administrative operations with their effective caller. Each sandbox broker rejects the identity override on the server. Neither endpoint requires environment credentials.
 
 Run the Linux PTY and broker tests inside the pappai image with namespaces enabled and `PAPPAI_TEST_BWRAP=1` using `node --test tests/terminal.test.ts tests/terminal-cli.test.ts tests/profile-cli.test.ts`.
+
+## Streaming methods
+
+An APP method with `terminal: true` uses a PTY. With `pipe: true` the caller can exchange independent byte streams. A method can offer both. Each call validates the method permission and input schema. For example, `pappai cli --pipe APP_ID convert '{"format":"png"}' <input.bin >output.png` passes a binary file, writes the result to disk and leaves diagnostics on stderr.
+
+A process feature can declare a separate command. The controller resolves its arguments and environment for each call, then runs the command with the APP's identity. This feature binds an input field and the controller-assigned caller to separate arguments.
+
+```json
+{
+  "type":"method","version":"1","description":"Print the report label and caller.",
+  "pipe":true,"terminal":true,
+  "schema":{"input":{"type":"object","required":["label"],"properties":{"label":{"type":"string"}}}},
+  "command":{"command":"/usr/bin/printf","args":["%s %s\n",{"from":"parameters","select":"/input/label"},{"from":"parameters","select":"/caller"}]}
+}
+```
+
+Without a separate command the assigned executor receives a queue item with `id`, `from`, `method`, `data` and `streamMode`. Only that executor can open the call's response channels. Read geometry with `pappai response "$id" term`. Add `--watch` to print updates as JSON lines. The first working channel or successful `exec` accepts the call. Use `stdin` for a single reader and `stdout` or `stderr` for sequential writers. Closing a writer leaves the call open. Finish with `exit CODE`. Before accepting, use `return JSON` or `throw JSON` for an immediate result. An executor can run `pappai -r NODE --with-rpc response "$id" exec PROGRAM ARG ...` to connect all child channels and use its exit status. The child inherits the restricted RPC context.
+
+A manual terminal WebSocket accepts `{cli:{node,method,input,mode,stdin,stdout},cols,rows}`. Pipe calls select `keyboard` or `file` for stdin, and `screen` or `download` for stdout. The server supplies a one-use `stdinUrl` after the receiver opens input. POST raw `application/octet-stream` bytes with the same browser session. Fetch `stdoutUrl` to download bytes as they arrive. Closing the WebSocket cancels the call and unfinished HTTP transfers. The screen uses binary messages with rendered-byte acknowledgements. Send `{"eof":true}` to close keyboard input.

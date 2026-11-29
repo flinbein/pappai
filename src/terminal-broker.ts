@@ -40,14 +40,14 @@ export function terminalBroker(authorized: () => boolean, handle: Handler, admin
         if (!authorized()) throw Error('Terminal session expired');
         if ('asNode' in request && (!adminPath || typeof request.asNode !== 'string' || !request.asNode))
           throw Error('Changing identity requires the local administrator socket');
-        if (!['me','call','help','discover','publish','checkPermissions','cli','run'].includes(request.method))
+        if (!['me','call','help','discover','publish','checkPermissions','cli','run','response'].includes(request.method))
           throw Error('Unknown terminal RPC method');
       } catch (error) {
         socket.end(controlFrame({error: (error as Error).message}));
         return;
       }
       // Non-streaming requests have no second message. Keep reading to notice a disconnect.
-      if (request.method !== 'cli' && request.method !== 'run') socket.on('data', () => socket.destroy());
+      if (request.method !== 'cli' && request.method !== 'run' && request.method !== 'response') socket.on('data', () => socket.destroy());
       handle(request, socket, life.signal).catch(error => {
         if (!socket.destroyed) socket.end(controlFrame({error: error.message}));
       });

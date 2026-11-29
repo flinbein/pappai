@@ -1,3 +1,7 @@
+import { MethodStream, frames, packet, writeBytes, type StreamMode } from './method-stream.ts';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { streamHttp } from './stream-http.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync } from 'node:fs';
 import type { IncomingMessage, Server } from 'node:http';
@@ -20,17 +24,22 @@ const validDimension = (n: unknown) => typeof n === 'number' && Number.isInteger
 export type TerminalView = FileView;
 type CliAction = {files: string[]; argv: string[]; env?: Record<string,string>; node?:string; calls?:string[]};
 export type TerminalHooks = {
+  track?(stream:MethodStream,node:string,method:string):void;
+  feature?(actor:string,node:string,method:string,input:unknown,mode:StreamMode,context?:PermissionContext):'command'|'queue'|'profile';
+  command?(node:string,method:string,parameters:{input:unknown;caller:string}):{argv:string[];env?:Record<string,string>;cwd?:string}|undefined;
+  queue?(actor:string,node:string,method:string,input:unknown,stream:MethodStream,context?:PermissionContext):Promise<unknown>;
+  response?(worker:string,id:string):{stream:MethodStream;complete:(result:unknown,error?:Error)=>void};
   prepareCli(actor: string, node: string, method: string, input: any, signal: AbortSignal): Promise<CliAction>;
   rpc(actor: string, method: string, params: any, view: TerminalView, signal: AbortSignal, ctx?:PermissionContext): Promise<any>;
 };
 type Command = {command?: string; argv?: string[]; env?: Record<string,string>};
-type Run = {argv:string[]; cwd:string; withRpc:boolean; tty:boolean; env?:Record<string,string>};
+type Run = {argv:string[]; cwd:string; withRpc:boolean; tty:boolean; appCommand?:boolean; reportStdinClosed?:boolean; env?:Record<string,string>};
 type TerminalProcess = {child: ChildProcess; sandboxed: boolean};
 type TerminalContext = {
   store: Store; actor: string; hooks?: TerminalHooks; authorized: () => boolean;
   signal: AbortSignal; forceSandbox: boolean; children: Set<Promise<void>>;
   depth: number; budget: {preparing: number};
-  permissions?: PermissionContext; mounted?: TerminalView; scope?: Pick<CliAction,'node'|'calls'>;
+  worker?:string; permissions?: PermissionContext; mounted?: TerminalView; scope?: Pick<CliAction,'node'|'calls'>;
 };
 
 function checkCommand(command: Command) {
@@ -54,7 +63,7 @@ async function prepare(context: TerminalContext, cli: any) {
   try {
     const input = cli.input === undefined ? {} : cli.input;
     function check() {
-      if (context.permissions && !context.store.contextAllows(context.actor,context.permissions,cli.node,'cli',cli.method,input))
+      if (context.permissions && !context.store.contextAllows(context.actor,context.permissions,cli.node,'methods',cli.method,input))
         throw Error('Permission denied');
     }
     check();
@@ -77,6 +86,83 @@ function runOptions(params: any): Run {
   return params;
 }
 
+function openStream(context:TerminalContext,params:any,cols:number,rows:number) {
+  const {actor,hooks,permissions}=context;
+  const {node,method,input={},mode='terminal',timeoutMs=86400000}=params ?? {};
+  if (!Number.isInteger(timeoutMs) || timeoutMs<1 || timeoutMs>86400000) throw Error('Invalid timeout');
+  if (!hooks?.feature || !['pipe','terminal'].includes(mode) || typeof method!=='string' || typeof node!=='string' ||
+      !validDimension(cols) || !validDimension(rows) || Buffer.byteLength(JSON.stringify(input))>10240) throw Error('Invalid stream call');
+  const feature=()=>hooks.feature!(actor,node,method,input,mode,permissions);
+  const kind=feature();
+  const check=()=>{
+    context.signal.throwIfAborted();
+    if (!context.authorized() || feature()!==kind) throw Error('Stream authorization expired');
+  };
+  const stream=new MethodStream(mode,cols,rows,check);
+  hooks.track?.(stream,node,method);
+  const abort=()=>stream.cancel();
+  context.signal.addEventListener('abort',abort,{once:true});
+  const refresh=setInterval(()=>{try {check();} catch {stream.cancel();}},500);
+  refresh.unref();
+  const timeout=setTimeout(abort,timeoutMs);
+  const cleanup=()=>{ clearInterval(refresh); clearTimeout(timeout); context.signal.removeEventListener('abort',abort); };
+  stream.once('cancel',cleanup); stream.once('finished',cleanup);
+  async function start() {
+    try {
+      stream.check();
+      if (kind==='queue') {
+        const result=await hooks!.queue!(actor,node,method,input,stream,permissions);
+        if (!stream.accepted) {
+          stream.accept(method);
+          if (result!==undefined) await writeBytes(stream.output,packet(1,Buffer.from(JSON.stringify(result))));
+        }
+        stream.finish(0);
+      } else {
+        const profile=kind==='profile';
+        const command=profile ? await hooks!.prepareCli(actor,node,method,input,stream.life.signal)
+          : hooks!.command!(node,method,{input,caller:actor});
+        if (!command) throw Error('Missing stream command');
+        stream.check();
+        const running={...context,actor:profile ? actor : node,authorized:()=>{try {check();return true;} catch {return false;}},
+          signal:AbortSignal.any([context.signal,stream.life.signal]),...(profile ? {} : {permissions:undefined,mounted:undefined,scope:undefined,worker:undefined,forceSandbox:false})};
+        const {child}=launch(running,command,cols,rows,profile ? command as CliAction : undefined,
+          profile ? undefined : {argv:command.argv,cwd:(command as Run).cwd ?? '/tmp',withRpc:true,appCommand:true,tty:mode==='terminal',reportStdinClosed:true});
+        let diagnostic='';
+        child.stderr!.on('data',bytes=>{diagnostic=(diagnostic+bytes.toString()).slice(-2048);});
+        child.on('error',error=>{diagnostic=error.message;});
+        try { await stream.bridge(child.stdout!,child.stdin!); }
+        catch(error) { throw diagnostic ? Error(diagnostic) : error; }
+      }
+    } catch(error) {
+      if (stream.life.signal.aborted) return;
+      if (!stream.accepted) {stream.emit('startFailed',(error as Error).message); stream.finish(1);}
+      else {try {await writeBytes(stream.output,packet(2,Buffer.from((error as Error).message)));} finally {stream.finish(1);} }
+    }
+  }
+  setImmediate(()=>void start().catch(()=>stream.cancel()));
+  return stream;
+}
+
+async function relaySocket(stream:MethodStream,socket:Socket) {
+  stream.on('started',program=>socket.write(controlFrame({started:true,program})));
+  stream.on('startFailed',error=>socket.write(controlFrame({startFailed:true,error})));
+  stream.once('cancel',()=>socket.destroy());
+  const receive=async()=>{
+    for await (const {kind,data} of frames(socket)) {
+      stream.check();
+      if (kind===1 && !stream.inputEnded) await writeBytes(stream.input,data);
+      else if (kind===2 && data.length===4) stream.resize(data.readUInt16BE(2),data.readUInt16BE(0));
+      else if (kind===3 && !data.length) stream.endInput();
+      else throw Error('Invalid stream input');
+    }
+  };
+  void receive().catch(()=>stream.cancel());
+  try {
+    for await (const chunk of stream.output) await writeBytes(socket,chunk);
+    socket.end(controlFrame({exitCode:stream.result ?? 1}));
+  } catch {socket.destroy();} finally {stream.cancel();}
+}
+
 async function relayNested(context: TerminalContext, request: BrokerRequest, socket: Socket) {
   if (!validDimension(request.cols) || !validDimension(request.rows)) throw Error('Invalid terminal dimensions');
   if (context.depth > 4 || context.budget.preparing + context.children.size >= 16) throw Error('Too many terminal processes');
@@ -84,6 +170,10 @@ async function relayNested(context: TerminalContext, request: BrokerRequest, soc
   const earlyInput = () => socket.destroy();
   socket.on('data', earlyInput);
   const run = request.method === 'run' ? runOptions(request.params) : undefined;
+  if (!run && context.hooks?.feature) {
+    socket.removeListener('data',earlyInput);
+    return relaySocket(openStream(context,request.params,request.cols!,request.rows!),socket);
+  }
   const descriptor = run ? undefined : await prepare(context, request.params);
   socket.removeListener('data', earlyInput);
   socket.pause();
@@ -102,11 +192,77 @@ async function relayNested(context: TerminalContext, request: BrokerRequest, soc
   });
 }
 
+const attached=new WeakMap<MethodStream,Set<string>>();
+async function response(context:TerminalContext,params:any,socket:Socket) {
+  const {id,action}=params ?? {};
+  if (!context.worker || !context.hooks?.response || typeof id!=='string') throw Error('Unknown stream call');
+  const {stream,complete}=context.hooks.response(context.worker,id);
+  const check=()=>{context.signal.throwIfAborted();context.hooks!.response!(context.worker!,id);};
+  const done=(value:unknown)=>socket.end(controlFrame({result:value}));
+  if (action==='term') {
+    if (!params.watch) {done(stream.term());return;}
+    const write=()=>{if(socket.writableLength>65536) socket.destroy(); else socket.write(controlFrame({result:stream.term()}));};
+    const end=()=>socket.end(controlFrame({end:true}));
+    stream.on('resize',write);stream.once('finished',end);stream.once('cancel',end);
+    socket.once('close',()=>{stream.off('resize',write);stream.off('finished',end);stream.off('cancel',end);});
+    write();return;
+  }
+  if (['exit','throw','return'].includes(action)) {
+    if (action!=='exit' && stream.accepted) throw Error('Stream already accepted');
+    if (action==='exit') {
+      if (!Number.isInteger(params.value) || params.value<0 || params.value>255) throw Error('Invalid exit code');
+      stream.accept('response');stream.finish(params.value);complete(undefined);
+    } else if (action==='throw') {
+      stream.accept('response');await writeBytes(stream.output,packet(2,Buffer.from(JSON.stringify(params.value))));
+      stream.finish(1);complete(undefined);
+    } else complete(params.value);
+    done(null);return;
+  }
+  const channels=attached.get(stream) ?? new Set<string>();
+  if (!['stdin','stdout','stderr','exec'].includes(action) || channels.has(action) || channels.has('exec') ||
+      (action==='exec' && stream.accepted)) throw Error('Channel unavailable');
+  attached.set(stream,channels); channels.add(action);
+  const life=AbortSignal.any([stream.life.signal,context.signal]);
+  const end=()=>socket.destroy();
+  stream.once('cancel',end);
+  const closed=()=>{stream.off('cancel',end);if(action!=='stdin')channels.delete(action);};
+  try {
+    if (action==='exec') {
+      const run=runOptions({...params.run,tty:stream.mode==='terminal'});
+      const {child}=launch({...context,signal:life},run,stream.cols,stream.rows,undefined,run);
+      child.stderr!.resume(); child.on('error',()=>{});
+      await stream.bridge(child.stdout!,child.stdin!);
+      complete(undefined);done(stream.result);return;
+    }
+    stream.accept('response');
+    if (action==='stdin') {
+      stream.ready();
+      const readerClosed=()=>stream.endInput(false,true);
+      socket.once('close',readerClosed);
+      try {
+        for await (const data of stream.input.iterator({destroyOnReturn:false})) {
+          check(); await writeBytes(socket,packet(1,data));
+        }
+        socket.end(controlFrame({exitCode:stream.inputAborted ? 1 : 0}));
+      } finally {socket.off('close',readerClosed);readerClosed();}
+    } else {
+      socket.write(controlFrame({ready:true}));
+      for await (const {kind,data} of frames(socket)) {
+        check();
+        if (kind===3 && !data.length) {done(null);return;}
+        if (kind!==1 || data.length>65536) throw Error('Invalid writer frame');
+        await writeBytes(stream.output,packet(action==='stderr' ? 2 : 1,data));
+      }
+    }
+  } finally {closed();}
+}
+
 async function dispatch(context: TerminalContext, request: BrokerRequest, socket: Socket, mounted: TerminalView) {
   const {actor,store,scope,signal} = context;
   if (scope && !['me','run'].includes(request.method) && !(request.method === 'call' && request.params?.node === scope.node &&
       scope.calls?.includes(request.params?.method))) throw Error('Operation outside the CLI launch permissions');
   const permissions = store.restrict(actor,context.permissions,request.restrictPermissions,request.permissions);
+  if (request.method==='response') return response({...context,permissions},request.params,socket);
   if (request.method === 'cli' || request.method === 'run') {
     await relayNested({...context, permissions},request,socket);
     return;
@@ -141,7 +297,7 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
   if (!authorized()) throw Error('Terminal session expired');
   if (context.children.size >= 16) throw Error('Too many terminal processes');
   const view: TerminalView = store.fileSnapshot(actor,context.permissions,context.mounted?.sandbox ?? undefined);
-  if (!view.sandbox && (forceSandbox || action || run)) {
+  if (!view.sandbox && (forceSandbox || action || (run && !run.appCommand))) {
     view.sandbox = {read: [], write: [], network: !!(action || run) && !forceSandbox};
     view.allows = (path, write = false) => path === '/tmp' || path.startsWith('/tmp/') ||
       fileLevel([], path) >= (write ? 2 : 1);
@@ -175,11 +331,11 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
     }
   }
   try {
-    if (sandbox && hooks && (run ? run.withRpc : !action || action.calls?.length))
+    if ((sandbox || run?.appCommand) && hooks && (run ? run.withRpc : !action || action.calls?.length))
       broker = terminalBroker(() => !active.aborted && authorized(), (request, socket, connectionSignal) =>
         dispatch({...context, signal: AbortSignal.any([active,connectionSignal]), depth: context.depth + 1,
           scope: action ?? context.scope, mounted:view},request,socket,view));
-    if (run) {
+    if (run && !run.appCommand) {
       view.privateTmp = ownedTmp = mkdtempSync('/run/pappai-run-');
       if (context.mounted?.sandbox && run.cwd.startsWith('/tmp/')) {
         const fd = pinWorkingDirectory(actor,run.cwd,context.mounted);
@@ -206,9 +362,10 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
       parentAllowsWrite:context.mounted && (path => context.mounted!.allows(path,true)),
       passFd:fd => 4 + childFds.push(fd)});
     const childEnv = {...command.env,
+      ...(run?.appCommand && !sandbox && broker && {PAPPAI_RPC_SOCKET:broker.path}),
       ...(view.scratch && {PAPPAI_CLI_TMP: view.scratch.path})};
     const data = Buffer.from(JSON.stringify({...command, env: childEnv, ...(verifyMounts.length && {verifyMounts}),
-      ...(run && {tty:run.tty,cwd:view.allows(run.cwd) ? run.cwd : '/tmp'})}));
+      ...(run && {tty:run.tty,reportStdinClosed:run.reportStdinClosed,cwd:view.allows(run.cwd) ? run.cwd : '/tmp'})}));
     if (data.length > 65536) throw Error('Terminal command is too long');
     const header = Buffer.alloc(8);
     header.writeUInt32BE(data.length);
@@ -331,8 +488,53 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
   const localChildren = new Set<Promise<void>>();
   const localBudget = {preparing:0};
   const localLife = new AbortController();
+  const http=streamHttp(user,address);
   const executorEndpoints = new Map<string, () => void>();
 
+  const agentStreams=new Map<string,{worker:string;stream:MethodStream;reader:ReturnType<typeof frames>;reading:boolean;timer:NodeJS.Timeout}>();
+  function closeAgentStream(id:string) {
+    const entry=agentStreams.get(id);
+    if (!entry) return;
+    agentStreams.delete(id);clearTimeout(entry.timer);entry.stream.cancel();
+  }
+  async function agentRequest(worker:string,actor:string,method:string,params:any,current:()=>boolean) {
+    if (!current() || !hooks) throw Error('Inactive executor');
+    if (method==='stream.open') {
+      if ([...agentStreams.values()].filter(item=>item.worker===worker).length>=16) throw Error('Too many streams');
+      const id=randomUUID();
+      const stream=openStream({store,actor,hooks,authorized:current,signal:localLife.signal,forceSandbox:false,
+        children:localChildren,budget:localBudget,worker,depth:1},params,params.cols ?? 80,params.rows ?? 24);
+      const timer=setTimeout(()=>closeAgentStream(id),86400000);
+      agentStreams.set(id,{worker,stream,reader:frames(stream.output),reading:false,timer});
+      stream.once('startFailed',error=>{stream.output.write(packet(2,Buffer.from(error)));});
+      stream.once('cancel',()=>{agentStreams.delete(id);clearTimeout(timer);});
+      return {id};
+    }
+    const entry=agentStreams.get(params?.id);
+    if (!entry || entry.worker!==worker) throw Error('Unknown stream');
+    const {stream}=entry;stream.check();
+    switch(method) {
+      case 'stream.cancel':closeAgentStream(params.id);return {};
+      case 'stream.resize':stream.resize(params.cols,params.rows);return {};
+      case 'stream.closeInput':stream.endInput();return {};
+      case 'stream.write': {
+        if (stream.inputEnded || typeof params.data!=='string' || params.data.length>65536 ||
+          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(params.data))
+          throw Error('Expected base64 stream input');
+        await writeBytes(stream.input,Buffer.from(params.data,'base64'));return {};
+      }
+      case 'stream.read': {
+        if (entry.reading) throw Error('Read already pending');
+        entry.reading=true;
+        try {
+          const frame=await entry.reader.next();
+          if (frame.done) {const exitCode=stream.result ?? 1;closeAgentStream(params.id);return {exitCode};}
+          return {channel:frame.value.kind===2 ? 'stderr' : 'stdout',data:frame.value.data.toString('base64')};
+        } finally {entry.reading=false;}
+      }
+      default:throw Error('Unknown stream operation');
+    }
+  }
   server.on('upgrade', (req, socket, head) => {
     if (isWebRpcSocket(req.url)) return;
     function reject(status: string) {
@@ -377,6 +579,14 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
       });
       async function start(command: Command, cli?: any, cols = 80, rows = 24) {
         try {
+          if (cli!==undefined && hooks?.feature) {
+            const mode=cli.mode ?? 'terminal',stdin=cli.stdin ?? 'keyboard',stdout=cli.stdout ?? 'screen';
+            if (!['keyboard','file'].includes(stdin) || !['screen','download'].includes(stdout) ||
+                (mode!=='pipe' && (stdin==='file' || stdout==='download'))) throw Error('Invalid stream routing');
+            const stream=openStream(context,cli,cols,rows);
+            await http.relay(req,ws,stream,stdin,stdout);
+            return;
+          }
           const action = cli === undefined ? undefined : await prepare(context, cli);
           const terminal = launch(context, action ? {argv: action.argv, env: action.env} : command, cols, rows, action);
           relayTerminal(ws, terminal, manual, touch => user(req, touch) === actor);
@@ -403,6 +613,7 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
     });
   });
   return {
+    http:http.handle,agentRequest,
     executorSocket(id:string, actor:string, mounted:TerminalView, current:() => boolean) {
       if (!hooks || closing || executorEndpoints.has(id)) throw Error('Cannot open executor RPC socket');
       const life = new AbortController();
@@ -410,7 +621,7 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
       const budget = {preparing:0};
       const authorized = () => !closing && !life.signal.aborted && !mounted.revoked && current();
       const broker = terminalBroker(authorized,(request,socket,connectionSignal) =>
-        dispatch({store,actor,hooks,mounted,authorized,forceSandbox:false,children,budget,depth:1,
+        dispatch({store,actor,hooks,mounted,worker:id,authorized,forceSandbox:false,children,budget,depth:1,
           signal:AbortSignal.any([life.signal,connectionSignal])},request,socket,mounted));
       executorEndpoints.set(id,() => {
         executorEndpoints.delete(id);
@@ -423,7 +634,10 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
       });
       return broker.path;
     },
-    closeExecutor(id:string) { executorEndpoints.get(id)?.(); },
+    closeExecutor(id:string) {
+      executorEndpoints.get(id)?.();
+      for (const [key,entry] of agentStreams) if (entry.worker===id) closeAgentStream(key);
+    },
     async enableAdmin() {
       if (!hooks) throw Error('Administrator RPC requires terminal hooks');
       admin = await adminBroker(async (request,socket,connectionSignal) => {

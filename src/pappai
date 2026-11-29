@@ -22,7 +22,12 @@ USAGE = """Usage: pappai [OPTIONS] COMMAND
   pappai help [--schema] [--doc] NODE [FEATURE]
   pappai discover [JSON]
   pappai emit EVENT [JSON]
-  pappai cli NODE METHOD [JSON]
+  pappai cli [--terminal|--pipe] NODE METHOD [JSON]
+  pappai response ID term [--watch]
+  pappai response ID stdin|stdout|stderr
+  pappai response ID return|throw JSON
+  pappai response ID exit CODE
+  pappai [OPTIONS] response ID exec PROGRAM [ARG ...]
   pappai cli NODE METHOD -- [ARG ...]
   pappai [OPTIONS] run PROGRAM [ARG ...]"""
 
@@ -41,6 +46,24 @@ def request(args):
                     'tty': all(os.isatty(fd) for fd in (0, 1, 2)),
                     'env': {key: os.environ[key] for key in
                             ('TERM', 'LANG', 'LC_ALL', 'LC_CTYPE', 'COLORTERM') if key in os.environ}}
+    if op == 'response' and len(args) >= 2:
+        call_id, action, *tail = args
+        params = {'id': call_id, 'action': action}
+        if action == 'term' and tail in ([], ['--watch']):
+            params['watch'] = bool(tail)
+        elif action in ('stdin', 'stdout', 'stderr') and not tail:
+            pass
+        elif action in ('return', 'throw', 'exit') and len(tail) == 1:
+            params['value'] = json.loads(tail[0])
+        elif action == 'exec' and tail:
+            params['run'] = request(['run', *tail])[1]
+        else:
+            raise ValueError(USAGE)
+        return op, params
+    if op == 'cli' and args and args[0] in ('--terminal', '--pipe'):
+        mode = args.pop(0)[2:]
+        _, params = request(['cli', *args])
+        return op, {**params, 'mode': mode}
     if op == 'cli' and len(args) >= 3 and args[2] == '--':
         return op, {'node': args[0], 'method': args[1], 'input': {'args': args[3:]}}
     if op in ('call', 'cli') and len(args) in (2, 3):
@@ -164,10 +187,12 @@ def main():
     method, params = request(args)
     if method == 'run':
         params['withRpc'] = with_rpc
+    elif method == 'response' and params['action'] == 'exec':
+        params['run']['withRpc'] = with_rpc
     elif with_rpc:
         raise ValueError('--with-rpc applies only to run')
     terminal = '/run/pappai/terminal.sock'
-    path = terminal if os.path.exists(terminal) else '/run/pappai-admin/rpc.sock'
+    path = os.environ.get('PAPPAI_RPC_SOCKET') or (terminal if os.path.exists(terminal) else '/run/pappai-admin/rpc.sock')
     cols, rows = size = geometry()
     message = json.dumps({'method': method, 'params': params, **options, 'cols': cols, 'rows': rows}).encode()
     if len(message) > 65536:
@@ -179,8 +204,36 @@ def main():
             raise ValueError('pappai RPC is unavailable in this process') from None
         sock.sendall(struct.pack('!I', len(message)) + message)
         if method in ('cli', 'run'):
-            return relay(sock, size, method == 'cli' or params['tty'])
+            return relay(sock, size, (params.get('mode', 'terminal') == 'terminal') if method == 'cli' else params['tty'])
+        if method == 'response':
+            action = params['action']
+            if action in ('stdout', 'stderr'):
+                kind, status = frame(sock)
+                if kind or not status.get('ready'):
+                    raise ValueError('Stream writer unavailable')
+                while True:
+                    data = os.read(0, 32768)
+                    sock.sendall(struct.pack('!BI', 1 if data else 3, len(data)) + data)
+                    if not data:
+                        break
+            elif action == 'stdin':
+                while True:
+                    kind, status = frame(sock)
+                    if not kind:
+                        return status['exitCode']
+                    sys.stdout.buffer.write(status)
+                    sys.stdout.buffer.flush()
+            elif action == 'term' and params['watch']:
+                while True:
+                    kind, status = frame(sock)
+                    if status.get('end'):
+                        return 0
+                    print(json.dumps(status['result']), flush=True)
         kind, status = frame(sock)
+        if method == 'response' and params['action'] == 'exec':
+            return status['result']
+        if method == 'response' and params['action'] != 'term':
+            return 0
         if kind:
             raise ValueError('Expected a terminal RPC result')
         print(json.dumps(status['result'], ensure_ascii=False))

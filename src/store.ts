@@ -30,7 +30,7 @@ export type PermissionContext = readonly PermissionLayer[];
 export function normalizeCreateTeamData(data: NodeSettings) {
   if (data.permissions !== undefined) return data;
   return {...data, permissions: [
-    {node:'./**', methods:true, cli:true, events:true, delivery:true, discover:true},
+    {node:'./**', methods:true, events:true, delivery:true, discover:true},
     {node:'.', methods:['$.children.createTeam','$.children.createUser','$.children.createApp','$.children.createProfile']},
   ]};
 }
@@ -72,6 +72,7 @@ function activeCaller<T extends PolicyNode>(node: T | undefined): node is T {
 
 export class Store {
   readonly db: DatabaseSync;
+  profileTerminal:(method:string)=>boolean=()=>false;
   constructor(db: DatabaseSync) {
     this.db = db;
     // SQLite requires foreign keys off while replacing a referenced table.
@@ -117,6 +118,21 @@ export class Store {
           ON CONFLICT(id) DO NOTHING;
         INSERT OR IGNORE INTO store_migrations VALUES (1);
       `);
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='migrated_profile_methods'").get()) {
+        db.exec('CREATE TABLE migrated_profile_methods(node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, rules TEXT NOT NULL)');
+        const save=db.prepare('INSERT INTO migrated_profile_methods VALUES(?,?)');
+        const update=db.prepare('UPDATE nodes SET permissions=? WHERE id=?');
+        for (const row of db.prepare("SELECT id,permissions FROM nodes WHERE permissions!='null'").all()) {
+          const rules=JSON.parse(String(row.permissions)) as Array<Rule & {cli?:Rule['methods']}>;
+          // Legacy method wildcards did not authorize PROFILE terminals. Preserve that boundary even for lists without a CLI rule.
+          const terminal=rules.filter(rule=>rule.cli!==undefined).map(({node,nodeType,deny,cli})=>({node,nodeType,deny,methods:cli}));
+          save.run(row.id,JSON.stringify(terminal));
+          if (terminal.length) update.run(JSON.stringify(rules.map(({cli,...rule})=>rule)),row.id);
+        }
+        db.exec(`CREATE TRIGGER replace_migrated_methods AFTER UPDATE OF permissions ON nodes BEGIN
+          DELETE FROM migrated_profile_methods WHERE node=NEW.id;
+        END`);
+      }
       if (version < 2 && db.prepare('PRAGMA foreign_key_check').get()) throw Error('Workspace foreign key violation');
       db.exec('COMMIT');
     } catch (err) {
@@ -323,9 +339,13 @@ export class Store {
     const targets = this.chain(target).map(n=>n.id);
     try {
       this.profileFor(actor);
-      return this.paths(actor).some(chain=>chain.every(owner=>allowsAtLevel(owner.permissions,
-        this.chain(owner).map(n=>n.id),targets,target.type,actorId,method,capability,data,
-        (selector,types)=>this.resolveNodes(owner.id,selector,types),this.member)));
+      const profileMethod=target.type==='profile' && capability==='methods' && method && this.profileTerminal(method);
+      return this.paths(actor).some(chain=>chain.every(owner=>{
+        const snapshot=profileMethod && this.db.prepare('SELECT rules FROM migrated_profile_methods WHERE node=?').get(owner.id);
+        const rules=snapshot ? JSON.parse(String(snapshot.rules)) : owner.permissions;
+        return allowsAtLevel(rules,this.chain(owner).map(n=>n.id),targets,target.type,actorId,method,capability,data,
+          (selector,types)=>this.resolveNodes(owner.id,selector,types),this.member);
+      }));
     } catch { return false; }
   }
   allowsLiveExecutor(actor:string,target:string,method:string,data?:unknown) {
@@ -336,9 +356,6 @@ export class Store {
 
   allows(actor: string,target: string,method: string,data?:unknown) {
     return typeof method === 'string' && !!method && this.permitted(actor,target,'methods',method,data);
-  }
-  allowsCli(actor:string,target:string,feature:string,input:unknown) {
-    return this.permitted(actor,target,'cli',feature,input);
   }
   allowsEvent(receiver:string,source:string,event:string,data?:unknown) {
     return this.permitted(receiver,source,'events',event,data);
@@ -456,9 +473,6 @@ export class Store {
         const data=normalizeCallData(action.method,action.data,this.get(node)?.type);
         return {allowed:this.subjectAllows(actor,subject,ctx,node,'methods',action.method,data)};
       }
-      case 'cli':
-        if (typeof action.method!=='string' || !action.method) throw Error('Expected a CLI method');
-        return {allowed:this.subjectAllows(actor,subject,ctx,node,'cli',action.method,action.input===undefined ? {} : action.input)};
       case 'event':
         if (typeof action.event!=='string' || !action.event) throw Error('Expected an event name');
         return {allowed:this.subjectAllows(actor,subject,ctx,node,'events',action.event,action.data)};
@@ -517,7 +531,8 @@ export class Store {
     } else if (method==='$.permissions.get') result={permissions:node.permissions};
     else if(method==='$.permissions.set') {
       validatePermissions(data.permissions);
-      changed=!isDeepStrictEqual(data.permissions,node.permissions);
+      changed=!isDeepStrictEqual(data.permissions,node.permissions) ||
+        !!this.db.prepare('SELECT 1 FROM migrated_profile_methods WHERE node=?').get(id);
       if (changed) this.db.prepare('UPDATE nodes SET permissions=? WHERE id=?').run(JSON.stringify(data.permissions),id);
     } else if(method==='$.app.http.get') result={name:node.httpName};
     else if(method==='$.app.http.set') this.setHttpName(id,data.name);

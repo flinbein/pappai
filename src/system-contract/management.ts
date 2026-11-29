@@ -13,7 +13,7 @@ export const workspace = {
 export const children = {
   '$.children': document('Create direct children of this workspace or team.', 'Call the appropriate create method on the parent. Each method requires its own permit on that parent and checks its arguments. A successful call returns the new ID. Subscribe to $.node.created on the children to observe creation.'),
   '$.children.createTeam': method('Create a working team under this parent.',
-    'Send {"name":"Operations"} for the delegation template. It grants operation, CLI, event, delivery and discovery access on descendants and the four child creation methods on the team itself. To grant a directory, supply the desired ordered rules with a file rule. The template grants no network access. An explicit [] leaves the team without additional grants. Pass null to leave this level unrestricted. The permit on the parent is checked against the effective initial rules.',
+    'Send {"name":"Operations"} for the delegation template. It grants method, event, delivery and discovery access on descendants and the four child creation methods on the team itself. To grant a directory, supply the desired ordered rules with a file rule. The template grants no network access. An explicit [] leaves the team without additional grants. Pass null to leave this level unrestricted. The permit on the parent is checked against the effective initial rules.',
     object(child, ['name']), created),
   '$.children.createUser': method('Create a stopped user account under this parent.',
     'Supply a display name and a unique email address. For example, {"name":"Jo","email":"jo@example.org"}. Omitted permissions default to []. Start the account with $.lifecycle.start to allow sign-in.',

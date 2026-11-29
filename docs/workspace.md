@@ -10,7 +10,7 @@ Use `discover` to list visible nodes and `help` to inspect methods and events. T
 
 ### Browse a node's contract
 
-`help({node})` returns an object keyed by feature name. It shows entries with no registered ancestor. Each entry has a type (`method`, `event`, `cli` or `document`), a version and a short description. A feature with descendants also has `provides`, counting descendants by type. Zero counts are omitted. Any feature may have children.
+`help({node})` returns an object keyed by feature name. It shows entries with no registered ancestor. Each entry has a type (`method`, `event` or `document`), a version and a short description. A feature with descendants also has `provides`, counting descendants by type. Zero counts are omitted. Any feature may have children.
 
 System services appear as documents whose names begin with `$.`. Each node of a supported type implements the whole service. If an agent knows the name and version of a system service from one node, it can use that same interface on another node advertising the same pair. The caller still needs permission for the operation and its arguments.
 
@@ -28,7 +28,7 @@ Pass `features: true` for the complete catalog, an exact name for one entry or a
 {"node":"APP_ID","features":["$.app.manifest","$.app.manifest.**"],"schema":true,"doc":true}
 ```
 
-Method schemas use `input` and `output`, event schemas use `data` and CLI features can specify `input`. Read a document through `help`, invoke a method through `call`, subscribe to an event or launch a CLI through the terminal. Set `description: false` for a compact index. An empty selection or an undiscoverable node returns `{}`. These options work through HTTP, WebSocket and executor requests.
+Method schemas use `input` and `output`, event schemas use `data`. Read a document through `help`, invoke a JSON method through `call`, subscribe to an event or open a method that advertises `terminal:true` or `pipe:true`. Set `description: false` for a compact index. An empty selection or an undiscoverable node returns `{}`. These options work through HTTP, WebSocket and executor requests.
 
 ## Start and stop nodes
 

@@ -78,11 +78,11 @@ test('directories intersect direct discoveries before adding ancestors; inline s
 test('TEAM callers, action data and strict workspace administrator checks match operation policy',t=>{
   const {store,user,team}=fixture(t);
   const target=team('target',null);
-  const actor=team('actor',[{node:target,cli:{login:{type:'object',properties:{args:true},required:['args']}},events:'alarm',delivery:true},
+  const actor=team('actor',[{node:target,methods:{login:{type:'object',properties:{args:true},required:['args']}},events:'alarm',delivery:true},
     {node:'~',methods:true},{network:true},{node:'@',http:true}]);
   const allowed=(action:unknown)=>store.checkPermissions(actor,{action}).allowed;
-  assert.equal(allowed({type:'cli',node:target,method:'login',input:{args:[]}}),true);
-  assert.equal(allowed({type:'cli',node:target,method:'login',input:{}}),false);
+  assert.equal(allowed({type:'call',node:target,method:'login',data:{args:[]}}),true);
+  assert.equal(allowed({type:'call',node:target,method:'login',data:{}}),false);
   assert.equal(allowed({type:'event',node:target,event:'alarm'}),true);
   assert.equal(allowed({type:'delivery',node:target}),true);
   assert.equal(allowed({type:'network'}),true);

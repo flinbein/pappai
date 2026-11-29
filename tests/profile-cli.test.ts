@@ -54,7 +54,7 @@ test('PROFILE CLI discovery, method permits and interactive credential import', 
   store.setStatus(user,'working');
   await assert.rejects(runner.prepareCli(user,profile,cli,{}),/Permission denied/);
   await controller.call(admin.id,{node:user,method:'$.permissions.set',data:{permissions:[
-    {node:profile,cli:{[cli]:schema},methods:'fixture.setup'},
+    {node:profile,methods:{[cli]:schema,'fixture.setup':'*'}},
   ]}});
   const plan=await runner.prepareCli(user,profile,cli,{});
   assert.deepEqual(plan.files,[helper]);
@@ -68,7 +68,7 @@ test('PROFILE CLI discovery, method permits and interactive credential import', 
     assert.deepEqual(await cliResult('me'),{id:'~',parentId:null,type:'workspace',name:'workspace'});
     assert.deepEqual(await cliResult('-u',user,'me'),{id:user,parentId:'~',type:'user',name:'Operator'});
     const team=store.create('~','team',{name:'Support',permissions:[
-      {node:profile,discover:true,cli,methods:'fixture.setup'},
+      {node:profile,discover:true,methods:[cli,'fixture.setup']},
     ]}).id;
     assert.equal((await cliResult('--as',team,'me')).type,'team');
     const restricted=await cliResult('--restrict',team,'discover');

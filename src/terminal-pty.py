@@ -198,6 +198,8 @@ def run():
                     os.close(sink)
                     sink = None
                     keys.clear()
+                    if launch.get('reportStdinClosed'):
+                        output.extend(packet(0, b'{"stdinClosed":true}'))
             if eof and not keys and sink is not None:
                 os.close(sink)
                 sink = None
@@ -210,7 +212,7 @@ def run():
     finally:
         if pid:
             try:
-                os.kill(pid, signal.SIGKILL)
+                os.killpg(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
         for fd in set(streams) | ({sink} if sink is not None else set()):

@@ -3,6 +3,7 @@ import type {Schema} from './schema.ts';
 
 export type Feature = {
   type: string;
+  terminal?:boolean; pipe?:boolean;
   description: string;
   version: string;
   doc?: string;
