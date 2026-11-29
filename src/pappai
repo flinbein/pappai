@@ -163,12 +163,12 @@ def relay(sock, size, interactive):
             termios.tcsetattr(0, termios.TCSANOW, previous)
 
 
-def main():
-    args = sys.argv[1:]
-    options = {}
+def parse_options(args, options, allow_identity=True):
     with_rpc = False
     while args and args[0] in ('-u', '--as', '-r', '--restrict', '--restrict-to', '--permissions', '--with-rpc'):
         flag = args.pop(0)
+        if flag in ('-u', '--as') and not allow_identity:
+            raise ValueError('Select the identity before response')
         if flag == '--with-rpc':
             with_rpc = True
             continue
@@ -182,6 +182,19 @@ def main():
             if key in options:
                 raise ValueError('Repeated option ' + flag)
             options[key] = json.loads(value) if key == 'permissions' else value
+    return with_rpc
+
+
+def main():
+    args = sys.argv[1:]
+    options = {}
+    with_rpc = parse_options(args, options)
+    if len(args) >= 3 and args[0] == 'response' and args[2].startswith('-'):
+        tail = args[2:]
+        with_rpc = parse_options(tail, options, allow_identity=False) or with_rpc
+        if not tail or tail[0] != 'exec':
+            raise ValueError('Response options must precede exec')
+        args = args[:2] + tail
     if (options or with_rpc) and not args:
         raise ValueError('Expected a command')
     method, params = request(args)
@@ -190,7 +203,7 @@ def main():
     elif method == 'response' and params['action'] == 'exec':
         params['run']['withRpc'] = with_rpc
     elif with_rpc:
-        raise ValueError('--with-rpc applies only to run')
+        raise ValueError('--with-rpc requires run or response exec')
     terminal = '/run/pappai/terminal.sock'
     path = os.environ.get('PAPPAI_RPC_SOCKET') or (terminal if os.path.exists(terminal) else '/run/pappai-admin/rpc.sock')
     cols, rows = size = geometry()

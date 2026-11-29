@@ -21,6 +21,10 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
     require('readline').createInterface({input:process.stdin}).on('line',line=>{
       const {id,method}=JSON.parse(line);
       if (method==='early') {cli('response',id,'return','{"early":true}');return;}
+      if (method==='nested') {
+        cli('response',id,'--permissions','[]','--with-rpc','exec','pappai','discover');
+        return;
+      }
       if (method==='channels') {
         const send=(action,input)=>execFileSync('pappai',['response',id,action],{input});
         const bytes=send('stdin');
@@ -35,7 +39,7 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
     });`;
   const app=store.create('~','app',{name:'Stream fixture',permissions:[],manifest:{
     run:{type:'process',settings:{command:'/usr/local/bin/node',args:['-e',worker],cwd:'/tmp',features:{
-      rpc:feature,channels:{...feature,pipe:true},early:{...feature,pipe:true},queued:{...feature,pipe:true},
+      rpc:feature,nested:{...feature,pipe:true},channels:{...feature,pipe:true},early:{...feature,pipe:true},queued:{...feature,pipe:true},
       broken:{...feature,pipe:true,command:{command:{select:'/input/token',from:'parameters'}}},
       geometry:{...feature,terminal:true,command:{command:'sh',args:['-c','read value; stty size; exit 9']}},
       binary:{...feature,schema,terminal:true,pipe:true,command:{command:'sh',args:['-c','cat; printf "%s" "$LABEL" >&2'],
@@ -91,6 +95,7 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
   assert.match(geometry.output,/31 99/);
   assert.equal(geometry.exit,9);
   assert.deepEqual(JSON.parse((await exec('pappai',['cli','--pipe',app,'early'])).stdout),{early:true});
+  assert.deepEqual(JSON.parse((await exec('pappai',['cli','--pipe',app,'nested'])).stdout),[]);
   const delegated=await exec('sh',['-c','printf "a\\000b" | pappai cli --pipe "$1" queued','sh',app],{encoding:'buffer'});
   assert.deepEqual(delegated.stdout,Buffer.from([97,0,98]));
   assert.equal(delegated.stderr.toString(),'diag');
