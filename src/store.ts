@@ -24,7 +24,7 @@ type NodeSettings = {name: string; email?: string; permissions?: unknown; manife
 type SqlNode = Omit<NodeRecord,'permissions'|'manifest'|'scope'> & {permissions: string; manifest: string | null; scope?: string | null};
 export type DirectoryEntry = Pick<NodeRecord,'id'|'parentId'|'type'|'name'> & {status?: NodeStatus};
 type PolicyNode = Pick<NodeRecord,'id'|'parentId'|'type'|'name'|'status'|'permissions'>;
-type PermissionLayer = {readonly subjects: readonly string[]; readonly permissions?: Rule[]};
+type PermissionLayer = {readonly clientId?:string;readonly subjects: readonly string[]; readonly permissions?: Rule[]};
 export type PermissionContext = readonly PermissionLayer[];
 
 export function normalizeCreateTeamData(data: NodeSettings) {
@@ -36,8 +36,6 @@ export function normalizeCreateTeamData(data: NodeSettings) {
 }
 
 export function normalizeCallData(method:string,data:any,targetType?:NodeType) {
-  if (method==='$.children.createTeam' && data && typeof data==='object' && !Array.isArray(data))
-    return normalizeCreateTeamData(data);
   if (targetType==='profile' && !method.startsWith('$.') || targetType==='workspace' && method.startsWith('runners.'))
     return data ?? {};
   return method.startsWith('$.') && data===undefined ? {} : data;
@@ -82,25 +80,26 @@ export class Store {
     try {
       db.exec('CREATE TABLE IF NOT EXISTS store_migrations(version INTEGER PRIMARY KEY)');
       const version=Number(db.prepare('SELECT MAX(version) AS version FROM store_migrations').get()?.version ?? 0);
-      if (![0,1,2].includes(version)) throw Error('Unsupported workspace database version');
-      if (version < 2) {
+      if (![0,1,2,3].includes(version)) throw Error('Unsupported workspace database version');
+      if (version < 3) {
         db.exec(`CREATE TABLE nodes_v2 (
           id TEXT PRIMARY KEY, parentId TEXT REFERENCES nodes(id), type TEXT NOT NULL,
           name TEXT NOT NULL, status TEXT NOT NULL, email TEXT UNIQUE, permissions TEXT NOT NULL,
           manifest TEXT, lastIssue TEXT, profile TEXT, scope TEXT,
-          CHECK(type IN ('workspace','team','user','app','profile')),
+          CHECK(type IN ('workspace','team','user','app','profile','client')),
           CHECK(status IN ('working','stopped','stopping','error')),
           CHECK((type='workspace') = (id='~')),
           CHECK((type='workspace') = (parentId IS NULL)),
           CHECK((type='user') = (email IS NOT NULL)),
           CHECK(type!='workspace' OR permissions='null')
         ) STRICT;`);
+        if (version===2) db.exec('INSERT INTO nodes_v2 SELECT * FROM nodes; DROP TABLE nodes');
         if (version===1) {
           db.exec(`INSERT INTO nodes_v2(id,parentId,type,name,status,email,permissions,manifest,lastIssue)
             SELECT id,parentId,type,name,status,email,permissions,manifest,lastIssue FROM nodes;
             DROP TABLE nodes;`);
         }
-        db.exec('ALTER TABLE nodes_v2 RENAME TO nodes; INSERT INTO store_migrations VALUES(2)');
+        db.exec('ALTER TABLE nodes_v2 RENAME TO nodes; INSERT INTO store_migrations VALUES(3)');
       }
       db.exec(`
         CREATE TABLE IF NOT EXISTS team_members(
@@ -119,6 +118,7 @@ export class Store {
           ON CONFLICT(id) DO NOTHING;
         INSERT OR IGNORE INTO store_migrations VALUES (1);
       `);
+      if (version===2 && db.prepare("SELECT 1 FROM sqlite_master WHERE name='migrated_profile_methods'").get()) db.exec('CREATE TRIGGER replace_migrated_methods AFTER UPDATE OF permissions ON nodes BEGIN DELETE FROM migrated_profile_methods WHERE node=NEW.id; END');
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='migrated_profile_methods'").get()) {
         db.exec('CREATE TABLE migrated_profile_methods(node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, rules TEXT NOT NULL)');
         const save=db.prepare('INSERT INTO migrated_profile_methods VALUES(?,?)');
@@ -134,7 +134,7 @@ export class Store {
           DELETE FROM migrated_profile_methods WHERE node=NEW.id;
         END`);
       }
-      if (version < 2 && db.prepare('PRAGMA foreign_key_check').get()) throw Error('Workspace foreign key violation');
+      if (version < 3 && db.prepare('PRAGMA foreign_key_check').get()) throw Error('Workspace foreign key violation');
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -153,13 +153,13 @@ export class Store {
   }
 
   create(parentId: string, type: Exclude<NodeType,'workspace'>, settings: NodeSettings): NodeRecord {
-    if (!['team','user','app','profile'].includes(type)) throw new Error('Unsupported node type');
+    if (!['team','user','app','profile','client'].includes(type)) throw new Error('Unsupported node type');
     const parent = this.get(parentId);
-    if (!parent || !['workspace','team'].includes(parent.type)) throw new Error('Invalid parent');
+    if (!parent || (type==='client' ? parent.type!=='user' : !['workspace','team'].includes(parent.type))) throw new Error('Invalid parent');
     if (typeof settings?.name !== 'string' || !settings.name.trim() || settings.name.length > 255) {
       throw new Error('Name required (up to 255 characters)');
     }
-    const {permissions = []} = type === 'team' ? normalizeCreateTeamData(settings) : settings;
+    const {permissions = type==='client' ? null : []} = type === 'team' ? normalizeCreateTeamData(settings) : settings;
     validatePermissions(permissions);
     const email = type === 'user' ? emailKey(settings.email) : null;
     if (type !== 'user' && settings.email !== undefined) throw new Error('Only users have an email');
@@ -195,7 +195,7 @@ export class Store {
 
   setStatus(id: string, status: NodeStatus, issue?: string): NodeRecord {
     const row = this.db.prepare(`
-      UPDATE nodes SET status=?,lastIssue=COALESCE(?, lastIssue) WHERE id=? AND type IN ('user','app','profile') RETURNING *
+      UPDATE nodes SET status=?,lastIssue=COALESCE(?, lastIssue) WHERE id=? AND type IN ('user','app','profile','client') RETURNING *
     `).get(status, issue ?? null, id);
     if (!row) throw new Error('No such APP, USER or PROFILE');
     return decode(row as SqlNode);
@@ -216,7 +216,7 @@ export class Store {
   }
 
   permissionSubjects(ownerId?: string): string[] {
-    const subjects = "SELECT id FROM nodes WHERE type IN ('app','user','profile')";
+    const subjects = "SELECT id FROM nodes WHERE type IN ('app','user','profile','client')";
     // A membership change can also alter target selectors inside unrelated principals' rules.
     if (ownerId === undefined) return this.db.prepare(subjects).all().map(row=>String(row.id));
     const rows = this.db.prepare(`
@@ -226,7 +226,8 @@ export class Store {
       )
       ${subjects} AND (
         id IN (SELECT id FROM branch) OR
-        id IN (SELECT member FROM team_members WHERE team IN (SELECT id FROM branch))
+        id IN (SELECT member FROM team_members WHERE team IN (SELECT id FROM branch)) OR
+        (type='client' AND parentId IN (SELECT member FROM team_members WHERE team IN (SELECT id FROM branch)))
       )
     `).all(ownerId);
     return rows.map(row=>String(row.id));
@@ -314,12 +315,15 @@ export class Store {
 
   private subjectFileSnapshot(actorId:string, subjectId:string, ctx?:PermissionContext, ceiling?:ReturnType<typeof filesystemProfile>) {
     const subjects=[this.principalFilePolicies(subjectId)];
+    const actor=this.get(actorId)!;
+    const actorIds=this.chain(actor).map(n=>n.id);
     for (const layer of ctx ?? []) {
       for (const id of layer.subjects) subjects.push(this.principalFilePolicies(id));
-      if (layer.permissions) {
-        const owner=this.get(actorId)!;
+      const owner=layer.clientId ? this.activeClient(layer.clientId) : actor;
+      const rules=layer.clientId ? owner.permissions : layer.permissions;
+      if (rules) {
         const ids=this.chain(owner).map(n=>n.id);
-        subjects.push([[layer.permissions.filter(rule=>selectsNode(rule,ids,ids,owner.type,actorId,this.member))]]);
+        subjects.push([[rules.filter(rule=>selectsNode(rule,ids,actorIds,actor.type,actorId,this.member))]]);
       }
     }
     if (ceiling) subjects.push([[mountedPermissions(ceiling)]]);
@@ -372,13 +376,22 @@ export class Store {
     return node;
   }
 
+  private activeClient(id:string) {
+    const client=this.get(id);
+    if (client?.type!=='client' || client.status!=='working' || this.get(client.parentId!)?.status!=='working')
+      throw Error('Inactive client');
+    return client;
+  }
+
   private layerAllows(actor:string, layer:PermissionLayer, target:string, capability:Capability, method?:string, data?:unknown) {
     if (!layer.subjects.every(id=>this.principalAllows(id,target,capability,method,data))) return false;
-    if (!layer.permissions) return true;
-    const owner=this.get(actor), node=this.get(target);
-    return !!owner && !!node && allowsAtLevel(layer.permissions,this.chain(owner).map(n=>n.id),
+    const owner=layer.clientId ? this.activeClient(layer.clientId) : this.get(actor);
+    const rules=layer.clientId ? owner!.permissions : layer.permissions;
+    if (!rules) return true;
+    const node=this.get(target);
+    return !!owner && !!node && allowsAtLevel(rules,this.chain(owner).map(n=>n.id),
       this.chain(node).map(n=>n.id),node.type,actor,method,capability,data,
-      (selector,types)=>this.resolveNodes(actor,selector,types),this.member);
+      (selector,types)=>this.resolveNodes(owner.id,selector,types),this.member);
   }
 
   private principalAllows(id:string,target:string,capability:Capability,method?:string,data?:unknown) {
@@ -401,6 +414,7 @@ export class Store {
     // also pass every earlier bound, including after membership or rule changes.
     const inherited:PermissionLayer[]=[];
     for (const layer of ctx) {
+      if (layer.clientId) this.activeClient(layer.clientId);
       for (const id of layer.subjects) this.authorizeSubject(actor,inherited,id);
       inherited.push(layer);
     }
@@ -429,7 +443,7 @@ export class Store {
   private subjectsAdmin(subject:string,ctx?:PermissionContext) {
     const principal=this.get(subject);
     return activeCaller(principal) && this.principalAdmin(principal) &&
-      (ctx ?? []).every(layer=>!layer.permissions && layer.subjects.every(id=>this.principalAdmin(this.get(id)!)));
+      (ctx ?? []).every(layer=>(!layer.clientId || this.activeClient(layer.clientId).permissions===null) && !layer.permissions && layer.subjects.every(id=>this.principalAdmin(this.get(id)!)));
   }
 
   contextAdmin(actor:string,ctx?:PermissionContext) {
@@ -582,6 +596,7 @@ export class Store {
     const subjects=[paths(actor)];
     for (const layer of ctx ?? []) {
       for (const id of layer.subjects) subjects.push(paths(this.get(id)!));
+      if (layer.clientId) subjects.push({id:actorId,paths:[[ownerPath(this.activeClient(layer.clientId))]]});
       if (layer.permissions) subjects.push({id:actorId,paths:[[{...ownerPath(actor),rules:layer.permissions}]]});
     }
     const entries=new Map<string,DirectoryEntry>();
@@ -591,7 +606,7 @@ export class Store {
         allowsAtLevel(o.rules,o.ids,ids,node.type,subject.id,undefined,'discover',undefined,undefined,this.member))))) continue;
       for(const n of chain.reverse()) if(!entries.has(n.id)) {
         const {id,parentId,type,name,status}=n;
-        entries.set(id,{id,parentId,type,name,...(['app','user','profile'].includes(type)?{status}:{})});
+        entries.set(id,{id,parentId,type,name,...(['app','user','profile','client'].includes(type)?{status}:{})});
       }
     }
     return [...entries.values()];

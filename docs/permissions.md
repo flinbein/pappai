@@ -18,7 +18,7 @@ Read and replace rules with `$.permissions.get` and `$.permissions.set({permissi
 
 Call `$.children.createTeam`, `createUser`, `createApp` or `createProfile` on the parent WORKSPACE or TEAM. Each method requires its own permit. A caller with permission to create a PROFILE can be restricted to that operation. Other rights of the caller, including its personal filesystem restrictions, do not automatically become the child's rules.
 
-When `permissions` is omitted, a new TEAM receives these two rules. Selectors refer to the new TEAM after creation. A parent permit that restricts the creation arguments checks these effective rules.
+A new TEAM receives these two rules. Selectors refer to the new TEAM after creation. A parent permit that restricts the creation arguments checks these effective rules.
 
 ```json
 [
@@ -27,7 +27,7 @@ When `permissions` is omitted, a new TEAM receives these two rules. Selectors re
 ]
 ```
 
-To allocate a directory, append a file rule such as `{"write":"/workspace/operations"}` and submit the full list. File and network grants are optional. An explicit `[]` grants no additional rights. The panel's **No restrictions** button sets `permissions` to `null`. Creating an unrestricted TEAM and APP directly below it can give the APP an unrestricted path to the workspace. Check which APPs and users can modify nodes in that branch.
+After creation, call `$.permissions.set` on the new node to replace its rules. To allocate a directory, append a file rule such as `{"write":"/workspace/operations"}` and submit the full list. File and network grants are optional. An explicit `[]` grants no additional rights. The panel's **No restrictions** button sets `permissions` to `null`. Creating an unrestricted TEAM and APP directly below it can give the APP an unrestricted path to the workspace. Check which APPs and users can modify nodes in that branch.
 
 ## Checking and narrowing permissions
 

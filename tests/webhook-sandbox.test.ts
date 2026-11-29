@@ -1,3 +1,4 @@
+import {configuredApp} from './configured-app.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { request } from 'node:http';
@@ -28,7 +29,7 @@ test('file-backed webhook starts from a subscription, rotates its secret on rest
     const invoke = (node,method,data={})=>service.controller.call(admin.id,{node,method,data});
     const source = secret=>({file:'/opt/pappai/examples/webhook/pappai-manifest.json',
       override:{run:{settings:{env:{TELEGRAM_WEBHOOK_SECRET:{secret}}}}}});
-    const {id} = await invoke('~','$.children.createApp',{name:'Webhook',httpName:'hook',source:source('first'),
+    const {id} = await configuredApp(invoke,'~',{name:'Webhook',httpName:'hook',source:source('first'),
       permissions:[{read:'/opt/pappai/examples/webhook',http:true},
         {node:'.',events:['$.lifecycle.statusChanged','$.app.restarted','$.app.executors.failed']},
         {node:'.',events:'$.node.init'}]});

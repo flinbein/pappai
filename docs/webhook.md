@@ -6,21 +6,57 @@ Set `PAPPAI_APP_HOST_TEMPLATE` on the controller, for example `{name}.apps.examp
 
 Choose `call` in the panel and create the example APP. Replace the example secret with your own value.
 
+Create it with `$.children.createApp({"name":"Webhook"})` on the parent. Call the following methods on the new APP in order.
+
+**$.permissions.set**
+
 ```json
 {
-  "node": "~",
-  "method": "$.children.createApp",
-  "data": {
-    "name": "Webhook",
-    "httpName": "telegram-demo",
-    "permissions": [
-      {"read": "/opt/pappai/examples/webhook", "http": true},
-      {"node": ".", "events": ["$.lifecycle.statusChanged","$.app.restarted","$.app.executors.failed"]},
-      {"node": ".", "events": "$.node.init"}
-    ],
-    "source": {
-      "file": "/opt/pappai/examples/webhook/pappai-manifest.json",
-      "override": {"run":{"settings":{"env":{"TELEGRAM_WEBHOOK_SECRET":{"secret":"replace-me"}}}}}
+  "permissions": [
+    {
+      "read": "/opt/pappai/examples/webhook",
+      "http": true
+    },
+    {
+      "node": ".",
+      "events": [
+        "$.lifecycle.statusChanged",
+        "$.app.restarted",
+        "$.app.executors.failed"
+      ]
+    },
+    {
+      "node": ".",
+      "events": "$.node.init"
+    }
+  ]
+}
+```
+
+**$.app.http.set**
+
+```json
+{
+  "name": "telegram-demo"
+}
+```
+
+**$.app.manifest.set**
+
+```json
+{
+  "source": {
+    "file": "/opt/pappai/examples/webhook/pappai-manifest.json",
+    "override": {
+      "run": {
+        "settings": {
+          "env": {
+            "TELEGRAM_WEBHOOK_SECRET": {
+              "secret": "replace-me"
+            }
+          }
+        }
+      }
     }
   }
 }

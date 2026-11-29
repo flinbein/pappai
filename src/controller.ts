@@ -49,7 +49,8 @@ export type ControllerHooks = {
   unfinished?:(id:string)=>boolean;
   executorRequest?:(workerId:string,appId:string,method:string,params:any)=>any;
 };
-const childTypes = new Map<string, 'app' | 'team' | 'user' | 'profile'>([
+const childTypes = new Map<string, 'app' | 'team' | 'user' | 'profile' | 'client'>([
+  ['$.user.createClient','client'],
   ['$.children.createTeam', 'team'], ['$.children.createUser', 'user'],
   ['$.children.createProfile', 'profile'], ['$.children.createApp', 'app'],
 ]);
@@ -84,6 +85,18 @@ export class Controller {
     stream.once('finished',remove);
   }
   private streams=new Map<MethodStream,{node:string;runner:string}>();
+  private browserCalls=new WeakSet<object>();
+  browserCall(actor:string,params:any,signal:AbortSignal) {
+    if (!params || typeof params!=='object') throw Error('Invalid call');
+    this.browserCalls.add(params);
+    return this.call(actor,params,signal);
+  }
+  private streamChecks=new Set<()=>void>();
+  watchStream(check:()=>void) {
+    this.streamChecks.add(check);
+    return ()=>this.streamChecks.delete(check);
+  }
+  refreshStreams() { for (const check of this.streamChecks) check(); }
   trackStream(stream:MethodStream,node:string,method:string) {
     if (method==='$.app.manifest.template.setup' || method==='$.app.executors.stderr') return;
     const runner=this.store.get(node)?.type==='profile' ? method.split('.')[0] : this.config(node).runnerType;
@@ -274,6 +287,7 @@ export class Controller {
       this.stopStreams(id);
     }
     this.store.setStatus(id,status,issue);
+    this.refreshStreams();
     if (previousStatus !== status) this.emitSystem(id,'$.lifecycle.statusChanged',{previousStatus,status});
     if (issue && issue !== previous?.lastIssue) this.emitSystem(id,'$.app.lastIssueChanged',{});
   }
@@ -308,7 +322,8 @@ export class Controller {
       catch (error) { this.exited({id:worker.id,appId:worker.appId,stopFailed:true,issue:(error as Error).message}); }
     }
   }
-  private revalidateProfiles() {
+  private revalidateProfiles(refresh=true) {
+    if (refresh) this.refreshStreams();
     for (const worker of [...this.workers.values()]) {
       const app=this.store.get(worker.appId);
       if (!app || (!app.profile && !worker.profileId)) continue;
@@ -526,6 +541,10 @@ export class Controller {
       if (!permitted) throw Error('Permission denied');
     };
     authorize();
+    if (app?.type==='client' && ['$.permissions.set','$.lifecycle.start'].includes(method) &&
+        (actor!==app.parentId || !this.browserCalls.has(params))) throw Error('Client changes require the owner’s browser session');
+    if (method==='$.user.removeClient' && (actor!==appId || !this.browserCalls.has(params)))
+      throw Error('Removing a client requires the owner’s browser session');
     if (!app) throw Error('Node not found');
     if (app.type==='profile' && this.hooks.profileCliFeatures?.().has(method)) throw Error('Method requires a stream');
     if (app.type==='profile' && !method.startsWith('$.') && this.hooks.profileCall)
@@ -647,6 +666,7 @@ export class Controller {
     if (typeof event !== 'string' || !/^[\w-]+(?:\.[\w-]+)*$/.test(event) || !app ||
         !['app','user','team','workspace'].includes(app.type) || (app.status !== 'working' && (!worker || this.workers.get(worker.id) !== worker)))
       throw Error('Invalid event publication');
+    if (app.type === 'user') throw Error('USER has no declared application events');
     if (app.type === 'app') {
       const feature = this.config(actor).features.get(event);
       if (feature?.type !== 'event') throw Error('Event not found');
@@ -668,6 +688,7 @@ export class Controller {
     return report?.result() ?? {};
   }
   private invalidatePermissions(ownerId?:string) {
+    this.refreshStreams();
     for (const id of this.store.permissionSubjects?.(ownerId) ?? [])
       this.emitSystem(id,'$.effectivePermissions.invalidated',{});
   }
@@ -737,6 +758,7 @@ export class Controller {
     }
     if (save) save(); else this.store.setManifest(appId,manifest);
     this.configs.set(appId,config);
+    this.refreshStreams();
     for (const [id,issue] of rejected) this.finish(id,Error(issue));
     this.next(appId);
   }
@@ -746,7 +768,7 @@ export class Controller {
     const managed = this.store.manage?.(actor,node.id,method,data,context);
     if (managed?.handled) {
       if (managed.changed) {
-        this.revalidateProfiles();
+        this.revalidateProfiles(false);
         if (method === '$.permissions.set') {
           this.emitSystem(node.id,'$.permissions.changed',{});
           this.invalidatePermissions(node.id);
@@ -770,14 +792,17 @@ export class Controller {
       }
       return {};
     }
+    if (method==='$.user.removeClient') {
+      const client=this.store.get(data.id);
+      if (client?.type!=='client' || client.parentId!==node.id) throw Error('Unknown client');
+      this.store.db.prepare("DELETE FROM nodes WHERE id=? AND type='client'").run(client.id);
+      this.invalidatePermissions();
+      return {};
+    }
     const type = childTypes.get(method);
     if (type) {
-      const config = type === 'app' ? prepare(data.source?.manifest) : undefined;
-      const created = this.store.create(node.id,type,{
-        name:data.name,email:data.email,profile:data.profile,scope:data.scope,...(Object.hasOwn(data,'permissions') ? {permissions:data.permissions} : {}),
-        ...(config ? {manifest:data.source.manifest} : {}),
-      });
-      if (config) this.configs.set(created.id,config);
+      const created=this.store.create(node.id,type,{name:data.name,email:data.email,
+        ...(type==='app' ? {manifest:{}} : {})});
       this.nodeCreated(created.id,created.status);
       return {id:created.id};
     }

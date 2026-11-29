@@ -1,3 +1,4 @@
+import {configuredApp} from './configured-app.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -40,7 +41,7 @@ test('a registered IPC runner validates and receives its own settings without pr
   const source = prefix=>({manifest:{run:{type:'prepend',settings:{prefix,features:{
     format:{type:'method',version:'1',description:'prepend a prefix',schema:{input:{type:'string'}}}}}},
     executors:{mode:'oneShot'}}});
-  const {id}=await call('~','$.children.createApp',{name:'formatter',permissions:[],source:source('test:')});
+  const {id}=await configuredApp(call,'~',{name:'formatter',permissions:[],source:source('test:')});
   await assert.rejects(call(id,'$.app.manifest.set',{source:source(17)}),/registered runner schema/);
   assert.equal(service.controller.help(actor.id,{node:id}).format.version,'1');
   await call(id,'$.lifecycle.start',{});

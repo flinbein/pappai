@@ -1,9 +1,9 @@
 import {document, event, method} from './feature.ts';
-import {array, boolean, either, empty, httpName, id, nil, nodeName, object, permissions,
-  runnerName, schemaValue, scope, source, string} from './schema.ts';
+import {array, boolean, either, empty, id, nil, nodeName, object,
+  runnerName, schemaValue, string} from './schema.ts';
 
 const created = object({id});
-const child = {name: nodeName, permissions};
+const child = {name: nodeName};
 
 export const workspace = {
   '$.workspace': document('Workspace startup.', 'Each node receives its own local $.node.init event. Use discover to inspect the current tree when connecting to a running workspace.'),
@@ -12,17 +12,10 @@ export const workspace = {
 export const children = {
   '$.children': document('Create direct children of this workspace or team.', 'Call the appropriate create method on the parent. Each method requires its own permit on that parent and checks its arguments. A successful call returns the new ID. Subscribe to $.node.created on the children to observe creation.'),
   '$.children.createTeam': method('Create a working team under this parent.',
-    'Send {"name":"Operations"} for the delegation template. It grants method, event, delivery and discovery access on descendants and the four child creation methods on the team itself. To grant a directory, supply the desired ordered rules with a file rule. The template grants no network access. An explicit [] leaves the team without additional grants. Pass null to leave this level unrestricted. The permit on the parent is checked against the effective initial rules.',
-    object(child, ['name']), created),
-  '$.children.createUser': method('Create a stopped user account under this parent.',
-    'Supply a display name and a unique email address. For example, {"name":"Jo","email":"jo@example.org"}. Omitted permissions default to []. Start the account with $.lifecycle.start to allow sign-in.',
-    object({...child, email: string}, ['name', 'email']), created),
-  '$.children.createApp': method('Create a stopped APP with a manifest source.',
-    'Supply a display name. Omit the source to configure the stopped APP later. Pass {"file":"/workspace/jobs/manifest.json"} as source to use a file the APP can read. Alternatively supply {"manifest":...} with a complete inline manifest. The controller validates the manifest, runner and optional profile or HTTP name before returning the APP ID. Omitted permissions default to [].',
-    object({...child, source, profile: either(id, nil), httpName: either(httpName, nil)}, ['name']), created),
-  '$.children.createProfile': method('Create a stopped authorization profile.',
-    'Supply a name and optionally an ordered scope array and permissions. For example, {"name":"Build login","scope":["build-team/&"]}. Both lists default to []. Configure its runner connection on the new PROFILE. Start the profile to allow matching APPs to use it.',
-    object({...child, scope}, ['name']), created),
+    'The team starts working with the default delegation rules. Configure its permissions after creation.',object(child),created),
+  '$.children.createUser': method('Create a stopped user.', 'Supply a name and unique email, then configure permissions and start the user.',object({...child,email:string}),created),
+  '$.children.createApp': method('Create a stopped APP.', 'Configure its manifest and permissions after creation.',object(child),created),
+  '$.children.createProfile': method('Create a stopped profile.', 'Configure its scope and permissions after creation.',object(child),created),
 };
 
 const registration = object({

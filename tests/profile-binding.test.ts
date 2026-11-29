@@ -1,3 +1,4 @@
+import {configuredApp} from './configured-app.mjs';
 import { EventEmitter } from 'node:events';
 import { Controller } from '../src/controller.ts';
 import assert from 'node:assert/strict';
@@ -13,10 +14,11 @@ test('profile membership gates launch while ordinary capabilities and files use 
   const {store,controller}=service;
   const admin=store.ensureAdmin('profiles@example.test');
   const call=(actor,node,method,data={})=>controller.call(actor,{node,method,data,timeoutMs:3000});
-  const {id:profile}=await call(admin.id,'~','$.children.createProfile',{name:'limited',permissions:[{methods:'echo',read:'/work'}]});
+  const {id:profile}=await call(admin.id,'~','$.children.createProfile',{name:'limited'});
+  await call(admin.id,profile,'$.permissions.set',{permissions:[{methods:'echo',read:'/work'}]});
   const manifest={run:{type:'process',settings:{command:'echo',cwd:process.cwd(),features:{
     echo:{type:'method',version:'1',description:'example'}}}},executors:{mode:'oneShot'}};
-  const {id:app}=await call(admin.id,'~','$.children.createApp',{name:'actor',permissions:null,profile,source:{manifest}});
+  const {id:app}=await configuredApp((n,m,d)=>call(admin.id,n,m,d),'~',{name:'actor',permissions:null,profile,source:{manifest}});
   assert.equal((await call(admin.id,app,'$.app.get')).profile,profile);
   await call(admin.id,profile,'$.lifecycle.start');
   await call(admin.id,app,'$.lifecycle.start');

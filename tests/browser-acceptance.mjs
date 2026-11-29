@@ -1,3 +1,4 @@
+import {configuredApp} from './configured-app.mjs';
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -655,11 +656,12 @@ try {
     console.log('PASS: PROFILE CLI launch, mobile pane restoration, closed PTY history, expanded terminal group and [+] across reload');
   }
   const observer = await observePanel(admin.context(), origin);
-  const {id:team} = await call("~","$.children.createTeam",{name:"Acceptance",permissions:null});
+  const {id:team} = await call("~","$.children.createTeam",{name:"Acceptance"});
+  await call(team,"$.permissions.set",{permissions:null});
   await observer.page.locator(`[data-node="${team}"]`).waitFor();
   const userEmail = "limited@example.test";
-  const {id:user} = await call(team,"$.children.createUser",{name:"Limited",email:userEmail,permissions:[]});
-  const {id:app} = await call(team,"$.children.createApp",{
+  const {id:user} = await call(team,"$.children.createUser",{name:"Limited",email:userEmail});
+  const {id:app} = await configuredApp(call,team,{
     name:"Extract",permissions:[{read:"/opt/pappai/examples/extract-text"}],source:{manifest},
   });
   assert.equal((await rpc(admin,"discover",{})).find(n=>n.id===app).status,"stopped");
@@ -677,7 +679,7 @@ try {
     assert.equal(reply.error,undefined);
     return reply.result;
   }
-  const {id:missedTeam} = await offlineCall(team, '$.children.createTeam', {name:'Created while disconnected', permissions:null});
+  const {id:missedTeam} = await offlineCall(team, '$.children.createTeam', {name:'Created while disconnected'});
   await offlineCall(app, '$.lifecycle.stop', {});
   assert.equal(await observer.page.locator(`[data-node="${missedTeam}"]`).count(), 0);
   observer.reconnect();

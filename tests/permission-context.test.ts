@@ -93,7 +93,7 @@ test('TEAM callers, action data and strict workspace administrator checks match 
     assert.equal(store.contextAllows('~',broad,'~','methods',method,{}),false);
     assert.equal(store.contextAllows('~',store.restrict('~',undefined,[target]),'~','methods',method,{}),true);
   }
-  const inspector=user('creator',[{node:'~',methods:{'$.children.createTeam':{type:'object',properties:{permissions:true},required:['permissions']}}}]);
+  const inspector=user('creator',[{node:'~',methods:{'$.children.createTeam':{type:'object',properties:{name:true},required:['name']}}}]);
   assert.equal(store.checkPermissions(inspector,{action:{type:'call',node:'~',method:'$.children.createTeam',data:{name:'new'}}}).allowed,true);
 });
 

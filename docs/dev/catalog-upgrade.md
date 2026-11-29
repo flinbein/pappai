@@ -25,7 +25,7 @@ The command opens one read-only snapshot and prints JSON with node IDs, rule pos
 
 Review both positive and negative rules. A first-match deny for `$.app.**` followed by a broad allow can expose the renamed lifecycle operations. Preserve the deny's position and applicable target types. An old grant for `$.app.start` could start APPs and USERs. An unrestricted rewrite to `$.lifecycle.start` would also enable PROFILEs. Choose the intended node types explicitly. Review payload schemas as well, including argument constraints on `force`, `appId` and former self-membership writes.
 
-TEAM and USER creation now use the method permit on the parent. Rules such as `methods:true` can delegate creation where an additional administrator check previously applied. A new TEAM created with omitted permissions receives the branch-management template. An explicit list or `null` retains its meaning. Review creation constraints against the actual initial permissions.
+TEAM and USER creation now use the method permit on the parent. Rules such as `methods:true` can delegate creation where an additional administrator check previously applied. A new TEAM receives the branch-management template. Set explicit rules on the TEAM after creation. Apply policy constraints to the corresponding configuration and start methods.
 
 ## Updating event consumers
 

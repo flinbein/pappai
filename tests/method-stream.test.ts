@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {execFile} from 'node:child_process';
+import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
@@ -41,6 +41,7 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
     run:{type:'process',settings:{command:'/usr/local/bin/node',args:['-e',worker],cwd:'/tmp',features:{
       rpc:feature,nested:{...feature,pipe:true},channels:{...feature,pipe:true},early:{...feature,pipe:true},queued:{...feature,pipe:true},
       broken:{...feature,pipe:true,command:{command:{select:'/input/token',from:'parameters'}}},
+      hold:{...feature,pipe:true,command:{command:'sh',args:['-c','echo ready; exec sleep 30']}},
       geometry:{...feature,terminal:true,command:{command:'sh',args:['-c','read value; stty size; exit 9']}},
       binary:{...feature,schema,terminal:true,pipe:true,command:{command:'sh',args:['-c','cat; printf "%s" "$LABEL" >&2'],
         env:{LABEL:{select:'/input/label',from:'parameters'}}}},
@@ -53,7 +54,7 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
   if (process.env.PAPPAI_TEST_BWRAP!=='1') return;
   await service.enableAdminCli();
   const call=(node:string,method:string,data:any={})=>controller.call(user,{node,method,data});
-  const {id:generated}=await call('~','$.children.createApp',{name:'Generated commands',permissions:[]});
+  const {id:generated}=await call('~','$.children.createApp',{name:'Generated commands'});
   const template={runner:'process',template:'commandMethods'};
   const {formData}=await call(generated,'$.app.manifest.template.createForm',template);
   Object.assign(formData.methods[0],{terminal:true,pipe:true,cwd:'/tmp',command:{command:'sh',args:['-c','printf %s "$PAPPAI_CALLER"']}});
@@ -69,6 +70,25 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
   for (const [response,label] of [[a,'one'],[b,'two']] as const) {
     assert.deepEqual(response.stdout,Buffer.alloc(262144));
     assert.equal(response.stderr.toString(),label);
+  }
+  const bounds=['Outer','Inner'].map(name=>store.create('~','team',{name,permissions:null}).id);
+  for (const changed of bounds) {
+    const command=spawn('pappai',['-u',user,'-r',bounds[0],'--with-rpc','run','pappai','-r',bounds[1],'cli','--pipe',app,'hold','{}'],
+      {stdio:['pipe','pipe','pipe']});
+    const closed=new Promise<void>(resolve=>command.once('close',()=>resolve()));
+    try {
+      await new Promise<void>((resolve,reject)=>{
+        let output='';
+        command.stdout.on('data',bytes=>{output+=bytes;if(output.includes('ready'))resolve();});
+        command.once('close',()=>reject(Error('Nested CLI closed before command started')));
+        command.once('error',reject);
+      });
+      await call(changed,'$.permissions.set',{permissions:[]});
+      await closed;
+    } finally {
+      command.kill();
+      await call(changed,'$.permissions.set',{permissions:null});
+    }
   }
   const secret='fixture-private-executable';
   await assert.rejects(exec('pappai',['cli','--pipe',app,'broken',JSON.stringify({token:secret})]),(error:any)=>{

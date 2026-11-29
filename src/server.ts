@@ -11,6 +11,7 @@ import { ManifestSources } from './manifest-sources.ts';
 import { FileDelegations } from './file-delegations.ts';
 import type { FileView } from './file-delegations.ts';
 import { serveUserFiles,listUserFiles } from './file-browser.ts';
+import { createHttpMcp,mcpPath } from './http-mcp.ts';
 import { attachEvents } from './events.ts';
 import { Controller } from './controller.ts';
 import { createAuth } from './auth.ts';
@@ -162,6 +163,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       default: throw Error('Unknown RPC method');
     }
   }
+  let mcp:ReturnType<typeof createHttpMcp>|undefined;
   const server = createServer(async (req, res) => {
     const path = (req.url ?? '/').split('?')[0];
     if (req.headers.host !== address.host) {
@@ -170,6 +172,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
+    if (path==='/connect/mcp') res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     // The embedded terminal creates style elements in whichever page opened the workspace.
     const terminalStyles = req.method === 'GET' && isWebPage(path) ? "; style-src 'self' 'unsafe-inline'" : '';
@@ -181,6 +184,12 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     let id = null;
     try {
       const apiPath = path.startsWith('/api/') ? path.slice('/api'.length) : path;
+      if (mcpPath(path)) {
+        if (address.protocol!=='https:' && !['localhost','127.0.0.1'].includes(address.hostname)) {res.writeHead(404).end();return;}
+        mcp ??=createHttpMcp(address,store,controller,auth.browserIdentity,async(actor,method,params,signal,ctx)=>rpc(actor,method,params,signal,undefined,ctx),terminals.agentRequest);
+        mcp(req,res);
+        return;
+      }
       if (await auth.handle(req, res, apiPath)) {
         if (apiPath === '/auth/logout') { terminals.checkSessions(); events.checkSessions(); }
         return;
@@ -227,7 +236,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       res.once('close', () => {
         if (!res.writableEnded) cancel.abort();
       });
-      const result=request.method==='files.list' ? await listUserFiles(store,actor,params) : await rpc(actor,request.method,params,cancel.signal);
+      const result=request.method==='files.list' ? await listUserFiles(store,actor,params) : request.method==='call' ? await controller.browserCall(actor,params,cancel.signal) : await rpc(actor,request.method,params,cancel.signal);
       res.end(JSON.stringify({ jsonrpc: '2.0', id, result: result ?? null }));
     } catch (error) {
       if (!res.destroyed && !res.writableEnded)
@@ -242,6 +251,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
   });
   const terminals = attachTerminals(server, address, store, auth.user, {
     prepareCli:runner.prepareCli.bind(runner),
+    watchStream:controller.watchStream.bind(controller),
     track:controller.trackStream.bind(controller),
     watchStderr:controller.watchStderr.bind(controller),
     feature:controller.streamFeature.bind(controller),

@@ -1,3 +1,4 @@
+import {configuredApp} from './configured-app.mjs';
 import assert from 'node:assert/strict';
 import {copyFileSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -25,7 +26,7 @@ function setup(t,filename=':memory:') {
 test('an empty APP can be configured and a selected pair survives ambiguity and source changes',async t=>{
   const {call,initialized}=setup(t);
   await initialized;
-  const {id}=await call('~','$.children.createApp',{name:'named',permissions:null});
+  const {id}=await configuredApp(call,'~',{name:'named',permissions:null});
   assert.deepEqual(await call(id,'$.app.runnerConfiguration.get'),{selected:null});
   await assert.rejects(call(id,'$.lifecycle.start'),/compatible/);
   const options={token:{type:'text',secret:true,required:true}};
@@ -60,7 +61,7 @@ test('changing manifest formats retains the selected installation and requires a
   const {call,initialized}=setup(t);
   await initialized;
   const source={manifest:{options:{token:{type:'text'}},run:{main:fixture}}};
-  const {id}=await call('~','$.children.createApp',{name:'Pin formats',permissions:null,source});
+  const {id}=await configuredApp(call,'~',{name:'Pin formats',permissions:null,source});
   await call(id,'$.app.manifest.set',{source:{manifest:{run:{type:'process',settings:{
     command:process.execPath,cwd:process.cwd(),features:{}}},executors:{mode:'oneShot'}}}});
   assert.deepEqual(await call(id,'$.app.runnerConfiguration.get'),{selected:{configuration:'main',runner:'process'}});
@@ -76,7 +77,7 @@ test('promoting a saved value to secret permanently masks its prior value',async
   const {call,initialized}=setup(t);
   await initialized;
   const source=secret=>({manifest:{options:{token:{type:'text',secret}},run:{main:fixture}}});
-  const {id}=await call('~','$.children.createApp',{name:'Promote option',source:source(false)});
+  const {id}=await configuredApp(call,'~',{name:'Promote option',source:source(false)});
   await call(id,'$.app.options.set',{values:{token:'private-value'}});
   await call(id,'$.app.manifest.set',{source:source(true)});
   await call(id,'$.app.manifest.set',{source:source(false)});
@@ -93,7 +94,7 @@ test('revoking the selector permit prevents a subsequent executor launch',async 
   const {call,store,initialized}=setup(t);
   await initialized;
   const source={manifest:{options:{token:{type:'text'}},run:{process:fixture}}};
-  const {id}=await call('~','$.children.createApp',{name:'check permission',permissions:null,source});
+  const {id}=await configuredApp(call,'~',{name:'check permission',permissions:null,source});
   const permissions=[{node:id,methods:'$.app.runnerConfiguration.set'}];
   const user=store.create('~','user',{name:'Selector',email:'selector@example.test',permissions}).id;
   store.setStatus(user,'working');
@@ -160,7 +161,7 @@ test('a copied legacy APP database preserves identity, profile, permissions and 
 test('APP form generation is independent of manifest access and applying a preview',async t=>{
   const {call,store,initialized}=setup(t);
   await initialized;
-  const {id}=await call('~','$.children.createApp',{name:'Template app'});
+  const {id}=await configuredApp(call,'~',{name:'Template app'});
   const descriptor={runner:'process',template:'persistentProcess'};
   const formMethod='$.app.manifest.template.createForm',generate='$.app.manifest.template.generate';
   const user=store.create('~','user',{name:'Editor',email:'editor@example.test',
@@ -198,7 +199,7 @@ test('an invalid combined option edit leaves removed and updated values intact',
   const {call,initialized}=setup(t);
   await initialized;
   const source={manifest:{options:{token:{type:'text',secret:true},level:{type:'enum',values:['info','debug']}},run:{main:fixture}}};
-  const {id}=await call('~','$.children.createApp',{name:'Atomic options',source});
+  const {id}=await configuredApp(call,'~',{name:'Atomic options',source});
   const update=(set,remove)=>call(id,'$.app.options.update',{set,remove});
   await update({token:'example',level:'debug'},[]);
   await assert.rejects(update({level:'oops'},['token']));

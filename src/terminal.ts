@@ -24,6 +24,7 @@ const validDimension = (n: unknown) => typeof n === 'number' && Number.isInteger
 export type TerminalView = FileView;
 type CliAction = {files: string[]; argv: string[]; env?: Record<string,string>; node?:string; calls?:string[];template?:boolean};
 export type TerminalHooks = {
+  watchStream?(check:()=>void):()=>void;
   track?(stream:MethodStream,node:string,method:string):void;
   watchStderr?(stream:MethodStream,node:string,executor?:string):void;
   feature?(actor:string,node:string,method:string,input:unknown,mode:StreamMode,context?:PermissionContext):'command'|'queue'|'profile'|'stderr';
@@ -104,10 +105,9 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number) 
   hooks.track?.(stream,node,method);
   const abort=()=>stream.cancel();
   context.signal.addEventListener('abort',abort,{once:true});
-  const refresh=setInterval(()=>{try {check();} catch {stream.cancel();}},500);
-  refresh.unref();
+  const unwatch=hooks.watchStream?.(()=>{try {check();} catch {stream.cancel();}});
   const timeout=setTimeout(abort,timeoutMs);
-  const cleanup=()=>{ clearInterval(refresh); clearTimeout(timeout); context.signal.removeEventListener('abort',abort); };
+  const cleanup=()=>{ unwatch?.(); clearTimeout(timeout); context.signal.removeEventListener('abort',abort); };
   stream.once('cancel',cleanup);
   stream.once('finished',cleanup);
   async function start() {
@@ -203,14 +203,19 @@ async function response(context:TerminalContext,params:any,socket:Socket) {
   const {id,action}=params ?? {};
   if (!context.worker || !context.hooks?.response || typeof id!=='string') throw Error('Unknown stream call');
   const {stream,complete}=context.hooks.response(context.worker,id);
-  const check=()=>{context.signal.throwIfAborted();context.hooks!.response!(context.worker!,id);};
+  const check=()=>{
+    context.signal.throwIfAborted();
+    context.store.validateContext(context.actor,context.permissions);
+    context.hooks!.response!(context.worker!,id);
+  };
   const done=(value:unknown)=>socket.end(controlFrame({result:value}));
   if (action==='term') {
     if (!params.watch) {done(stream.term());return;}
+    const unwatch=context.hooks?.watchStream?.(()=>{try {check();} catch {stream.cancel();socket.destroy();}});
     const write=()=>{if(socket.writableLength>65536) socket.destroy(); else socket.write(controlFrame({result:stream.term()}));};
     const end=()=>socket.end(controlFrame({end:true}));
     stream.on('resize',write);stream.once('finished',end);stream.once('cancel',end);
-    socket.once('close',()=>{stream.off('resize',write);stream.off('finished',end);stream.off('cancel',end);});
+    socket.once('close',()=>{unwatch?.();stream.off('resize',write);stream.off('finished',end);stream.off('cancel',end);});
     write();return;
   }
   if (['exit','throw','return'].includes(action)) {
@@ -228,10 +233,14 @@ async function response(context:TerminalContext,params:any,socket:Socket) {
   if (!['stdin','stdout','stderr','exec'].includes(action) || channels.has(action) || channels.has('exec') ||
       (action==='exec' && stream.accepted)) throw Error('Channel unavailable');
   attached.set(stream,channels); channels.add(action);
+  const unwatch=context.hooks?.watchStream?.(()=>{
+    try {check();}
+    catch {stream.cancel();}
+  });
   const life=AbortSignal.any([stream.life.signal,context.signal]);
   const end=()=>socket.destroy();
   stream.once('cancel',end);
-  const closed=()=>{stream.off('cancel',end);if(action!=='stdin')channels.delete(action);};
+  const closed=()=>{unwatch?.();stream.off('cancel',end);if(action!=='stdin')channels.delete(action);};
   try {
     if (action==='exec') {
       const run=runOptions({...params.run,tty:stream.mode==='terminal'});
@@ -511,27 +520,33 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
   const http=streamHttp(user,address);
   const executorEndpoints = new Map<string, () => void>();
 
-  const agentStreams=new Map<string,{worker:string;stream:MethodStream;reader:ReturnType<typeof frames>;reading:boolean;timer:NodeJS.Timeout}>();
+  const agentStreams=new Map<string,{worker:string;stream:MethodStream;reader:ReturnType<typeof frames>;reading:boolean;nextFrame?:ReturnType<ReturnType<typeof frames>['next']>;timer:NodeJS.Timeout;unwatch?:()=>void}>();
   function closeAgentStream(id:string) {
     const entry=agentStreams.get(id);
     if (!entry) return;
-    agentStreams.delete(id);clearTimeout(entry.timer);entry.stream.cancel();
+    agentStreams.delete(id);entry.unwatch?.();clearTimeout(entry.timer);entry.stream.cancel();
   }
-  async function agentRequest(worker:string,actor:string,method:string,params:any,current:()=>boolean) {
+  async function agentRequest(worker:string,actor:string,method:string,params:any,current:()=>boolean,permissions?:PermissionContext,requestSignal?:AbortSignal) {
     if (!current() || !hooks) throw Error('Inactive executor');
     if (method==='stream.open') {
       if ([...agentStreams.values()].filter(item=>item.worker===worker).length>=16) throw Error('Too many streams');
       const id=randomUUID();
       const stream=openStream({store,actor,hooks,authorized:current,signal:localLife.signal,forceSandbox:false,
-        children:localChildren,budget:localBudget,worker,depth:1},params,params.cols ?? 80,params.rows ?? 24);
-      const timer=setTimeout(()=>closeAgentStream(id),86400000);
-      agentStreams.set(id,{worker,stream,reader:frames(stream.output),reading:false,timer});
+        children:localChildren,budget:localBudget,permissions,worker:permissions ? undefined : worker,depth:1},params,params.cols ?? 80,params.rows ?? 24);
+      const timer=setTimeout(()=>closeAgentStream(id),permissions ? 15*60_000 : 86400000);
+      timer.unref();
+      const unwatch=hooks.watchStream?.(()=>{
+        if (stream.result===undefined) return;
+        try {stream.check();} catch {closeAgentStream(id);}
+      });
+      agentStreams.set(id,{worker,stream,reader:frames(stream.output),reading:false,timer,unwatch});
       stream.once('startFailed',error=>{stream.output.write(packet(2,Buffer.from(error)));});
-      stream.once('cancel',()=>{agentStreams.delete(id);clearTimeout(timer);});
+      stream.once('cancel',()=>{agentStreams.delete(id);unwatch?.();clearTimeout(timer);});
       return {id};
     }
     const entry=agentStreams.get(params?.id);
     if (!entry || entry.worker!==worker) throw Error('Unknown stream');
+    entry.timer.refresh();
     const {stream}=entry;stream.check();
     switch(method) {
       case 'stream.cancel':closeAgentStream(params.id);return {};
@@ -546,11 +561,20 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
       case 'stream.read': {
         if (entry.reading) throw Error('Read already pending');
         entry.reading=true;
+        let detach: (()=>void)|undefined;
         try {
-          const frame=await entry.reader.next();
+          requestSignal?.throwIfAborted();
+          entry.nextFrame ??= entry.reader.next();
+          const frame=await (requestSignal ? Promise.race([entry.nextFrame,new Promise<never>((_,reject)=>{
+            const abort=()=>reject(Error('Read cancelled'));
+            requestSignal.addEventListener('abort',abort,{once:true});
+            detach=()=>requestSignal.removeEventListener('abort',abort);
+          })]) : entry.nextFrame);
+          requestSignal?.throwIfAborted();
+          entry.nextFrame=undefined;
           if (frame.done) {const exitCode=stream.result ?? 1;closeAgentStream(params.id);return {exitCode};}
           return {channel:frame.value.kind===2 ? 'stderr' : 'stdout',data:frame.value.data.toString('base64')};
-        } finally {entry.reading=false;}
+        } finally {detach?.();entry.reading=false;}
       }
       default:throw Error('Unknown stream operation');
     }
@@ -684,6 +708,7 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
     async close() {
       closing = true;
       localLife.abort();
+      for (const id of agentStreams.keys()) closeAgentStream(id);
       admin?.close();
       for (const close of executorEndpoints.values()) close();
       const pending = Array.from(terminals.values(), terminal => terminal.done);

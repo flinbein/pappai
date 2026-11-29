@@ -11,6 +11,7 @@ export type {Feature} from './feature.ts';
 const managedNode = [node, lifecycle, permissions, effectivePermissions, memberships];
 const services: Record<NodeType, Record<string, Feature>[]> = {
   workspace: [node, workspace, children, runners],
+  client: [node, lifecycle, permissions, effectivePermissions],
   team: [node, permissions, children, team],
   user: [...managedNode, user],
   app: [...managedNode, subscriptions, app],

@@ -11,7 +11,7 @@ export const count = {type: 'integer', minimum: 0};
 export const runnerName = {type: 'string', pattern: '^[a-z][a-z0-9_-]{0,63}$'};
 export const httpName = {type: 'string', pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'};
 export const status = {enum: ['working', 'stopped', 'stopping', 'error']};
-export const nodeType = {enum: ['workspace', 'team', 'user', 'app', 'profile']};
+export const nodeType = {enum: ['workspace', 'team', 'user', 'app', 'profile', 'client']};
 
 export function object(properties: Record<string, Schema>, required = Object.keys(properties)) {
   return {type: 'object', properties, required, additionalProperties: false};

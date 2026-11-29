@@ -18,3 +18,5 @@ Use this guide to configure a workspace for applications and agents. Permissions
 | Open a container shell as a USER | [Web terminal](web-terminal.md) |
 | Configure a Codex profile and run a task | [Codex APPs](codex.md) |
 | Work on the controller or build a runner | [Developer guide](dev/README.md) |
+
+[Connect an external MCP client](http-mcp.md)

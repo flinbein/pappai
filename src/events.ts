@@ -117,7 +117,7 @@ export function attachEvents(server:Server, address:URL, store:Store, user:UserS
               if (calls.size >= 100) throw Error('Too many active calls');
               control=new AbortController();
               calls.set(request.id,control);
-              result=await controller.call(actor,params,AbortSignal.any([control.signal,life.signal]));
+              result=await controller.browserCall(actor,params,AbortSignal.any([control.signal,life.signal]));
               break;
             case 'cancel': {
               const pending=calls.get(params.id);

@@ -24,9 +24,10 @@ The USER needs method permissions for `codex.authorize`, `codex.setup` and `code
 
 | Target | Method | Arguments |
 |---|---|---|
-| Workspace or TEAM | `$.children.createProfile` | `{"name":"shared","permissions":null}` |
+| Workspace or TEAM | `$.children.createProfile` | `{"name":"shared"}` |
 | New PROFILE | `codex.setup` | `{"authFile":"/tmp/codex-auth.json"}` |
-| Workspace or TEAM | `$.children.createApp` | Supply the name, APP permissions, profile ID in `profile` and manifest in `source.manifest`. |
+| Workspace or TEAM | `$.children.createApp` | `{"name":"Assistant"}` |
+| APP | `$.permissions.set`, `$.app.profile.set`, `$.app.manifest.set` | Set permissions, the profile ID and the manifest source in separate calls. |
 | PROFILE | `$.profile.scope.set` | `{"scope":["APP_ID"]}` using the new APP's ID |
 | PROFILE | `$.lifecycle.start` | `{}` |
 | APP | `$.lifecycle.start` | `{}` |

@@ -1,3 +1,4 @@
+import {configuredApp} from './configured-app.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -112,10 +113,10 @@ test('installed Codex package imports an authorized profile and handles typed wo
   await writeFile(entrypoint,'process.env.PAPPAI_RUNNER_CONFIG = '+JSON.stringify(JSON.stringify(config))+
     ';\nawait import('+JSON.stringify(pathToFileURL(process.env.PAPPAI_TEST_CODEX_ENTRYPOINT!).href)+');\n');
   await call('~','$.runners.add',{name:'codex',entrypoint});
-  const {id:profile}=await call('~','$.children.createProfile',{name:'test profile',permissions:[]});
+  const {id:profile}=await call('~','$.children.createProfile',{name:'test profile'});
   assert.deepEqual(await call(profile,'codex.setup',{authFile}),{configured:true});
   for (const mode of ['oneShot','persistent']) {
-    const {id:app}=await call('~','$.children.createApp',{name:mode,profile,permissions:[],source:{manifest:{
+    const {id:app}=await configuredApp(call,'~',{name:mode,profile,permissions:[],source:{manifest:{
       executors:{mode},run:{type:'codex',settings:{model:'gpt-5.4',features:{
         'agent.execute':{type:'method',description:'Count turns',version:'1',schema:{output:{type:'integer'}}},
         ...(mode==='persistent' && {
@@ -138,7 +139,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
     }
   }
   assert.equal(turns.length,3);
-  const createApp = (name:string,permissions:unknown[])=>call('~','$.children.createApp',{name,profile,permissions,source:{manifest:{
+  const createApp = (name:string,permissions:unknown[])=>configuredApp(call,'~',{name,profile,permissions,source:{manifest:{
     executors:{mode:'oneShot'},run:{type:'codex',settings:{model:'gpt-5.4',features:{
       execute:{type:'method',description:'Check visible workspace state',version:'1',schema:{output:{type:'integer'}}}}}}}}});
   toolTarget=(await createApp('inspectee',[])).id;
@@ -160,7 +161,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   await interrupted;
   assert.equal(turns.length,6);
   const named = async (name:string, variant:unknown) => {
-    const {id} = await call('~','$.children.createApp',{name,profile,permissions:[],
+    const {id} = await configuredApp(call,'~',{name,profile,permissions:[],
       source:{manifest:{run:{asAgent:variant}}}});
     await call(profile,'$.profile.scope.set',{scope:[id]});
     await call(id,'$.lifecycle.start');
@@ -182,7 +183,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.deepEqual(JSON.parse(message.text),{from:namedSession,event:'$.session.message',
     data:{sender:admin.id,input:'NAMED-SESSION-MESSAGE'}});
   assert.ok(history.messages.some((m:any)=>m.role==='assistant'));
-  const {id:target}=await call('~','$.children.createApp',{name:'stream destination',permissions:[],source:{manifest:{
+  const {id:target}=await configuredApp(call,'~',{name:'stream destination',permissions:[],source:{manifest:{
     executors:{mode:'oneShot'},run:{type:'process',settings:{command:'/bin/true',cwd:'/tmp',features:{
       greet:{type:'method',version:'1',description:'Print a greeting',terminal:true,pipe:true,
         command:{command:'/bin/echo',args:['stream-ok']}},

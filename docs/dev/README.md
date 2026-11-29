@@ -28,3 +28,5 @@ To test changes across both repositories before publishing, build the frontend a
 - [Runner profiles](runners/profiles.md) and [MCP connections](runners/mcp.md)
 - [Manifest sources and HTTP](manifest-http.md)
 - [File transfers](runners/files.md)
+
+[External MCP connections](http-mcp.md)

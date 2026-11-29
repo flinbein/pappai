@@ -2,7 +2,7 @@ import { lstatSync } from 'node:fs';
 import { posix } from 'node:path';
 import {compilePolicySchema,type ResolveNodes} from './policy-schema.ts';
 
-export type NodeType = 'workspace' | 'team' | 'user' | 'app' | 'profile';
+export type NodeType = 'workspace' | 'team' | 'user' | 'app' | 'profile' | 'client';
 export type NodeSelector = string | boolean;
 type NameSelector = string | string[] | boolean;
 type MessageSelector = NameSelector | Record<string, unknown>;
@@ -23,7 +23,7 @@ export type Rule = {
 };
 export type Permissions = Rule[] | null;
 
-const nodeTypes = ['workspace', 'team', 'user', 'app', 'profile'];
+const nodeTypes = ['workspace', 'team', 'user', 'app', 'profile', 'client'];
 const knownFields = new Set(['node','nodeType','methods','events','discover','delivery','checkPermissions','network','http','read','write','deny']);
 const nodePattern = /^(?:@|(?:~|[A-Za-z0-9_-]+|\.|\.\.(?:\/\.\.)*)(?:\/(?:\*{1,2}|&))?)$/;
 

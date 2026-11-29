@@ -53,7 +53,8 @@ async function fixture(t) {
 }
 
 test('USER subscriptions belong to a single WebSocket and expire with the authenticated session',async t=>{
-  const {actor,connect,logout,address}=await fixture(t);
+  const {actor,connect,logout,address,store,controller}=await fixture(t);
+  const sender=store.create('~','team',{name:'Sender',permissions:null}).id;
   const a=await connect('/ws/events'), b=await connect();
   assert.ok((await a.rpc('discover')).result.some(node => node.id === actor));
   const help = await a.rpc('help',{node:'~',features:'$.workspace',description:false});
@@ -66,16 +67,18 @@ test('USER subscriptions belong to a single WebSocket and expire with the authen
     const rejected=new WebSocket('ws://'+address.host+'/api/ws/web',{headers});
     assert.match((await once(rejected,'error'))[0].message,new RegExp(String(status)));
   }
-  const add={subscriptions:[{id:'ui',node:actor,events:'chat.message'}]};
+  const add={subscriptions:[{id:'ui',node:sender,events:'chat.message'}]};
   assert.deepEqual((await a.rpc('subscriptions.add',add)).result,{});
   assert.ok((await a.rpc('subscriptions.add',add)).error);
   assert.deepEqual((await a.rpc('subscriptions.disable',{ids:['ui']})).result,{});
   assert.equal((await a.rpc('subscriptions.get')).result.subscriptions[0].enabled,false);
   assert.deepEqual((await a.rpc('subscriptions.enable',{ids:['ui']})).result,{});
   const report=await b.rpc('publish',{event:'chat.message',data:'hello',delivery:'status',to:actor});
-  assert.deepEqual(report.result.deliveries,[{node:actor,status:'delivered'}]);
+  assert.match(report.error.message,/no declared application events/);
+  const delivery=controller.publish(sender,{event:'chat.message',data:'hello',to:actor,delivery:'status'});
+  assert.deepEqual(delivery.deliveries,[{node:actor,status:'delivered'}]);
   await a.rpc('subscriptions.get');
-  assert.deepEqual(a.received[0].params,{from:actor,event:'chat.message',subscription:'ui',data:'hello'});
+  assert.deepEqual(a.received[0].params,{from:sender,event:'chat.message',subscription:'ui',data:'hello'});
   assert.deepEqual(b.received,[]);
   const close=Promise.all([once(a.ws,'close'),once(b.ws,'close')]);
   logout();
@@ -185,31 +188,23 @@ test('broad subscriptions continue to obey current receive and call permissions'
 
 test('only observable recipients affect publisher reports, and timeouts leave queued events deliverable',async t=>{
   const {actor,store,controller,runner,connect}=await fixture(t);
-  const connectUser=await connect();
+  const sender=store.create('~','team',{name:'Publisher',permissions:null}).id;
   const manifest={run:{type:'process',settings:{command:'node',cwd:process.cwd(),features:{}}},executors:{mode:'oneShot'},subscriptions:[{events:'probe'}]};
   const recipient=store.create('~','app',{name:'receiver',permissions:null,manifest}).id;
   store.setStatus(recipient,'working');
-  const notification = new Promise(resolve=>{
-    const read=raw=>{
-      const message=JSON.parse(raw.toString());
-      if (message.method !== 'delivery') return;
-      connectUser.ws.off('message',read);
-      resolve(message.params);
-    };
-    connectUser.ws.on('message',read);
-  });
-  const report=await connectUser.rpc('publish',{event:'probe',data:1,to:recipient,delivery:'track',timeoutMs:20});
-  assert.deepEqual(report.result.deliveries,[{node:recipient,status:'queued'}]);
-  assert.deepEqual(await notification,{publication:report.result.publication,node:recipient,status:'timeout'});
+  let notify;
+  const notification=new Promise(resolve=>{notify=resolve;});
+  const report=await controller.publish(sender,{event:'probe',data:1,to:recipient,delivery:'track',timeoutMs:20},notify);
+  assert.deepEqual(report.deliveries,[{node:recipient,status:'queued'}]);
+  assert.deepEqual(await notification,{publication:report.publication,node:recipient,status:'timeout'});
   const first=runner.jobs[0];
   runner.emit('started',first);
   runner.emit('written',{appId:recipient,workerId:first.id,id:first.id});
   runner.emit('exit',first);
-  const hidden=store.create('~','user',{name:'hidden',email:'hidden@example.test',permissions:[]}).id;
-  store.setStatus(hidden,'working');
+  const hidden=store.create('~','team',{name:'hidden',permissions:[]}).id;
   const undisclosed=await controller.publish(hidden,{event:'probe',data:2,to:recipient,delivery:'track',timeoutMs:5000});
   assert.deepEqual(undisclosed.deliveries,[]);
-  const final=controller.publish(actor,{event:'probe',data:3,to:recipient,delivery:'track',timeoutMs:1000});
+  const final=controller.publish(sender,{event:'probe',data:3,to:recipient,delivery:'track',timeoutMs:1000});
   runner.emit('exit',runner.jobs[1]);
   const third=runner.jobs[2];
   runner.emit('started',third);
