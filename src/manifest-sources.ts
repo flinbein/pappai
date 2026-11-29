@@ -327,6 +327,7 @@ export class ManifestSources {
     let runtime=runner==='process' ? settings.rpc : rest;
     if (codex && variant.executors.mode==='oneShot') {
       const {methods,events,...base}=rest;
+      if (!method && !events) return {methods:{}};
       const handler=method && Object.hasOwn(methods ?? {},method) ? methods[method] : !method ? events : undefined;
       // Parameters are scoped to the current work item. Unused handlers may
       // legitimately reference fields that exist only on their own input.

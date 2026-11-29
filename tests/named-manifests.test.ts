@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {createService} from '../src/server.ts';
+import {ManifestSources} from '../src/manifest-sources.ts';
 import {resolvePattern} from '../src/manifest-pattern.ts';
 import {Store} from '../src/store.ts';
 
@@ -100,6 +101,22 @@ test('revoking the selector permit prevents a subsequent executor launch',async 
   await call(id,'$.lifecycle.start');
   await call(user,'$.permissions.set',{permissions:[]});
   await assert.rejects(call(id,'read'),/revoked/);
+});
+test('a method-only Codex APP ignores events without evaluating method parameters',t=>{
+  const db=new DatabaseSync(':memory:'),store=new Store(db);
+  const admin=store.ensureAdmin('root@example.test');
+  const manager=new ManifestSources(store,{
+    hasRunner:()=>true,configurations:()=>[{name:'codex',kind:'codex',schema:true}],
+    isPersistentRunning:()=>false,apply:(id,m)=>store.setManifest(id,m),failed:()=>{},changed:()=>{},
+  });
+  t.after(()=>{manager.close();db.close()});
+  const source={manifest:{run:{agent:{executors:{mode:'oneShot'},settings:{
+    instructions:{from:'parameters',select:'/input/request'},
+    methods:{inspect:{inputSchema:true,outputSchema:true}},
+  }}}}};
+  const {id}=manager.system(admin.id,store.get('~'),'$.children.createApp',{name:'methods only',source}).result;
+  assert.deepEqual(manager.runtime(id,'codex',{input:{},caller:admin.id}),{methods:{}});
+  assert.equal(manager.runtime(id,'codex',{input:{request:'inspect'},caller:admin.id},'inspect').instructions,'inspect');
 });
 test('Pattern uses JSON Pointer, one pass, active-path cycles and bounded expansion',()=>{
   const sources={configuration:{shared:'{{later}}',cycle:{select:'/cycle',from:'configuration',resolve:true}},
