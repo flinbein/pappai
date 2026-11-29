@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { serveUserFiles } from '../src/file-browser.ts';
+import { listUserFiles, serveUserFiles } from '../src/file-browser.ts';
 import { sandboxPrivateTmp } from '../src/sandbox.ts';
 import { createService } from '../src/server.ts';
 
@@ -30,7 +30,7 @@ async function fixture(t) {
     server.closeAllConnections(); await end;
     rmSync(dir,{recursive:true,force:true}); rmSync(backing,{recursive:true,force:true});
   });
-  return {dir,base,grants,denies,backing};
+  return {dir,base,grants,denies,backing,list:path=>listUserFiles(store,actor,{path})};
 }
 
 test('synthetic pages show only existing permitted branches and escape names',linux,async t=>{
@@ -128,4 +128,21 @@ test('panel checks its USER session and effective file permits at the download r
   assert.equal((await download(path)).status,401);
   assert.deepEqual(await download(path,true),{status:200,body:'scoped file'});
   assert.equal((await download(join(dir,'ungranted'),true)).status,403);
+});
+
+test('file RPC lists typed entries in the USER namespace and respects current grants',linux,async t=>{
+  const {dir,grants,backing,list}=await fixture(t);
+  mkdirSync(join(dir,'branch'));
+  const path=join(dir,'branch','manifest.json');
+  writeFileSync(path,'{}');
+  writeFileSync(join(dir,'unlisted'),'private');
+  grants.add(path);
+  assert.deepEqual(await list(dir+'/'),{path:dir,entries:[{name:'branch',type:'directory'}]});
+  assert.deepEqual((await list(join(dir,'branch'))).entries,[{name:'manifest.json',type:'file'}]);
+  writeFileSync(join(backing,'mine'),'');
+  symlinkSync('/proc/self',join(backing,'system'));
+  assert.deepEqual((await list('/tmp')).entries,[{name:'mine',type:'file'}]);
+  grants.delete(path);
+  await assert.rejects(list(dir),/denied/);
+  await assert.rejects(list('/tmp/../proc'),/Invalid directory/);
 });

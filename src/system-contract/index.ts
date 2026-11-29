@@ -10,7 +10,7 @@ export type {Feature} from './feature.ts';
 // are built once, so the same service version has the same contract everywhere.
 const managedNode = [node, lifecycle, permissions, effectivePermissions, memberships];
 const services: Record<NodeType, Record<string, Feature>[]> = {
-  workspace: [workspace, children, runners],
+  workspace: [node, workspace, children, runners],
   team: [node, permissions, children, team],
   user: [...managedNode, user],
   app: [...managedNode, subscriptions, app],

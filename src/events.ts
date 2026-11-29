@@ -2,6 +2,7 @@ import type { IncomingMessage, Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { Controller } from './controller.ts';
 import { compileSubscriptions, changeSubscriptions } from './subscriptions.ts';
+import {listUserFiles} from './file-browser.ts';
 import type { Store } from './store.ts';
 
 type UserSession = (req:IncomingMessage,touch?:boolean,expectedBrowserSession?:string)=>string|null;
@@ -105,6 +106,7 @@ export function attachEvents(server:Server, address:URL, store:Store, user:UserS
               result={};
             }
           } else switch(request.method) {
+            case 'files.list': result=await listUserFiles(store,actor,params); break;
             case 'help': result=controller.help(actor,params); break;
             case 'discover': result=controller.discover(actor,params); break;
             case 'checkPermissions': result=controller.checkPermissions(actor,params); break;

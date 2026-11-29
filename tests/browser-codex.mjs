@@ -121,7 +121,7 @@ export async function exerciseCodexPanel(page, exec, detached) {
   await page.getByText('Access scope saved.',{exact:true}).waitFor();
   await click('enable-profile');
   await page.locator('#node-status').getByText('Running',{exact:true}).waitFor();
-  await chooseNode('Panel agent'); await click('show-management'); await click('app-start');
+  await chooseNode('Panel agent'); await click('app-start');
   await page.locator('#app-status').getByText('Running',{exact:true}).waitFor();
   await click('show-chat'); await fill('message','panel greeting'); await page.locator('#send-message button').click();
   await page.waitForFunction(() => document.querySelector('#reply').textContent === 'Message accepted',null,{timeout:45000});

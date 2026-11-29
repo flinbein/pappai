@@ -16,7 +16,7 @@ Choose `call` in the panel and create the example APP. Replace the example secre
     "permissions": [
       {"read": "/opt/pappai/examples/webhook", "http": true},
       {"node": ".", "events": ["$.lifecycle.statusChanged","$.app.restarted","$.app.executors.failed"]},
-      {"node": "~", "events": "$.workspace.init"}
+      {"node": ".", "events": "$.node.init"}
     ],
     "source": {
       "file": "/opt/pappai/examples/webhook/pappai-manifest.json",

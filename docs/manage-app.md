@@ -28,7 +28,8 @@ Use `call` with permission for the corresponding method.
 |---|---|---|
 | `$.app.get` | `{}` | `lastIssue`, `manifestChanged` and, when assigned, `profile`. The change flag indicates a validated configuration waiting to be applied. |
 | `$.lifecycle.get` | `{}` | An object such as `{"status":"working"}`. Other states are `stopped`, `stopping` and `error`. |
-| `$.app.executors.get` | `{}` | `mode`, `active`, `limit`, `queued`, `restarting`. Work that occupies a slot is already excluded from `queued`. |
+| `$.app.executors.get` | `{}` | `mode`, `active`, active executor `ids`, `limit`, `queued`, `restarting`. Work that occupies a slot is already excluded from `queued`. |
+| `$.app.executors.stderr` (pipe) | `{}` or `{"executor":"ID"}` | Follow live raw stderr on stdout. An APP-wide stream includes future executors and remains open while the pool is empty. An executor-specific stream ends when that executor exits. Anyone with permission for the method can see secrets the program writes to stderr. |
 | `$.lifecycle.stop`, `$.lifecycle.start` | `{}` | `{}` when accepted. Follow transitions through `$.lifecycle.statusChanged`. |
 | `$.app.restart` | `{}` | Requests a restart of a working APP. Queued work is retained. The APP publishes `$.app.restarted` on completion. |
 | `$.app.forceStart` | `{}` | Accepts the risk of a previous executor whose exit could not be confirmed. Requires a separate permit. |

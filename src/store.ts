@@ -75,6 +75,7 @@ export class Store {
   profileTerminal:(method:string)=>boolean=()=>false;
   constructor(db: DatabaseSync) {
     this.db = db;
+    db.exec('CREATE TABLE IF NOT EXISTS user_env(user TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(user,key))');
     // SQLite requires foreign keys off while replacing a referenced table.
     db.exec('PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000;');
     db.exec('BEGIN IMMEDIATE');
@@ -505,8 +506,12 @@ export class Store {
     if (typeof name!=='string' || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name)) throw Error('Invalid HTTP name');
     this.db.prepare('INSERT INTO http_names VALUES(?,?) ON CONFLICT(node) DO UPDATE SET name=excluded.name').run(id,name);
   }
+  userEnv(id:string):Record<string,string> {
+    return Object.fromEntries(this.db.prepare('SELECT key,value FROM user_env WHERE user=?').all(id).map(row=>[String(row.key),String(row.value)]));
+  }
   managementNames(type:NodeType) {
-    const names=type==='workspace'?[]:['$.node.get','$.permissions.get','$.permissions.set'];
+    const names=type==='workspace'?['$.node.get']:['$.node.get','$.permissions.get','$.permissions.set'];
+    if(type==='user') names.push('$.user.env.list','$.user.env.set');
     if(type==='team') names.push('$.team.members.list','$.team.members.add','$.team.members.remove');
     if(type==='app'||type==='user'||type==='profile') names.push('$.memberships.list');
     if(type==='app') names.push('$.app.http.get','$.app.http.set','$.app.profile.set');
@@ -520,6 +525,13 @@ export class Store {
     let result:any={};
     let changed:boolean|undefined;
     if (method==='$.node.get') result={id,parentId:node.parentId,type:node.type,name:node.name,status:node.status};
+    else if (method==='$.user.env.list') result={env:this.userEnv(id)};
+    else if (method==='$.user.env.set') {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(data.key) || data.key.startsWith('PAPPAI_') ||
+        (data.value!==null && (typeof data.value!=='string' || data.value.includes('\0')))) throw Error('Invalid terminal environment');
+      if(data.value===null) this.db.prepare('DELETE FROM user_env WHERE user=? AND key=?').run(id,data.key);
+      else this.db.prepare('INSERT INTO user_env VALUES(?,?,?) ON CONFLICT(user,key) DO UPDATE SET value=excluded.value').run(id,data.key,data.value);
+    }
     else if (method==='$.profile.scope.get') result={scope:node.scope};
     else if(method==='$.profile.scope.set') {
       if (!Array.isArray(data.scope) || !validNodes(data.scope)) throw Error('Invalid profile scope');

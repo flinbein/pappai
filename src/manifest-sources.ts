@@ -185,9 +185,12 @@ export class ManifestSources {
   private matches(raw:any) {
     if (!namedManifest(raw)) return [{configuration:'legacy',runner:raw.run.type as string}];
     const pairs:RunPair[]=[];
-    for (const [configuration,variant] of Object.entries(raw.run))
-      for (const runner of this.hooks.configurations?.() ?? [])
-        if (compilePolicySchema(runner.schema)(variant)) pairs.push({configuration,runner:runner.name});
+    const runners=this.hooks.configurations?.() ?? [];
+    for (const [configuration,variant] of Object.entries<any>(raw.run)) {
+      const {templateData,...candidate}=variant;
+      for (const runner of runners)
+        if (compilePolicySchema(runner.schema)(candidate)) pairs.push({configuration,runner:runner.name});
+    }
     return pairs;
   }
   private source(node: NodeRecord): Source {
@@ -345,7 +348,8 @@ export class ManifestSources {
     if (runner==='process') {
       if (!resolved) throw Error('Process configuration has no RPC command');
       const normal={...resolved,cwd:this.cwd(settings,source,settings.rpc),features:{}};
-      return prepare({run:{type:'process',settings:normal},executors:variant.executors}).settings;
+      return {...prepare({run:{type:'process',settings:normal},executors:variant.executors}).settings,
+        ...(settings.eventInput && {eventInput:true})};
     }
     return {...resolved,...(codex && variant.executors.mode==='persistent' && {eventSession:true})};
   }
@@ -446,7 +450,7 @@ export class ManifestSources {
     this.pending.clear();
   }
   system(actor: string,node: NodeRecord,method: string,data: any,context?:PermissionContext,mounted?:FileView) {
-    const caller:CallerFileAccess|undefined=context || mounted ? {mounts:mounted?.mountSources,allows:(name,actual)=>{
+    const caller:CallerFileAccess|undefined=context || mounted || (method==='$.app.manifest.get' && data?.resolve) ? {mounts:mounted?.mountSources,allows:(name,actual)=>{
       const view=callerFileView(this.store,actor,mounted,context);
       if (!view.allows(name)) return false;
       // APP sources live in the APP filesystem. A caller's other mount at the
@@ -486,7 +490,12 @@ export class ManifestSources {
           this.setAuthority(node.id,actor,context,true);
           this.select(node.id,pair);
         } else {
-          if (method==='$.app.options.set') setOptions(declarations,saved,data.values);
+          if (method==='$.app.options.update') {
+            const {set,remove}=data;
+            if (remove.some((key:string)=>Object.hasOwn(set,key))) throw Error('An option cannot be both set and removed');
+            for(const key of remove) delete saved[key];
+            setOptions(declarations,saved,set);
+          } else if (method==='$.app.options.set') setOptions(declarations,saved,data.values);
           else if (method==='$.app.options.unset') for (const key of data.keys) delete saved[key];
           else throw Error('Unknown option operation');
           db.prepare(`INSERT INTO app_run_choices(appId,options) VALUES(?,?)
@@ -501,7 +510,7 @@ export class ManifestSources {
         !['$.app.manifest.get','$.app.manifest.getApplied','$.app.manifest.set'].includes(method)))
       return {handled:false};
     if (!this.store.contextAllows(actor,context,node.id,'methods',method,data)) throw Error('Permission denied');
-    if (method === '$.app.manifest.get') return {handled:true,result:mask(this.source(node))};
+    if (method === '$.app.manifest.get') return {handled:true,result:data.resolve ? mask({manifest:this.raw(node,caller).raw}) : mask(this.source(node))};
     if (method === '$.app.manifest.getApplied') {
       const applied=node.manifest as any;
       if (typeof applied?.configuration==='string') return {handled:true,result:{

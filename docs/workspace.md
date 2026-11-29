@@ -16,7 +16,7 @@ System services appear as documents whose names begin with `$.`. Each node of a 
 
 | Target | System services shown in HELP | Additional features |
 |---|---|---|
-| WORKSPACE (`~`) | `$.workspace`, `$.children`, `$.runners` | Installed runners can publish administrative methods under `runners.<name>` |
+| WORKSPACE (`~`) | `$.node`, `$.workspace`, `$.children`, `$.runners` | Installed runners can publish administrative methods under `runners.<name>` |
 | TEAM | `$.node`, `$.permissions`, `$.children`, `$.team` | |
 | USER | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.memberships`, `$.user` | |
 | APP | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.memberships`, `$.subscriptions`, `$.app` | Methods, events and documents in the applied manifest |

@@ -6,8 +6,7 @@ const created = object({id});
 const child = {name: nodeName, permissions};
 
 export const workspace = {
-  '$.workspace': document('Workspace startup.', 'Subscribe on ~ for the controller startup event. Use discover to inspect the current tree when connecting to a running workspace.'),
-  '$.workspace.init': event('Workspace initialization completed.', 'The controller publishes this event from ~ after initializing its runners and restoring manifest sources. Existing subscribers can use it to resume work.', empty),
+  '$.workspace': document('Workspace startup.', 'Each node receives its own local $.node.init event. Use discover to inspect the current tree when connecting to a running workspace.'),
 };
 
 export const children = {

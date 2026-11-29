@@ -8,7 +8,7 @@ type Worker = {
   appId: string; id: string; child: ChildProcess; executablePid?: number;
   issue?: string; startFailed?: boolean; stopped?: boolean;
   deadline?: NodeJS.Timeout; killTimer?: NodeJS.Timeout;
-  persistent: boolean; holdFirst:boolean; requests: Set<string>;
+  persistent: boolean; eventInput:boolean; holdFirst:boolean; requests: Set<string>;
 };
 
 const workers = new Map<string, Worker>();
@@ -77,8 +77,10 @@ function write(worker:Worker, record:object, onWritten?:()=>void) {
 
 function deliver(worker:Worker, item:InputRecord) {
   const {from,method,event,id,data,subscription} = item;
-  write(worker, {from,...(item.streamMode && {streamMode:item.streamMode}),...(method ? {id,method} : {event,subscription}),data}, () =>
-    emit('written',{appId:worker.appId,workerId:worker.id,id}));
+  write(worker, {from,...(item.streamMode && {streamMode:item.streamMode}),...(method ? {id,method} : {event,subscription}),data}, () => {
+    if (worker.eventInput && !worker.persistent) worker.child.stdin!.end();
+    emit('written',{appId:worker.appId,workerId:worker.id,id});
+  });
 }
 
 function readReplies(worker: Worker) {
@@ -134,7 +136,8 @@ function dispatch(job: Assignment<ProcessSettings>) {
       stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'], env: {PATH: '/usr/bin:/bin'},
     });
   }
-  const worker: Worker = {appId, id, child, persistent:job.mode === 'persistent',holdFirst:job.holdFirst === true,requests:new Set()};
+  const worker: Worker = {appId, id, child, persistent:job.mode === 'persistent',eventInput:settings.eventInput===true,
+    holdFirst:job.holdFirst === true,requests:new Set()};
   workers.set(id, worker);
   child.on('error', error => {
     worker.issue ??= error.message;
@@ -160,10 +163,12 @@ function dispatch(job: Assignment<ProcessSettings>) {
   }
   let diagnostic = '';
   child.stderr!.on('data', (bytes: Buffer) => {
+    emit('stderr',{appId,id:job.id,data:bytes.toString('base64')});
     if (job.sensitiveSettings) return;
     diagnostic = (diagnostic + bytes.toString('utf8')).slice(-2048);
   });
-  readReplies(worker);
+  if (worker.eventInput) child.stdout!.resume();
+  else readReplies(worker);
   child.stdin!.on('error', () => {}); // A child can exit before the first write.
   child.once('spawn', () => {
     emit('started', {id, appId});

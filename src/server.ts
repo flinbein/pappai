@@ -5,12 +5,12 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Store, type PermissionContext } from './store.ts';
 import { RunnerRegistry } from './runner-registry.ts';
-import { initTempRoot } from './sandbox.ts';
+import { initTempRoot,sandboxPrivateTmp } from './sandbox.ts';
 import { AppHttpSockets, createAppHttpRouter } from './app-http.ts';
 import { ManifestSources } from './manifest-sources.ts';
 import { FileDelegations } from './file-delegations.ts';
 import type { FileView } from './file-delegations.ts';
-import { serveUserFiles } from './file-browser.ts';
+import { serveUserFiles,listUserFiles } from './file-browser.ts';
 import { attachEvents } from './events.ts';
 import { Controller } from './controller.ts';
 import { createAuth } from './auth.ts';
@@ -83,6 +83,36 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     profileCall:(...args)=>runner.profileCall(...args),
     userStopped() { terminals.checkSessions(); events.checkSessions(); },
     system(actor,node,method,data,context,callerView) {
+      if (node.type==='app' && method.startsWith('$.app.manifest.template.')) {
+        const templates=runner.templates();
+        if (method.endsWith('.list')) return {handled:true,result:templates.map(({readManifest,...entry})=>entry)};
+        const t=templates.find(t=>t.runner===data.runner && t.template===data.template && t.type==='form');
+        if (!t) throw Error('Form template unavailable');
+        const result=(async()=>{
+          const prefill:{manifest?:any;file?:string;configuration?:string;readDenied?:boolean}={};
+          const read=(name:string,params:any)=>{
+            if (!store.contextAllows(actor,context,node.id,'methods',name,params)) throw Error('Permission denied');
+            const delegated=actor==='~' ? context : [...(store.restrict('~',undefined,[actor]) ?? []),...(context ?? [])];
+            return controller.call('~',{node:node.id,method:name,data:params},undefined,callerView ?? {...store.fileSnapshot(actor,context),privateTmp:store.sandbox(actor) ? sandboxPrivateTmp(actor) : undefined},delegated);
+          };
+          if (t.readManifest) {
+            try {
+              const source=await read('$.app.manifest.get',{});
+              prefill.file=source.file;
+              prefill.manifest=source.manifest ?? (await read('$.app.manifest.get',{resolve:true})).manifest;
+              try {prefill.configuration=(await read('$.app.runnerConfiguration.get',{})).selected?.configuration;} catch {}
+            } catch {prefill.readDenied=true;}
+          }
+          const output=await runner.templateForm(method.endsWith('.generate')?'generate':'createForm',node.id,data,prefill);
+          if (!store.contextAllows(actor,context,node.id,'methods',method,data)) throw Error('Permission denied');
+          // Recheck the read capability after an external runner has finished.
+          if (prefill.manifest && (!store.contextAllows(actor,context,node.id,'methods','$.app.manifest.get',{}) ||
+              prefill.file && !store.contextAllows(actor,context,node.id,'methods','$.app.manifest.get',{resolve:true})))
+            throw Error('Manifest read permission changed');
+          return output;
+        })();
+        return {handled:true,result};
+      }
       const registry=runner.system(actor,node.id,method,data,context);
       if (registry.handled) return registry;
       if (method==='$.user.recovery.send' && node.type==='user')
@@ -112,7 +142,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
   runner.on('configurationsChanged',()=>sources.restore());
   const initialized=runner.initialized.then(()=>{
     sources.restore();
-    controller.emitSystem('~','$.workspace.init',{});
+    for (const node of store.eventRecipients()) controller.emitSystem(node.id,'$.node.init',{},node.id);
   });
   const template=process.env.PAPPAI_APP_HOST_TEMPLATE;
   const routeApp=template && createAppHttpRouter(template,address.host,name=>{
@@ -197,7 +227,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       res.once('close', () => {
         if (!res.writableEnded) cancel.abort();
       });
-      const result=await rpc(actor,request.method,params,cancel.signal);
+      const result=request.method==='files.list' ? await listUserFiles(store,actor,params) : await rpc(actor,request.method,params,cancel.signal);
       res.end(JSON.stringify({ jsonrpc: '2.0', id, result: result ?? null }));
     } catch (error) {
       if (!res.destroyed && !res.writableEnded)
@@ -213,6 +243,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
   const terminals = attachTerminals(server, address, store, auth.user, {
     prepareCli:runner.prepareCli.bind(runner),
     track:controller.trackStream.bind(controller),
+    watchStderr:controller.watchStderr.bind(controller),
     feature:controller.streamFeature.bind(controller),
     command:(node,method,parameters)=>sources.streamCommand(node,method,parameters),
     queue:controller.queueStream.bind(controller),

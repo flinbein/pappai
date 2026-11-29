@@ -23,7 +23,7 @@
         }
       }
     },
-    {"node": "~", "events": "$.workspace.init"},
+    {"node": ".", "events": "$.node.init"},
     {"node": ".", "events": "$.app.restarted"},
     {"node": ".", "events": "$.app.executors.failed"}
   ]

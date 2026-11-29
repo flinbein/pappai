@@ -57,7 +57,7 @@ test('USER subscriptions belong to a single WebSocket and expire with the authen
   const a=await connect('/ws/events'), b=await connect();
   assert.ok((await a.rpc('discover')).result.some(node => node.id === actor));
   const help = await a.rpc('help',{node:'~',features:'$.workspace',description:false});
-  assert.deepEqual(help.result['$.workspace'],{type:'document',version:'1',provides:{events:1}});
+  assert.deepEqual(help.result['$.workspace'],{type:'document',version:'1'});
   for (const [headers,status] of [
     [{origin:'https://other.example',cookie:'session=test'},403],
     [{origin:address.origin,host:'other.example',cookie:'session=test'},403],
@@ -178,7 +178,7 @@ test('broad subscriptions continue to obey current receive and call permissions'
   const {rpc,received}=await connect();
   assert.deepEqual((await rpc('subscriptions.add',{subscriptions:[{id:'all'}]})).result,{});
   store.manage(actor,actor,'$.permissions.set',{permissions:[]});
-  controller.emitSystem('~','$.workspace.init',{});
+  controller.emitSystem(actor,'$.node.init',{},actor);
   assert.match((await rpc('call',{node:'~',method:'$.children.createTeam',data:{name:'Denied'}})).error.message,/permission/i);
   assert.deepEqual(received,[]);
 });
@@ -215,4 +215,26 @@ test('only observable recipients affect publisher reports, and timeouts leave qu
   runner.emit('started',third);
   runner.emit('written',{appId:recipient,workerId:third.id,id:third.id});
   assert.deepEqual((await final).deliveries,[{node:recipient,status:'delivered'}]);
+});
+
+test('the authenticated web RPC can browse directories in the USER file view',{skip:process.platform!=='linux'},async t=>{
+  const {actor,store,connect}=await fixture(t);
+  const {rpc}=await connect();
+  const read=await rpc('files.list',{path:'/bin'});
+  assert.ok(read.result.entries.some(entry=>entry.name==='sh' && entry.type==='file'));
+  assert.ok((await rpc('files.list',{path:'/proc'})).error);
+  store.manage(actor,actor,'$.permissions.set',{permissions:[]});
+  assert.ok((await rpc('files.list',{path:'/root'})).error);
+});
+
+test('node initialization only reaches its owner, including with broad web subscriptions',async t=>{
+  const {actor,store,controller,connect}=await fixture(t);
+  const {rpc,received}=await connect();
+  await rpc('subscriptions.add',{subscriptions:[{id:'startup',events:'$.node.init'}]});
+  const other=store.create('~','user',{name:'Neighbor',email:'neighbor@example.test'});
+  controller.emitSystem(other.id,'$.node.init',{},other.id);
+  controller.emitSystem(actor,'$.node.init',{},actor);
+  await rpc('subscriptions.get');
+  assert.equal(received.length,1);
+  assert.equal(received[0].params.from,actor);
 });

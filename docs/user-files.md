@@ -15,3 +15,17 @@ The browser shows branches accessible through the USER's own permissions, ancest
 For a sandboxed USER, `/tmp` maps to their private directory. An unrestricted USER sees the container's temporary directory. The trees `/proc`, `/dev`, `/sys` and `/run` are closed. A denied path returns `403`. An allowed but missing object returns `404`. An invalid path returns `400`. Environment preparation or read failures can return a server error.
 
 The server checks permissions for each request. A download already in progress can finish after a permission change or session termination. See [delegated file access](delegated-files.md) for passing files between APPs.
+
+## Directory listing RPC
+
+Call `files.list` on the authenticated web WebSocket or through HTTP JSON-RPC. Send an absolute path in the USER namespace. The result includes the normalized directory path and entries sorted by name with directories first.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"files.list","params":{"path":"/workspace/reports"}}
+```
+
+```json
+{"jsonrpc":"2.0","id":1,"result":{"path":"/workspace/reports","entries":[{"name":"archive","type":"directory"},{"name":"today.json","type":"file"}]}}
+```
+
+The listing omits inaccessible targets and broken links. Clients can navigate by joining the returned path and entry name. File pickers can filter this result for a particular task. Each file operation independently checks access.

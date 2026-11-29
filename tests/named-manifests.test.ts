@@ -156,3 +156,56 @@ test('a copied legacy APP database preserves identity, profile, permissions and 
   assert.deepEqual(await call(app.id,'$.app.runnerConfiguration.get'),{selected:{configuration:'legacy',runner:'process'}});
   assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),manifest);
 });
+
+test('APP form generation is independent of manifest access and applying a preview',async t=>{
+  const {call,store,initialized}=setup(t);
+  await initialized;
+  const {id}=await call('~','$.children.createApp',{name:'Template app'});
+  const descriptor={runner:'process',template:'persistentProcess'};
+  const formMethod='$.app.manifest.template.createForm',generate='$.app.manifest.template.generate';
+  const user=store.create('~','user',{name:'Editor',email:'editor@example.test',
+    permissions:[{node:id,methods:[formMethod,generate]}]});
+  store.setStatus(user.id,'working');
+  const form=await call(id,formMethod,descriptor,user.id);
+  assert.ok(form.elements.some(e=>e.type==='paragraph' && e.level==='warning'));
+  const formData={...form.formData,command:{command:'/bin/cat',args:[]},cwd:'/'};
+  const manifest=await call(id,generate,{...descriptor,formData},user.id);
+  assert.ok(Object.keys(manifest.run).length);
+  await assert.rejects(call(id,'$.app.manifest.set',{source:{manifest}},user.id),/denied/i);
+  assert.deepEqual((await call(id,'$.app.manifest.get')).manifest.run,{});
+  await call(id,'$.app.manifest.set',{source:{manifest}});
+  const filled=await call(id,formMethod,descriptor);
+  assert.equal(filled.formData.command.command,'/bin/cat');
+});
+
+test('USER env uses ordinary method permissions and supports empty and removed defaults',async t=>{
+  const {call,admin,store}=setup(t);
+  const editor=store.create('~','user',{name:'Local editor',email:'local-editor@example.test',
+    permissions:[{node:admin.id,methods:'$.user.env.set'}]});
+  store.setStatus(editor.id,'working');
+  const set=value=>call(admin.id,'$.user.env.set',{key:'HOME',value},editor.id);
+  await set('/workspace/ivan');
+  assert.deepEqual(await call(admin.id,'$.user.env.list'),{env:{HOME:'/workspace/ivan'}});
+  await assert.rejects(call(admin.id,'$.user.env.list',{},editor.id),/denied/i);
+  await assert.rejects(call(admin.id,'$.user.env.set',{key:'PAPPAI_ENDPOINT',value:'x'},editor.id));
+  await set('');
+  assert.deepEqual(await call(admin.id,'$.user.env.list'),{env:{HOME:''}});
+  await set(null);
+  assert.deepEqual(await call(admin.id,'$.user.env.list'),{env:{}});
+});
+
+test('an invalid combined option edit leaves removed and updated values intact',async t=>{
+  const {call,initialized}=setup(t);
+  await initialized;
+  const source={manifest:{options:{token:{type:'text',secret:true},level:{type:'enum',values:['info','debug']}},run:{main:fixture}}};
+  const {id}=await call('~','$.children.createApp',{name:'Atomic options',source});
+  const update=(set,remove)=>call(id,'$.app.options.update',{set,remove});
+  await update({token:'example',level:'debug'},[]);
+  await assert.rejects(update({level:'oops'},['token']));
+  const {options}=await call(id,'$.app.options.get');
+  assert.equal(options.token.set,true);
+  assert.equal(options.token.value,undefined);
+  assert.equal(options.level.value,'debug');
+  await update({level:'info'},['token']);
+  assert.equal((await call(id,'$.app.options.get')).options.token.set,false);
+});

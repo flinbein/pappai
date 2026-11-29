@@ -13,7 +13,7 @@ const option = {type:'object',additionalProperties:false,required:['type'],prope
 export const namedManifestSchema = {type:'object',additionalProperties:false,required:['run'],properties:{
   options:{type:'object',maxProperties:256,propertyNames:name,additionalProperties:option},
   run:{type:'object',maxProperties:64,propertyNames:name,additionalProperties:{
-    type:'object',required:['settings','executors'],properties:{settings:{type:'object'},executors:{type:'object'}}}},
+    type:'object',required:['settings','executors'],properties:{settings:{type:'object'},executors:{type:'object'},templateData:{type:'object'}}}},
   subscriptions:{type:'array'},
 }};
 export function namedManifest(value:any) {

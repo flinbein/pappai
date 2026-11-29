@@ -8,7 +8,7 @@ import type {NodeType} from '../src/permits.ts';
 // Listing a shared service is a promise to clients that have already learned its
 // complete interface from a different node.
 const serviceNames: Record<NodeType, string[]> = {
-  workspace: ['workspace', 'children', 'runners'],
+  workspace: ['node','workspace', 'children', 'runners'],
   team: ['node', 'permissions', 'children', 'team'],
   user: ['node', 'lifecycle', 'permissions', 'effectivePermissions', 'memberships', 'user'],
   app: ['node', 'lifecycle', 'permissions', 'effectivePermissions', 'memberships', 'subscriptions', 'app'],

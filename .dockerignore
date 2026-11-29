@@ -7,6 +7,8 @@
 !src/system-contract/*.ts
 !src/*.py
 !src/pappai
+!src/proxy-events/package*.json
+!src/proxy-events/*.mjs
 !scripts/install-web.mjs
 !scripts/prepare-runner.mjs
 !scripts/runner-storage.mjs

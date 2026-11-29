@@ -22,10 +22,11 @@ const limit = 1024 * 1024;
 type SessionUser = (req: IncomingMessage, touch?: boolean, expectedBrowserSession?: string) => string | null;
 const validDimension = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 1000;
 export type TerminalView = FileView;
-type CliAction = {files: string[]; argv: string[]; env?: Record<string,string>; node?:string; calls?:string[]};
+type CliAction = {files: string[]; argv: string[]; env?: Record<string,string>; node?:string; calls?:string[];template?:boolean};
 export type TerminalHooks = {
   track?(stream:MethodStream,node:string,method:string):void;
-  feature?(actor:string,node:string,method:string,input:unknown,mode:StreamMode,context?:PermissionContext):'command'|'queue'|'profile';
+  watchStderr?(stream:MethodStream,node:string,executor?:string):void;
+  feature?(actor:string,node:string,method:string,input:unknown,mode:StreamMode,context?:PermissionContext):'command'|'queue'|'profile'|'stderr';
   command?(node:string,method:string,parameters:{input:unknown;caller:string}):{argv:string[];env?:Record<string,string>;cwd?:string}|undefined;
   queue?(actor:string,node:string,method:string,input:unknown,stream:MethodStream,context?:PermissionContext):Promise<unknown>;
   response?(worker:string,id:string):{stream:MethodStream;complete:(result:unknown,error?:Error)=>void};
@@ -33,23 +34,24 @@ export type TerminalHooks = {
   rpc(actor: string, method: string, params: any, view: TerminalView, signal: AbortSignal, ctx?:PermissionContext): Promise<any>;
 };
 type Command = {command?: string; argv?: string[]; env?: Record<string,string>};
-type Run = {argv:string[]; cwd:string; withRpc:boolean; tty:boolean; appCommand?:boolean; reportStdinClosed?:boolean; env?:Record<string,string>};
+type Run = {argv:string[]; cwd:string; withRpc:boolean; tty:boolean; appCommand?:boolean; caller?:string; reportStdinClosed?:boolean; env?:Record<string,string>};
 type TerminalProcess = {child: ChildProcess; sandboxed: boolean};
 type TerminalContext = {
   store: Store; actor: string; hooks?: TerminalHooks; authorized: () => boolean;
   signal: AbortSignal; forceSandbox: boolean; children: Set<Promise<void>>;
   depth: number; budget: {preparing: number};
-  worker?:string; permissions?: PermissionContext; mounted?: TerminalView; scope?: Pick<CliAction,'node'|'calls'>;
+  worker?:string; permissions?: PermissionContext; mounted?: TerminalView; scope?: Pick<CliAction,'node'|'calls'|'template'>;
 };
 
-function checkCommand(command: Command) {
+function checkCommand(command: Command, caller?:string) {
   if (command.command !== undefined) {
     if (typeof command.command !== 'string' || !command.command.trim() || command.command.includes('\0') ||
         command.argv !== undefined) throw Error('Enter a terminal command');
   } else if (!Array.isArray(command.argv) || !command.argv.length || !command.argv[0] ||
       command.argv.some(arg => typeof arg !== 'string' || arg.includes('\0'))) throw Error('Invalid terminal argv');
   if (command.env !== undefined && (!command.env || typeof command.env !== 'object' || Array.isArray(command.env) ||
-      Object.entries(command.env).some(([k,v]) => !k || /[=\0]/.test(k) || k.startsWith('PAPPAI_') ||
+      Object.entries(command.env).some(([k,v]) => !k || /[=\0]/.test(k) ||
+        k.startsWith('PAPPAI_') && !(k==='PAPPAI_CALLER' && caller!==undefined && v===caller) ||
         typeof v !== 'string' || v.includes('\0')))) throw Error('Invalid terminal environment');
 }
 
@@ -107,10 +109,13 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number) 
   const timeout=setTimeout(abort,timeoutMs);
   const cleanup=()=>{ clearInterval(refresh); clearTimeout(timeout); context.signal.removeEventListener('abort',abort); };
   stream.once('cancel',cleanup);
+  stream.once('finished',cleanup);
   async function start() {
     try {
       stream.check();
-      if (kind==='queue') {
+      if (kind==='stderr') {
+        hooks!.watchStderr!(stream,node,input.executor);
+      } else if (kind==='queue') {
         const result=await hooks!.queue!(actor,node,method,input,stream,permissions);
         if (!stream.accepted) {
           stream.accept(method);
@@ -126,7 +131,7 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number) 
         const running={...context,actor:profile ? actor : node,authorized:()=>{try {check();return true;} catch {return false;}},
           signal:AbortSignal.any([context.signal,stream.life.signal]),...(profile ? {} : {permissions:undefined,mounted:undefined,scope:undefined,worker:undefined,forceSandbox:false})};
         const {child}=launch(running,command,cols,rows,profile ? command as CliAction : undefined,
-          profile ? undefined : {argv:command.argv,cwd:(command as Run).cwd ?? '/tmp',withRpc:true,appCommand:true,tty:mode==='terminal',reportStdinClosed:true});
+          profile ? undefined : {argv:command.argv,cwd:(command as Run).cwd ?? '/tmp',withRpc:true,appCommand:true,caller:actor,tty:mode==='terminal',reportStdinClosed:true});
         let diagnostic='';
         child.stderr!.on('data',bytes=>{diagnostic=(diagnostic+bytes.toString()).slice(-2048);});
         child.on('error',error=>{diagnostic=error.message;});
@@ -264,7 +269,7 @@ async function response(context:TerminalContext,params:any,socket:Socket) {
 
 async function dispatch(context: TerminalContext, request: BrokerRequest, socket: Socket, mounted: TerminalView) {
   const {actor,store,scope,signal} = context;
-  if (scope && !['me','run'].includes(request.method) && !(request.method === 'call' && request.params?.node === scope.node &&
+  if (scope && !(scope.template && ['discover','help'].includes(request.method)) && !['me','run'].includes(request.method) && !(request.method === 'call' && request.params?.node === scope.node &&
       scope.calls?.includes(request.params?.method))) throw Error('Operation outside the CLI launch permissions');
   const permissions = store.restrict(actor,context.permissions,request.restrictPermissions,request.permissions);
   if (request.method==='response') return response({...context,permissions},request.params,socket);
@@ -274,7 +279,13 @@ async function dispatch(context: TerminalContext, request: BrokerRequest, socket
   }
   const view = permissions ? {...mounted, get revoked() { return mounted.revoked; },
     allows:(path:string,write = false) => mounted.allows(path,write) && store.fileSnapshot(actor,permissions).allows(path,write)} : mounted;
-  const result = await context.hooks!.rpc(actor, request.method, request.params ?? {}, view, signal, permissions);
+  let caller=actor, bounds=permissions;
+  if (scope?.template && request.method==='call') {
+    if (!store.contextAllows(actor,permissions,request.params.node,'methods',request.params.method,request.params.data ?? {})) throw Error('Permission denied');
+    caller='~';
+    if (actor!=='~') bounds=[...(store.restrict('~',undefined,[actor]) ?? []),...(permissions ?? [])];
+  }
+  const result = await context.hooks!.rpc(caller, request.method, request.params ?? {}, view, signal, bounds);
   if (!signal.aborted && context.authorized()) socket.end(controlFrame({result: result ?? null}));
   else socket.destroy();
 }
@@ -357,7 +368,7 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
       mkdirSync(mountpoint, {mode: 0o700});
       scratchMountpoint = mountpoint;
     }
-    checkCommand(command);
+    checkCommand(command,run?.appCommand ? run.caller : undefined);
     const childFds = [...fds,...(view.sharedCwd ? [view.sharedCwd.fd] : [])];
     const verifyMounts: {path:string; mode:string; inode?:string; dev?:string}[] = [];
     const options = sandbox && terminalSandboxArgs({appId: actor, sandbox, settings}, {
@@ -366,11 +377,14 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
       sources:view.mountSources = new Map(),parentSources:context.mounted?.mountSources,setupFds,verifyMounts,
       parentAllowsWrite:context.mounted && (path => context.mounted!.allows(path,true)),
       passFd:fd => 4 + childFds.push(fd)});
-    const childEnv = {...command.env,
+    const defaults=(!run && !action && context.depth===0) ? store.userEnv(actor) : {};
+    const childEnv = {...defaults,...command.env,
       ...(run?.appCommand && !sandbox && broker && {PAPPAI_RPC_SOCKET:broker.path}),
       ...(view.scratch && {PAPPAI_CLI_TMP: view.scratch.path})};
     if (run?.appCommand && !view.allows(run.cwd)) throw Error('APP working directory is unavailable');
-    const data = Buffer.from(JSON.stringify({...command, env: childEnv, ...(verifyMounts.length && {verifyMounts}),
+    const home=Object.hasOwn(childEnv,'HOME') ? (childEnv as Record<string,string>).HOME : undefined;
+    const initialHome=!action && !run && home && posix.isAbsolute(home) && view.allows(home) ? home : undefined;
+    const data = Buffer.from(JSON.stringify({...command, env: childEnv,...(initialHome && {cwd:initialHome}), ...(verifyMounts.length && {verifyMounts}),
       ...(run && {tty:run.tty,strictCwd:run.appCommand,reportStdinClosed:run.reportStdinClosed,cwd:view.allows(run.cwd) ? run.cwd : '/tmp'})}));
     if (data.length > 65536) throw Error('Terminal command is too long');
     const header = Buffer.alloc(8);

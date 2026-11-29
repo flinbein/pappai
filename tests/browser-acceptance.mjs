@@ -696,27 +696,46 @@ try {
   await rpc(limited,"call",{node:app,method:"message.extractText",data:{text:"  Привет  "}},/Permission denied/);
   await rpc(limited,"call",{node:app,method:"$.app.manifest.get"},/Permission denied/);
   await admin.getByRole('button',{name:'Extract',exact:true}).click({timeout:3000});
-  await admin.locator('#show-management').click();
   const management = admin.locator('#app-management');
   await management.locator('#manifest-details summary').click();
-  const editor = management.getByLabel('Manifest source (JSON)');
+  const file = '/opt/pappai/examples/extract-text/manifest.json';
+  await offlineCall(app,'$.app.manifest.set',{source:{file,override:{run:{settings:{env:{DEMO:{secret:'browser-test'}}}}}}});
+  await management.getByRole('link',{name:'From file'}).click();
+  await admin.waitForFunction(expected=>document.querySelector('.manifest-editor input')?.value===expected,file);
+  const browserFiles=admin.locator('.manifest-editor .path-browser');
+  await browserFiles.getByRole('button',{name:'manifest.json',exact:true}).click();
+  admin.once('dialog',dialog=>dialog.accept());
+  await admin.locator('#app-save').click();
+  await admin.getByText('Manifest saved.',{exact:true}).waitFor();
+  const saved=await offlineCall(app,'$.app.manifest.get',{});
+  assert.equal(saved.file,file);
+  assert.deepEqual(saved.override.run.settings.env.DEMO,{secret:true});
+  await management.locator('[data-action="template/process/persistentProcess"]').click();
+  const templateEditor=admin.locator('.manifest-editor');
+  await templateEditor.getByRole('textbox',{name:'Command',exact:true}).fill('/bin/cat');
+  await templateEditor.getByRole('button',{name:'Preview JSON'}).click();
+  const preview=JSON.parse(await templateEditor.getByLabel('Generated manifest').textContent());
+  assert.ok(preview.run.persistentProcess);
+  assert.equal((await offlineCall(app,'$.app.manifest.get',{})).file,file,'Preview must preserve the file source');
+  await management.getByRole('link',{name:'Custom JSON'}).click();
+  await admin.locator('.json-editor .monaco-editor .view-lines').filter({hasText:'run'}).waitFor();
   const delayed = structuredClone(manifest);
   delayed.run.settings.args = ['-e', `process.stdin.once('data',bytes=>{
     const {id}=JSON.parse(bytes);
     process.on('SIGINT',()=>process.stdout.write(JSON.stringify({id,result:'finished'})+'\\n',()=>process.exit(0)));
     require('fs').writeFileSync('/tmp/stop-ready','1');
   });`];
-  async function save(source) {
-    await editor.fill(JSON.stringify(source,null,2));
-    await management.getByRole('button',{name:'Save manifest'}).click();
-    await management.getByText('Manifest saved',{exact:true}).waitFor();
+  async function save(manifest) {
+    await admin.setViewportSize({width:390,height:760});
+    await admin.getByRole('textbox',{name:'Manifest JSON',exact:true}).fill(JSON.stringify(manifest,null,2));
+    if((await management.locator('#app-status').textContent())==='Running') admin.once('dialog',dialog=>dialog.accept());
+    await admin.locator('#app-save').click();
+    const feedback=admin.locator('#app-feedback');
+    await feedback.filter({hasText:/\S/}).waitFor();
+    assert.equal(await feedback.textContent(),'Manifest saved.');
+    await admin.setViewportSize({width:1280,height:800});
   }
-  const file = '/opt/pappai/examples/extract-text/manifest.json';
-  await save({file,override:{run:{settings:{env:{DEMO:{secret:'browser-test'}}}}}});
-  const saved = JSON.parse(await editor.inputValue());
-  assert.equal(saved.file,file);
-  assert.deepEqual(saved.override.run.settings.env.DEMO,{secret:true});
-  await save({manifest:delayed});
+  await save(delayed);
   const backgroundCall = async () => (await admin.request.post(origin+'/api/rpc',{headers:{Origin:origin},
     data:{jsonrpc:'2.0', id:randomUUID(), method:'call', params:{node:app,method:'message.extractText',data:{text:'wait'}}}})).json();
   const inProgress = backgroundCall();
@@ -741,7 +760,7 @@ try {
   assert.ok(await stopped.isVisible(), 'APP finished stopping');
   const updated = structuredClone(manifest);
   updated.run.settings.features['message.extractText'].version='2';
-  await save({manifest:updated});
+  await save(updated);
   await management.getByRole('button',{name:'Start',exact:true}).click();
   await management.getByText('Running',{exact:true}).waitFor();
   assert.equal(await rpc(admin,'call',{node:app,method:'message.extractText',version:'2',data:{text:' v2 '}}),'v2');

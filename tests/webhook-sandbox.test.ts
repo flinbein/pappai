@@ -31,7 +31,7 @@ test('file-backed webhook starts from a subscription, rotates its secret on rest
     const {id} = await invoke('~','$.children.createApp',{name:'Webhook',httpName:'hook',source:source('first'),
       permissions:[{read:'/opt/pappai/examples/webhook',http:true},
         {node:'.',events:['$.lifecycle.statusChanged','$.app.restarted','$.app.executors.failed']},
-        {node:'~',events:'$.workspace.init'}]});
+        {node:'.',events:'$.node.init'}]});
     const webhook = secret=>new Promise((resolve,reject)=>{
       const req = request({hostname:'127.0.0.1',port:service.server.address().port,path:'/webhook',
         method:'POST',headers:{Host:'hook.apps.test','X-Telegram-Bot-Api-Secret-Token':secret}},

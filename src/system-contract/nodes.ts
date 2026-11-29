@@ -1,10 +1,11 @@
 import {document, event, method} from './feature.ts';
-import {array, empty, id, nil, object, permissions as rules, scope, status, string} from './schema.ts';
+import {array, either, empty, id, nil, object, permissions as rules, scope, status, string} from './schema.ts';
 
 export const node = {
+  '$.node.init': event('Local event: workspace initialization completed.', 'Only this node can receive this event. The controller sends it from the node to itself after runners initialize and manifest sources are restored.', empty),
   '$.node': document('Read node identity and observe creation.', 'Use $.node.get to identify the node and its structural parent. Subscribe to $.node.created to observe new children. On APP, USER and PROFILE the summary includes the same status returned by $.lifecycle.get.', '2'),
   '$.node.get': method('Read the ID, type, name, parent ID and status.', 'Call with {}. The parentId identifies the structural parent. For a direct child of the workspace its value is "~". Memberships are available separately through $.memberships.list.', empty,
-    object({id, type: {enum: ['team', 'app', 'user', 'profile']}, name: string, parentId: id, status})),
+    object({id, type: {enum: ['workspace','team', 'app', 'user', 'profile']}, name: string, parentId: either(id,nil), status})),
   '$.node.created': event('This node was created.', 'The new node publishes its initial status after successful creation. Read its identity with $.node.get. A new TEAM starts working. A new USER, APP or PROFILE starts stopped.', object({status})),
 };
 
@@ -43,6 +44,9 @@ export const memberships = {
 };
 
 export const user = {
+  '$.user.env': document('Configure the default environment for web terminals.', 'Changes apply to new ordinary terminals launched by this USER.'),
+  '$.user.env.list': method('Read the terminal environment defaults.', 'Returns saved overrides, including empty strings.',empty,object({env:{type:'object',additionalProperties:string}})),
+  '$.user.env.set': method('Set or clear a terminal environment variable.', 'A null value deletes the entry. This changes programs run with the target USER’s authority, including authority from memberships.',object({key:{type:'string',pattern:'^(?!PAPPAI_)[A-Za-z_][A-Za-z0-9_]*$'},value:either(string,nil)}),empty),
   '$.user': document('Manage user account recovery.', 'Use recovery to request registration of a new passkey. Manage sign-in availability with $.lifecycle. The USER’s sessions and its registered passkeys have separate lifetimes.', '2'),
   '$.user.recovery': document('Request an emailed passkey registration code.', 'Call send on the USER whose email should receive the code. The registration ceremony separately checks the $.user.passkeys.create permission. Complete registration in the web interface.'),
   '$.user.recovery.send': method('Send a one-time registration code to the user’s email.', 'Call with {}. A successful call completes after the mail transport accepts the message. The code expires after ten minutes. A permission check, rate limit or delivery failure can reject the request.', empty, nil),

@@ -52,6 +52,18 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
   await assert.rejects(controller.call(user,{node:app,method:'queued'}),/requires a stream/);
   if (process.env.PAPPAI_TEST_BWRAP!=='1') return;
   await service.enableAdminCli();
+  const call=(node:string,method:string,data:any={})=>controller.call(user,{node,method,data});
+  const {id:generated}=await call('~','$.children.createApp',{name:'Generated commands',permissions:[]});
+  const template={runner:'process',template:'commandMethods'};
+  const {formData}=await call(generated,'$.app.manifest.template.createForm',template);
+  Object.assign(formData.methods[0],{terminal:true,pipe:true,cwd:'/tmp',command:{command:'sh',args:['-c','printf %s "$PAPPAI_CALLER"']}});
+  const manifest=await call(generated,'$.app.manifest.template.generate',{...template,formData});
+  await call(generated,'$.app.manifest.set',{source:{manifest}});
+  await call(generated,'$.lifecycle.start');
+  for (const mode of ['--pipe','--terminal']) {
+    const result=await exec('pappai',['-u',user,'cli',mode,generated,'run','{}']);
+    assert.equal(result.stdout,user);
+  }
   const [a,b]=await Promise.all(['one','two'].map(label=>exec('sh',['-c',
     'head -c 262144 /dev/zero | pappai cli --pipe "$1" binary "$2"', 'sh',app,JSON.stringify({label})],{encoding:'buffer'})));
   for (const [response,label] of [[a,'one'],[b,'two']] as const) {

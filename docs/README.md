@@ -9,6 +9,7 @@ Use this guide to configure a workspace for applications and agents. Permissions
 | Choose a team, runner and execution mode | [Workspace and APPs](workspace.md) |
 | Find the services available on a node and read their arguments and results | [Browse a node's contract](workspace.md#browse-a-nodes-contract) |
 | Stop an APP, inspect its queue or replace its manifest | [Manage an APP](manage-app.md) |
+| Configure an APP from a runner template or manifest file | [APP setup](app-setup.md) |
 | Configure permissions and team membership | [Permissions](permissions.md) |
 | Subscribe to events and connect two processes | [Events and calls](app-exchange.md) |
 | Start a persistent service with a public endpoint | [Webhooks](webhook.md) |

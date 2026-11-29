@@ -104,7 +104,7 @@ export const processRunConfigurationSchema = {
   ]},settings:{
     type:'object',additionalProperties:false,properties:{
       cwd:{type:'string',minLength:1},features:sharedSettings.features,
-      rpc:command,
+      rpc:command, eventInput:{type:'boolean'},
     },required:['features'],
   }},
 };

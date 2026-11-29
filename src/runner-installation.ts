@@ -86,7 +86,12 @@ export function runnerContract(payload:any) {
     if (schema?.input!==undefined) compilePolicySchema(schema.input);
     profileCli.set(name,{type:'method',terminal:true,description,version:version ?? '1',doc,schema});
   }
-  return {methods,profileCli,runConfigurationSchema,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
+  const templates: {template:string;name:string;description:string;type:'cli'|'form';readManifest?:boolean}[]=payload.templates ?? [];
+  if (!Array.isArray(templates) || templates.length>128 || templates.some(t=>!t || !featureName.test(t.template) ||
+      typeof t.template!=='string' || !['cli','form'].includes(t.type) || typeof t.description!=='string' || typeof t.name!=='string' ||
+      (t.readManifest!==undefined && typeof t.readManifest!=='boolean')) || new Set(templates.map(t=>t.template)).size!==templates.length)
+    throw Error('Invalid manifest template declaration');
+  return {templates,methods,profileCli,runConfigurationSchema,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
 }
 
 // Only files in this administrator-installed runner's directory may become private mounts.

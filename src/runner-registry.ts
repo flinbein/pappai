@@ -1,3 +1,4 @@
+import {processTemplates,processTemplateForm,generateProcessTemplate} from './process-templates.ts';
 import { processRunConfigurationSchema } from './manifest.ts';
 import type { FileView } from './file-delegations.ts';
 import { EventEmitter } from 'node:events';
@@ -32,9 +33,31 @@ export class RunnerRegistry extends EventEmitter {
     }
     return features;
   }
+  templates() {
+    return this.entries().flatMap(({name})=>this.available(name) ?
+      (name==='process' ? processTemplates.map(t=>({...t,readManifest:true})) : this.contracts.get(name)?.templates ?? [])
+        .map(t=>({...t,runner:name})) : []);
+  }
+  async templateForm(op:'createForm'|'generate',node:string,data:any,context:{manifest?:any;file?:string;configuration?:string;readDenied?:boolean}) {
+    if (data.runner==='process') return op==='createForm'
+      ? processTemplateForm(data.template,context.manifest,context) : generateProcessTemplate(data.template,data.formData,context);
+    const host=this.hosts.get(data.runner);
+    if (!host || !this.available(data.runner)) throw Error('Runner unavailable');
+    return host.adminCall('@template.'+op,{node,template:data.template,formData:data.formData,context},undefined,30000);
+  }
   async prepareCli(actor:string,node:string,method:string,input:unknown,signal?:AbortSignal) {
     const permitted=()=>this.store.allows(actor,node,method,input);
     if (!permitted()) throw Error('Permission denied');
+    if (method==='$.app.manifest.template.setup') {
+      const t=this.templates().find(t=>t.runner===(input as any)?.runner && t.template===(input as any)?.template && t.type==='cli');
+      if (!t || this.store.get(node)?.type!=='app') throw Error('CLI template unavailable');
+      const calls=['$.app.manifest.get','$.app.manifest.getApplied','$.app.manifest.set','$.app.runnerConfiguration.list','$.app.runnerConfiguration.get','$.app.runnerConfiguration.set','$.subscriptions.get','$.lifecycle.get'];
+      if (t.runner==='process') return {node,template:true,files:[],calls,argv:['/usr/local/lib/pappai-proxy/node','--experimental-ffi','/usr/local/lib/pappai-proxy/setup.mjs',node,t.runner]};
+      const host=this.hosts.get(t.runner)!;
+      const reply=await host.adminCall('@template.setup',{node,template:t.template},signal,15000);
+      if (!permitted() || !this.available(t.runner) || this.hosts.get(t.runner)!==host) throw Error('Template unavailable');
+      return {...cliLaunchPlan(this.root,t.runner,reply),node,calls,template:true};
+    }
     const [name,...parts]=method.split('.');
     const key=parts.join('.');
     const host=this.hosts.get(name), feature=this.profileCliFeatures().get(method);
@@ -106,7 +129,7 @@ export class RunnerRegistry extends EventEmitter {
     const host=new ProcessRunner(entry.entrypoint ? pathToFileURL(entry.entrypoint) : undefined,String(row?.config ?? '{}'),entry.name,directory);
     this.hosts.set(entry.name,host);
     if (entry.entrypoint) this.profiles.attach(entry.name,host);
-    for(const event of ['request','started','written','reply','exit']) host.on(event,msg=>{
+    for(const event of ['request','started','written','reply','stderr','exit']) host.on(event,msg=>{
       const key=msg?.workerId ?? msg?.id;
       const owner=this.owners.get(key);
       if(!owner || owner.host!==host || owner.app!==msg.appId) return;

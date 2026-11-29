@@ -37,9 +37,13 @@ The controller identifies the source from the host's private IPC channel. It mat
 
 ## Work delivery
 
+The **Event handler** template sets `settings.eventInput` in a named variant. In this mode a one-shot command receives one complete event record followed by EOF. A persistent command reads one line per event until shutdown. Both can write ordinary text to stdout, which the host drains. Use stderr for live diagnostics through `$.app.executors.stderr`.
+
+**Command methods** creates a separate stream or terminal command per method. Each takes an empty object as its method input and receives the caller's node ID in `PAPPAI_CALLER`. A secret ENV entry refers to an APP option by name. Set the secret value in Options. **Persistent process** uses the regular JSONL protocol and can add a local autorun subscription for `$.node.init`, `$.lifecycle.statusChanged`, `$.app.restarted` and `$.app.executors.failed`.
+
 In `oneShot` mode the process receives one work record. Its stdin stays open for replies to its own requests, and the slot remains occupied until the process exits. In `persistent` mode one process gets the next record as soon as the previous line has been written to stdin. When the pipe fills, remaining work waits in the controller's bounded queue. The host accepts up to 32 concurrent open requests from a process. Local request IDs must be nonempty strings of up to 255 characters, unique among that process's open requests.
 
-Starting an APP enables it to accept work. The first matching record starts a process. A background service can subscribe to `$.lifecycle.statusChanged`, `$.workspace.init` and `$.app.restarted`. When a persistent process fails and a retry is available, the controller publishes the local `$.app.executors.failed` event. Once retries are exhausted, the APP enters `error` and its queue is cleared. A manual restart preserves queue order, deadlines and accepted events. Calls already delivered to a process fail if it exits without replying. One-shot workers finish their accepted work. When the contract changes, queued calls are checked against the new input and version. Results are checked against the current output schema.
+Starting an APP enables it to accept work. The first matching record starts a process. A background service can subscribe to `$.lifecycle.statusChanged`, `$.node.init` and `$.app.restarted`. When a persistent process fails and a retry is available, the controller publishes the local `$.app.executors.failed` event. Once retries are exhausted, the APP enters `error` and its queue is cleared. A manual restart preserves queue order, deadlines and accepted events. Calls already delivered to a process fail if it exits without replying. One-shot workers finish their accepted work. When the contract changes, queued calls are checked against the new input and version. Results are checked against the current output schema.
 
 ## Starting the sandbox
 

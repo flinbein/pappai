@@ -1,7 +1,7 @@
 import { callerFileView, type FileView } from './file-delegations.ts';
 import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
-import { MethodStream } from './method-stream.ts';
+import { MethodStream,packet } from './method-stream.ts';
 import { prepare } from './manifest.ts';
 import { mask as maskSource } from './manifest-sources.ts';
 import { matchesName, validNames, validNodes, type Rule } from './permits.ts';
@@ -71,8 +71,21 @@ export class Controller {
       ? 'Executor diagnostic contains a masked secret' : text;
   }
   private configs = new Map<string,Config>();
+  private readers=new Map<MethodStream,{node:string;executor?:string}>();
+  watchStderr(stream:MethodStream,node:string,executor?:string) {
+    const status=this.store.get(node)?.status;
+    if (status!=='working' && !(status==='stopping' && executor)) throw Error('APP is not working');
+    if (executor && this.workers.get(executor)?.appId!==node) throw Error('Executor unavailable');
+    const remove=()=>{this.readers.delete(stream);stream.off('cancel',remove);stream.off('finished',remove);};
+    stream.accept('Executor stderr');
+    stream.endInput(false,true);
+    this.readers.set(stream,{node,executor});
+    stream.once('cancel',remove);
+    stream.once('finished',remove);
+  }
   private streams=new Map<MethodStream,{node:string;runner:string}>();
   trackStream(stream:MethodStream,node:string,method:string) {
+    if (method==='$.app.manifest.template.setup' || method==='$.app.executors.stderr') return;
     const runner=this.store.get(node)?.type==='profile' ? method.split('.')[0] : this.config(node).runnerType;
     this.streams.set(stream,{node,runner});
     const remove=()=>{this.streams.delete(stream);stream.off('cancel',remove);stream.off('finished',remove);};
@@ -99,6 +112,17 @@ export class Controller {
     this.store = store;
     this.runner = runner;
     this.hooks = hooks;
+    runner.on('stderr',({id,appId,data})=>{
+      if (this.workers.get(id)?.appId!==appId || typeof data!=='string' || data.length>1024*1024) return;
+      for (const [stream,reader] of this.readers) {
+        if (reader.node!==appId || reader.executor && reader.executor!==id) continue;
+        try {
+          stream.check();
+          if (stream.output.writableLength>1024*1024) {stream.cancel();continue;}
+          stream.output.write(packet(1,Buffer.from(data,'base64')));
+        } catch {stream.cancel();}
+      }
+    });
     runner.on('reply', ({id,appId,workerId = id,result,error}) => {
       const call = this.pending.get(id);
       if (!call || call.appId !== appId || call.worker !== workerId) {
@@ -174,6 +198,7 @@ export class Controller {
   }
   shutdown() {
     this.closing = true;
+    for (const stream of this.readers.keys()) stream.cancel();
     this.stopStreams();
     this.reports.close();
     for (const id of this.pending.keys()) this.finish(id,Error('Controller shutting down'));
@@ -242,7 +267,12 @@ export class Controller {
   private status(id:string,status:'working'|'stopping'|'stopped'|'error',issue?:string) {
     const previous = this.store.get(id);
     const previousStatus = previous?.status;
-    if (status!=='working') this.stopStreams(id);
+    if (status!=='working') {
+      for (const [stream,reader] of this.readers) {
+        if (reader.node===id && (!reader.executor || status!=='stopping')) stream.finish(0);
+      }
+      this.stopStreams(id);
+    }
     this.store.setStatus(id,status,issue);
     if (previousStatus !== status) this.emitSystem(id,'$.lifecycle.statusChanged',{previousStatus,status});
     if (issue && issue !== previous?.lastIssue) this.emitSystem(id,'$.app.lastIssueChanged',{});
@@ -298,6 +328,7 @@ export class Controller {
     }
   }
   private release(worker:Worker,issue:string) {
+    for (const [stream,reader] of this.readers) if (reader.executor===worker.id) stream.finish(0);
     this.workers.delete(worker.id);
     this.reports.finish(worker.writing,worker.first ? 'rejected' : 'unknown');
     worker.abort.abort();
@@ -446,6 +477,12 @@ export class Controller {
   streamFeature(actor:string,node:string,method:string,input:unknown,mode:'terminal'|'pipe',context?:PermissionContext) {
     if (!this.store.contextAllows(actor,context,node,'methods',method,input)) throw Error('Permission denied');
     const app=this.store.get(node);
+    if (app?.type==='app' && ['$.app.manifest.template.setup','$.app.executors.stderr'].includes(method)) {
+      const feature=systemContract('app').get(method)!;
+      if (!feature[mode] || !feature.input?.(input)) throw Error('Unsupported mode or invalid stream input');
+      if (method==='$.app.manifest.template.setup') return 'profile';
+      return 'stderr';
+    }
     if (app?.type==='profile' && mode==='terminal' && this.hooks.profileCliFeatures?.().has(method)) return 'profile';
     if (app?.status!=='working' || app.type!=='app') throw Error('Streaming method unavailable');
     const config=this.config(node);
@@ -500,6 +537,7 @@ export class Controller {
     if (method.startsWith('$.')) {
       const feature = systemContract(app.type).get(method);
       if (feature?.type !== 'method') throw Error('Unknown system method');
+      if (feature.terminal || feature.pipe) throw Error('Method requires a stream');
       if (version !== undefined && version !== feature.version) throw Error('Method version mismatch');
       if (feature.input && !feature.input(data)) throw Error('Input does not match schema for ' + method);
       return (await this.system(actor,app,method,data,context,callerView ?? (worker && this.hooks.executorView?.(worker.id)))) ?? null;
@@ -641,7 +679,9 @@ export class Controller {
   emitSystem(source:string,event:string,data:unknown,to?:string) { this.route(source,event,data,to); }
   private route(from:string,event:string,data:unknown,to?:Rule['node'],report?:ReturnType<DeliveryReports['begin']>) {
     if (this.closing) return;
-    const apps = (this.store.eventRecipients?.() ?? this.store.workingApps()).filter(app=>to === undefined ||
+    if (event==='$.node.init' && to!==from) return;
+    const local = event==='$.node.init' ? this.store.get(from) : undefined;
+    const apps = local ? [local] : (this.store.eventRecipients?.() ?? this.store.workingApps()).filter(app=>to === undefined ||
       app.id === to || this.store.selects?.(from,app.id,to));
     const accepted = new Map<string,boolean>();
     const deliver = (appId:string):boolean => {
@@ -770,7 +810,7 @@ export class Controller {
           return {lastIssue:node.lastIssue,...(node.profile && {profile:node.profile}),manifestChanged:this.hooks.manifestChanged?.(node.id) ?? false};
         case '$.app.executors.get': {
           const config = this.config(node.id);
-          return {mode:config.mode,active:workers.length,limit:config.mode === 'persistent' ? null : config.poolSize,
+          return {mode:config.mode,active:workers.length,ids:workers.map(worker=>worker.id),limit:config.mode === 'persistent' ? null : config.poolSize,
             queued:this.queues.get(node.id)?.length ?? 0,restarting:this.restarting.has(node.id) || this.runnersRestarting.has(config.runnerType)};
         }
         case '$.lifecycle.stop':
