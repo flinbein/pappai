@@ -7,9 +7,9 @@ As an administrator, open **Add runner** on the workspace, select **npm** and in
 1. Select the workspace and open **Add runner**. If `codex` is already installed, proceed to the next step.
 2. Select the workspace in the tree. Choose **Create TEAM** and give the team a name. The panel selects the new team. Choose **Create PROFILE** inside it.
 3. Open **codex.authorize** on the PROFILE and run it. Visit the verification URL printed in the terminal and enter its code there. When the terminal exits with code 0, call `codex.status` with `{}` on the same PROFILE and check for `{"configured":true}`. This works on a newly created, stopped PROFILE. Successful authorization replaces any previous credentials for that runner on this PROFILE.
-4. Select the TEAM again and choose **Create APP**. Select the PROFILE. In **Manifest source**, enter `{"manifest":{"run":{"asAgent":{"settings":{"instructions":"Answer workspace messages."},"executors":{"mode":"persistent"}}}}}`. If several installations match, select the runner and variant under **Manage APP**. Grant workspace permissions when the agent needs tools.
+4. Select the TEAM and choose **Create APP**. Give it a name and create it. In the APP pane, select the PROFILE and open **Manifest**. Choose **Persistent agent** from the desired runner installation, enter the instructions and apply the form. If several configurations match, select the runner and variant in the APP pane. Grant workspace permissions when the agent needs tools.
 5. Return to the PROFILE and open its settings. Choose the new APP in the scope dropdown, save the scope, then enable the profile. The dropdown appends the selected ID to the rules shown in the editor.
-6. Select the APP. Under **Manage APP**, choose **Start**. Open **Message agent** to queue a message. The panel confirms acceptance. To read the reply and earlier messages, select `agent.getHistory` under **Documentation** and call it with `{}`.
+6. Select the APP. In the APP pane, choose **Start**. Open **Message agent** to queue a message. The panel confirms acceptance. To read the reply and earlier messages, select `agent.getHistory` under **Documentation** and call it with `{}`.
 
 You can also start the same interactive login inside an existing pappai terminal:
 

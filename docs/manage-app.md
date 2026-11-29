@@ -6,9 +6,9 @@ The node pane shows the node's type and stable ID. Under **Documentation**, sele
 
 To create a child, select a workspace or TEAM and choose the creation action for the desired kind. Choose TEAM, USER, PROFILE or APP. You can leave the APP manifest blank during creation and configure it later. Each form has its own address, such as `/nodes/~/create/team` for a TEAM under the workspace. The panel selects the new node if you can see it. [Create and configure a Codex agent](codex.md#from-the-web-panel)
 
-Under **Manage APP**, save a manifest, choose a compatible configuration and runner, and set any required options. The authentication profile can be changed independently. To clear a saved secret, use **Clear value**. [Named manifests and options](dev/named-manifests.md)
+In the APP pane, open **Manifest** to configure a source or use a runner template. Choose a compatible configuration and runner in the APP pane, then open **Options** to supply required values. The authentication profile can be changed independently. To clear a saved secret, use **Clear value**. [Named manifests and options](dev/named-manifests.md)
 
-**Manage APP** shows status, the last issue, occupied executor slots and queued calls. Refreshing the APP state preserves unsaved text in the manifest editor.
+The APP pane shows status, the last issue, occupied executor slots and queued calls. Refreshing the APP state preserves unsaved text in the manifest editor.
 
 Stopping the APP closes admission and fails queued calls immediately. An active process receives SIGINT and can still send a reply. After ten seconds the runner sends SIGKILL to any remaining process. The APP stays in `stopping` while termination is pending. Start it again to accept work. The first assignment launches a process.
 
