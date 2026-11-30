@@ -7,6 +7,7 @@ import { Store } from '../src/store.ts';
 import { Controller } from '../src/controller.ts';
 
 const manifest = JSON.parse(readFileSync(new URL('../examples/extract-text/manifest.json', import.meta.url)));
+manifest.run.settings.cwd = '/opt/pappai/examples/extract-text';
 const method = 'message.extractText';
 function setup(t) {
   const db = new DatabaseSync(':memory:');

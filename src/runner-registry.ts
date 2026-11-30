@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, renameSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve, sep } from 'node:path';
-import { checkedEntrypoint, cliLaunchPlan, installationDirectory, preparedRelease, runnerContract, type ProfileCli, type RunnerMethod } from './runner-installation.ts';
+import { checkedEntrypoint, cliLaunchPlan, codexTerminalPlan, installationDirectory, preparedRelease, runnerContract, type ProfileCli, type RunnerMethod } from './runner-installation.ts';
 import { withRunnerLock } from '../scripts/runner-storage.mjs';
 import { pathToFileURL } from 'node:url';
 import { ProcessRunner, type Assignment, type InputRecord } from './runner.ts';
@@ -60,6 +60,7 @@ export class RunnerRegistry extends EventEmitter {
     }
     const [name,...parts]=method.split('.');
     const key=parts.join('.');
+    if (key==='terminal' && this.isCodex(name)) throw Error('Codex terminal requires a USER launch context');
     const host=this.hosts.get(name), feature=this.profileCliFeatures().get(method);
     if (this.store.get(node)?.type!=='profile' || !feature || !host) throw Error('CLI feature unavailable');
     if (feature.schema?.input!==undefined && !compilePolicySchema(feature.schema.input)(input))
@@ -72,6 +73,30 @@ export class RunnerRegistry extends EventEmitter {
     // Existing authorization helpers import credentials and then display status.
     const calls=plan.calls ?? (key==='authorize' ? ['setup','status'] : []);
     return {...plan, calls:calls.map(key=>name+'.'+key), node};
+  }
+  async prepareCodexTerminal(user:string,node:string,method:string,admin:boolean,signal:AbortSignal) {
+    const name=method.split('.')[0],host=this.hosts.get(name);
+    const entry=this.entries().find(entry=>entry.name===name);
+    if (method!==name+'.terminal' || !host || !entry?.managed || !entry.entrypoint ||
+        !this.available(name) || this.contracts.get(name)?.kind!=='codex') throw Error('Codex terminal unavailable');
+    const session=randomUUID();
+    let closed=false;
+    const close=()=>{
+      if (closed) return;
+      closed=true;
+      signal.removeEventListener('abort',close);
+      if (this.hosts.get(name)===host && !this.closing) {
+        try {void host.adminCall('@terminal.close',{session},undefined,15000).catch(()=>{});} catch {}
+      }
+    };
+    signal.throwIfAborted();
+    signal.addEventListener('abort',close,{once:true});
+    try {
+      const reply=await host.adminCall('@terminal.prepare',{node,user,admin,session},signal,15000);
+      signal.throwIfAborted();
+      if (this.hosts.get(name)!==host || !this.available(name)) throw Error('Codex terminal unavailable');
+      return {...codexTerminalPlan(entry.entrypoint,reply,session),admin,close};
+    } catch(error) {close();throw error;}
   }
   profileCall(actor:string,profileId:string,method:string,data:unknown,workerId?:string,signal?:AbortSignal,timeoutMs?:number,callerView?:FileView,context?:PermissionContext,authorize?:()=>void) {
     return this.profiles.call(actor,profileId,method,data,workerId,signal,timeoutMs,callerView,context,authorize);

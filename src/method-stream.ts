@@ -37,6 +37,7 @@ export class MethodStream extends EventEmitter {
   readonly mode:StreamMode;
   cols:number; rows:number;
   accepted=false; inputReady=false; inputEnded=false; inputAborted=false;
+  sandboxed=true;
   result?:number;
   private validate:()=>void;
   constructor(mode:StreamMode,cols:number,rows:number,validate:()=>void) {

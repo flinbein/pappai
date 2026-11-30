@@ -1,15 +1,10 @@
 import express from 'express';
 import type {IncomingMessage} from 'node:http';
-import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import {ListToolsRequestSchema,CallToolRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {mcpOAuth} from './mcp-oauth.ts';
-import {compilePolicySchema} from './policy-schema.ts';
-import {mcpMethods,mcpTools} from './http-mcp-tools.ts';
+import {workspaceMcp} from './mcp-server.ts';
 import type {Store,PermissionContext} from './store.ts';
 import type {Controller} from './controller.ts';
-
-const validators=new Map(mcpTools.map(tool=>[tool.name,compilePolicySchema(tool.inputSchema)]));
 
 export function createHttpMcp(site:URL,store:Store,controller:Controller,
   identity:(req:IncomingMessage)=>{user:string;browserSession:string}|null,
@@ -34,23 +29,13 @@ export function createHttpMcp(site:URL,store:Store,controller:Controller,
     }
     if(req.method!=='POST'){res.setHeader('Allow','POST');res.sendStatus(405);return;}
     const client=row.node, context=[{subjects:[],clientId:client}];
-    const server=new Server({name:'pappai',version:'1'},{capabilities:{tools:{}}});
-    server.setRequestHandler(ListToolsRequestSchema,()=>({tools:mcpTools}));
-    server.setRequestHandler(CallToolRequestSchema,async(request,{signal})=>{
-      try {
-        const method=mcpMethods.get(request.params.name);
-        if(!method) throw Error('Unknown tool');
-        const params=request.params.arguments ?? {};
-        if(!validators.get(request.params.name)?.(params)) throw Error('Invalid tool arguments');
-        let result;
-        if(method==='me'){
-          store.validateContext(actor,context);
-          const {id,name,parentId,type}=store.get(actor)!;result={id,name,parentId,type};
-        } else if(method.startsWith('stream.')){
-          result=await streams('client:'+client,actor,method,params,()=>active(client)===actor,context,signal);
-        } else result=await invoke(actor,method,params,signal,context);
-        return {content:[{type:'text',text:JSON.stringify(result ?? null)}]};
-      } catch(error) {return {isError:true,content:[{type:'text',text:(error as Error).message}]};}
+    const current=()=>active(client)===actor;
+    const server=workspaceMcp(store,actor,()=>{
+      if (!current()) throw Error('Inactive MCP client');
+      store.validateContext(actor,context);
+    },async(method,params,signal)=>{
+      if (method.startsWith('stream.')) return streams('client:'+client,actor,method,params,current,context,signal);
+      return invoke(actor,method,params,signal,context);
     });
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
     res.once('close',()=>{void server.close();});

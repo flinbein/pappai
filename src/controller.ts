@@ -27,6 +27,7 @@ type Worker = {
 };
 type Config = ReturnType<typeof prepare>;
 type Runner = Pick<EventEmitter,'on'> & Pick<ProcessRunner,'dispatch'|'stop'|'rejectReply'|'deliver'|'respond'|'notify'>;
+export type TerminalOrigin = 'browser'|'administrator'|'sandbox'|'executor'|'oauth';
 export type ControllerHooks = {
   system?:(actor:string,node:NonNullable<ReturnType<Store['get']>>,method:string,data:any,context?:PermissionContext,callerView?:FileView)=>{handled:boolean;result?:any}|undefined;
   userStopped?:()=>void;
@@ -556,7 +557,7 @@ export class Controller {
   async call(actor:string,params:any,signal?:AbortSignal,callerView?:FileView,context?:PermissionContext):Promise<any> {
     return this.invoke(actor,params,signal,undefined,callerView,context);
   }
-  streamFeature(actor:string,node:string,method:string,input:unknown,mode:'terminal'|'pipe',context?:PermissionContext) {
+  streamFeature(actor:string,node:string,method:string,input:unknown,mode:'terminal'|'pipe',context?:PermissionContext,origin?:TerminalOrigin) {
     if (!this.store.contextAllows(actor,context,node,'methods',method,input)) throw Error('Permission denied');
     const app=this.store.get(node);
     if (app?.type==='app' && ['$.app.manifest.template.setup','$.app.executors.stderr'].includes(method)) {
@@ -565,7 +566,21 @@ export class Controller {
       if (method==='$.app.manifest.template.setup') return 'profile';
       return 'stderr';
     }
-    if (app?.type==='profile' && mode==='terminal' && this.hooks.profileCliFeatures?.().has(method)) return 'profile';
+    if (app?.type==='profile' && mode==='terminal' && this.hooks.profileCliFeatures?.().has(method)) {
+      const [runner,feature,...tail]=method.split('.');
+      if (feature!=='terminal' || tail.length || !this.hooks.isCodex?.(runner)) return 'profile';
+      if (!input || typeof input!=='object' || Array.isArray(input) || Object.keys(input).length)
+        throw Error('Expected an empty terminal input object');
+      if (app.status!=='working' || this.store.get(actor)?.type!=='user' ||
+          !origin || origin==='oauth' || origin==='executor' || context?.some(layer=>layer.clientId))
+        throw Error('Codex terminal requires an active USER session and PROFILE');
+      if (this.store.contextAdmin(actor,context)) {
+        if (origin!=='browser' && origin!=='administrator') throw Error('Administrative terminal unavailable from a sandbox');
+        return 'codexAdmin';
+      }
+      if (!this.store.selects(node,actor,app.scope ?? [],'user')) throw Error('PROFILE scope does not permit this USER');
+      return 'codexUser';
+    }
     if (app?.status!=='working' || app.type!=='app') throw Error('Streaming method unavailable');
     const config=this.config(node);
     if (this.closing || this.runnersRestarting.has(config.runnerType) || this.runnersDown.has(config.runnerType) ||
@@ -577,8 +592,8 @@ export class Controller {
     if (!feature[mode]) throw Error('Method does not support '+mode);
     return feature.command ? 'command' : 'queue';
   }
-  queueStream(actor:string,node:string,method:string,data:unknown,stream:MethodStream,context?:PermissionContext) {
-    return this.invoke(actor,{node,method,data},stream.life.signal,undefined,undefined,context,stream);
+  queueStream(actor:string,node:string,method:string,data:unknown,stream:MethodStream,context?:PermissionContext,callerView?:FileView) {
+    return this.invoke(actor,{node,method,data},stream.life.signal,undefined,callerView,context,stream);
   }
   responseStream(worker:string,id:string) {
     const call=this.pending.get(id);

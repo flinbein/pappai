@@ -1,0 +1,33 @@
+import {Server} from '@modelcontextprotocol/sdk/server/index.js';
+import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
+import {compilePolicySchema} from './policy-schema.ts';
+import {mcpMethods,mcpTools} from './http-mcp-tools.ts';
+import type {Store} from './store.ts';
+
+const validators=new Map(mcpTools.map(tool=>[tool.name,compilePolicySchema(tool.inputSchema)]));
+
+export function workspaceMcp(store:Store,actor:string,check:()=>void,
+  invoke:(method:string,params:any,signal:AbortSignal)=>Promise<unknown>) {
+  const server=new Server({name:'pappai',version:'1'},{capabilities:{tools:{}}});
+  server.setRequestHandler(ListToolsRequestSchema,()=>{
+    check();
+    return {tools:mcpTools};
+  });
+  server.setRequestHandler(CallToolRequestSchema,async(request,{signal})=>{
+    try {
+      check();
+      const {name,arguments:params={}}=request.params;
+      const method=mcpMethods.get(name);
+      if (!method) throw Error('Unknown tool');
+      if (!validators.get(name)?.(params)) throw Error('Invalid tool arguments');
+      let result;
+      if (method==='me') {
+        const {id,parentId,type,name}=store.get(actor)!;
+        result={id,parentId,type,name};
+      } else result=await invoke(method,params,signal);
+      check();
+      return {content:[{type:'text',text:JSON.stringify(result ?? null)}]};
+    } catch(error) {return {isError:true,content:[{type:'text',text:(error as Error).message}]};}
+  });
+  return server;
+}

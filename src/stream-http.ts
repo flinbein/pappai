@@ -60,7 +60,7 @@ export function streamHttp(user:(req:IncomingMessage,touch?:boolean,session?:str
         await once(binding.attach,'change',{signal:stream.life.signal});
       return binding.response;
     };
-    stream.once('started',program=>send({started:true,program,sandboxed:true}));
+    stream.once('started',program=>send({started:true,program,sandboxed:stream.sandboxed}));
     stream.once('startFailed',error=>send({startFailed:true,error}));
     stream.once('stdinReady',()=>{if(binding.upload)send({stdinUrl:url+'/stdin'});});
     stream.once('stdinClosed',()=>{

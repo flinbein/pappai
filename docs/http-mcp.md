@@ -1,5 +1,7 @@
 # Connect an external MCP client
 
+Inside a pappai terminal, configure a **stdio** MCP server with command `/usr/local/bin/pappai` and arguments `["mcp"]`. It uses the terminal's local RPC identity and permission limits. The interactive Codex PROFILE terminal configures this connection automatically. Each local connection owns its streams until it disconnects. [Terminal CLI](dev/terminal-cli.md)
+
 Add your workspace URL ending in `/api/mcp` as a Streamable HTTP server in your local agent. In Codex, run:
 
 ```sh

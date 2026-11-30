@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { compilePolicySchema } from './policy-schema.ts';
 
 export function installationDirectory(root:string,name:string) {
@@ -107,4 +107,35 @@ export function cliLaunchPlan(root:string,name:string,reply:unknown) {
   return {files:reply.files.map(file=>checkedEntrypoint(root,name,file)),argv:reply.argv as string[],
     calls:reply.calls as string[]|undefined,
     ...(reply.env && {env:reply.env as Record<string,string>})};
+}
+
+// Check the most specific mount. A writable bind can sit below a read-only parent.
+export function readOnlyMountChecker() {
+  const mounts=readFileSync('/proc/self/mountinfo','utf8').trim().split('\n').map(line=>{
+    const fields=line.split(' ');
+    return {target:fields[4].replace(/\\([0-7]{3})/g,(_,octal)=>String.fromCharCode(parseInt(octal,8))),
+      readonly:fields[5].split(',').includes('ro')};
+  });
+  return (path:string)=>{
+    const enclosing=mounts.filter(({target})=>target==='/' || path===target || path.startsWith(target+'/'));
+    const depth=Math.max(...enclosing.map(({target})=>target.length));
+    return enclosing.length>0 && enclosing.filter(({target})=>target.length===depth).every(mount=>mount.readonly);
+  };
+}
+
+export function codexTerminalPlan(entrypoint:string,reply:unknown,session:string) {
+  if (process.platform!=='linux' || !record(reply)) throw Error('Untrusted terminal installation');
+  const readonly=readOnlyMountChecker();
+  const protectedPath=(path:string)=>path.startsWith('/run/pappai/private/') || readonly(path);
+  if (!protectedPath(entrypoint)) throw Error('Untrusted terminal installation');
+  const {binary,bootstrap,socket}=reply;
+  const artifact=(path:unknown):path is string => typeof path==='string' && isAbsolute(path) &&
+    realpathSync(path)===path && lstatSync(path).isFile() && protectedPath(path);
+  if (!artifact(binary) || !artifact(bootstrap) || basename(bootstrap)!=='terminal-bootstrap.mjs')
+    throw Error('Untrusted terminal executable');
+  accessSync(binary,constants.X_OK);
+  if (typeof socket!=='string' || socket!=='/run/pappai/private/terminals/'+session+'/model.sock' ||
+      realpathSync(socket)!==socket || !lstatSync(socket).isSocket())
+    throw Error('Invalid terminal model socket');
+  return {binary,bootstrap,socket};
 }

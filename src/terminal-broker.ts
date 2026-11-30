@@ -12,7 +12,7 @@ export function controlFrame(value: object) {
 export type BrokerRequest = {method: string; params: any; cols?: number; rows?: number; asNode?: string;
   restrictPermissions?: unknown; permissions?: unknown};
 type Handler = (request: BrokerRequest, socket: Socket, signal: AbortSignal) => Promise<void>;
-export function terminalBroker(authorized: () => boolean, handle: Handler, adminPath?: string) {
+export function terminalBroker(authorized: () => boolean, handle: Handler, adminPath?: string, fixedUser?: string) {
   const directory = adminPath ? undefined : mkdtempSync('/run/pappai-terminal-');
   const path = adminPath ?? directory + '/socket';
   const sockets = new Set<Socket>();
@@ -38,16 +38,19 @@ export function terminalBroker(authorized: () => boolean, handle: Handler, admin
       try {
         request = JSON.parse(body.toString());
         if (!authorized()) throw Error('Terminal session expired');
-        if ('asNode' in request && (!adminPath || typeof request.asNode !== 'string' || !request.asNode))
-          throw Error('Changing identity requires the local administrator socket');
-        if (!['me','call','help','discover','publish','checkPermissions','cli','run','response'].includes(request.method))
+        if ('asNode' in request) {
+          const sessionUser = request.method==='mcp' && fixedUser!==undefined && request.asNode===fixedUser;
+          if ((!adminPath && !sessionUser) || typeof request.asNode !== 'string' || !request.asNode)
+            throw Error('Changing identity requires the local administrator socket');
+        }
+        if (!['me','call','help','discover','publish','checkPermissions','cli','run','response','mcp'].includes(request.method))
           throw Error('Unknown terminal RPC method');
       } catch (error) {
         socket.end(controlFrame({error: (error as Error).message}));
         return;
       }
       // Non-streaming requests have no second message. Keep reading to notice a disconnect.
-      if (request.method !== 'cli' && request.method !== 'run' && request.method !== 'response') socket.on('data', () => socket.destroy());
+      if (!['cli','run','response','mcp'].includes(request.method)) socket.on('data', () => socket.destroy());
       handle(request, socket, life.signal).catch(error => {
         if (!socket.destroyed) socket.end(controlFrame({error: error.message}));
       });
