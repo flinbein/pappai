@@ -146,3 +146,70 @@ test('only synchronous schemas can admit a call', () => {
   m.run.settings.features[method].schema.input = { $async: true, type: 'integer' };
   assert.throws(() => prepare(m), /async/i);
 });
+
+test('persistent chat steers only matching senders and serves controls while the turn is busy', async () => {
+  const features=Object.fromEntries(['agent.sendMessage','agent.getHistory','agent.status.get','agent.interrupt','custom']
+    .map(name=>[name,{type:'method',version:'1',description:name}]));
+  const app={id:'chat',type:'app',status:'working',manifest:{run:{type:'alias',settings:{features}},executors:{mode:'persistent'}}};
+  const store={get:()=>app,allows:actor=>actor!=='denied',sandbox:()=>null};
+  const jobs=[], deliveries=[], notices=[];
+  const runner=Object.assign(new EventEmitter(),{
+    dispatch:job=>jobs.push(job),deliver:(_,item)=>deliveries.push(item),notify:(_,msg)=>notices.push(msg),stop(){},
+  });
+  const controller=new Controller(store,runner,{isCodex:name=>name==='alias'});
+  const call=(actor,method,data={})=>controller.call(actor,{node:app.id,method,data,timeoutMs:2000});
+  const send=(actor,input)=>call(actor,'agent.sendMessage',{input});
+  const first=await send('alice','first');
+  assert.deepEqual(first,{accepted:true,messageId:jobs[0].id});
+  const workerId=jobs[0].id, appId=app.id;
+  const complete=id=>runner.emit('written',{id,workerId,appId});
+  const steer=(id,result)=>runner.emit('steered',{id,workerId,appId,result});
+  const history=call('alice','agent.getHistory');
+  runner.emit('started',{id:workerId,appId,chatControls:true});
+  const reply=(id,result)=>runner.emit('reply',{id,workerId,appId,result});
+  assert.equal(notices[0].chat.method,'agent.getHistory');
+  reply(notices[0].chat.id,{messages:[]});
+  assert.deepEqual(await history,{messages:[]});
+  const other=await send('bob','queued');
+  assert.equal(notices.length,1);
+  const second=await send('alice','follow up');
+  assert.equal(notices[1].expectedWorkId,first.messageId);
+  assert.equal(notices[1].steer.id,second.messageId);
+  steer(second.messageId,true);
+  const third=await send('alice','turn already finished');
+  const status=call('alice','agent.status.get');
+  assert.equal(notices.at(-1).chat.method,'agent.status.get');
+  reply(notices.at(-1).chat.id,{status:'working',sender:'alice'});
+  assert.deepEqual(await status,{status:'working',sender:'alice'});
+  const interrupt=call('alice','agent.interrupt');
+  reply(notices.at(-1).interrupt,{interrupted:true});
+  assert.deepEqual(await interrupt,{interrupted:true});
+  await assert.rejects(call('denied','agent.getHistory'),/Permission denied/);
+  complete(first.messageId);
+  assert.deepEqual(deliveries,[]);
+  steer(third.messageId,false);
+  assert.equal(deliveries[0].id,other.messageId);
+  complete(other.messageId);
+  assert.equal(deliveries[1].id,third.messageId);
+  complete(third.messageId);
+  const custom=call('alice','custom');
+  const customId=deliveries.at(-1).id;
+  const queued=await send('alice','after custom method');
+  assert.equal(notices.filter(msg=>msg.steer).length,2);
+  reply(customId,{});
+  complete(customId);
+  await custom;
+  assert.equal(deliveries.at(-1).id,queued.messageId);
+  const uncertain=await send('alice','sent before worker loss');
+  assert.equal(notices.at(-1).steer.id,uncertain.messageId);
+  const waiting=await send('bob','waiting at worker loss');
+  runner.emit('exit',{id:workerId,appId});
+  assert.equal(jobs[1].id,waiting.messageId);
+  // An older worker keeps processing through regular deliveries.
+  runner.emit('started',{id:waiting.messageId,appId});
+  const legacy=await send('bob','legacy runner');
+  assert.equal(notices.at(-1).steer.id,uncertain.messageId);
+  runner.emit('written',{id:waiting.messageId,workerId:waiting.messageId,appId});
+  assert.equal(deliveries.at(-1).id,legacy.messageId);
+  controller.shutdown();
+});

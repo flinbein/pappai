@@ -129,7 +129,7 @@ export class RunnerRegistry extends EventEmitter {
     const host=new ProcessRunner(entry.entrypoint ? pathToFileURL(entry.entrypoint) : undefined,String(row?.config ?? '{}'),entry.name,directory);
     this.hosts.set(entry.name,host);
     if (entry.entrypoint) this.profiles.attach(entry.name,host);
-    for(const event of ['request','started','written','reply','stderr','exit']) host.on(event,msg=>{
+    for(const event of ['request','started','written','steered','reply','stderr','exit']) host.on(event,msg=>{
       const key=msg?.workerId ?? msg?.id;
       const owner=this.owners.get(key);
       if(!owner || owner.host!==host || owner.app!==msg.appId) return;

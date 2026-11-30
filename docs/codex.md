@@ -9,7 +9,7 @@ As an administrator, open **Add runner** on the workspace, select **npm** and in
 3. Open **codex.authorize** on the PROFILE and run it. Visit the verification URL printed in the terminal and enter its code there. When the terminal exits with code 0, call `codex.status` with `{}` on the same PROFILE and check for `{"configured":true}`. This works on a newly created, stopped PROFILE. Successful authorization replaces any previous credentials for that runner on this PROFILE.
 4. Select the TEAM and choose **Create APP**. Give it a name and create it. In the APP pane, select the PROFILE and open **Manifest**. Choose **Persistent agent** from the desired runner installation, enter the instructions and apply the form. If several configurations match, select the runner and variant in the APP pane. Grant workspace permissions when the agent needs tools.
 5. Return to the PROFILE and open its settings. Choose the new APP in the scope dropdown, save the scope, then enable the profile. The dropdown appends the selected ID to the rules shown in the editor.
-6. Select the APP. In the APP pane, choose **Start**. Open **Message agent** to queue a message. The panel confirms acceptance. To read the reply and earlier messages, select `agent.getHistory` under **Documentation** and call it with `{}`.
+6. Select the APP and choose **Start** in the APP pane. **Chat** opens when the panel recognizes the agent's methods. Send a message there and read the reply in the same conversation. On a phone, tap the APP name in the breadcrumbs to return to its controls. The **Chat** action reopens the conversation.
 
 You can also start the same interactive login inside an existing pappai terminal:
 
@@ -37,7 +37,9 @@ The USER needs method permissions for `codex.authorize`, `codex.setup` and `code
 
 In a one-shot APP, each method in `settings.methods` receives its declared JSON input and returns a value matching its output schema. Each call creates a fresh thread. The optional `settings.events` handler receives subscribed events. Configure `model`, `effort` and `instructions` as APP defaults or override them per handler. [Example manifests](https://github.com/flinbein/pappai-runner-codex/tree/master/examples)
 
-A persistent APP keeps one thread and receives events. Its runner supplies `agent.sendMessage`, `agent.getHistory` and `agent.interrupt`. Sending a message returns `{"accepted":true}` and delivers a `$.session.message` event containing the original sender and input. History includes the event and the final assistant reply.
+A persistent APP keeps one shared conversation. Sending a message returns `{"accepted":true,"messageId":"…"}`. The sending tab shows **Queued** until it sees that ID in history. Reloading clears the local marker. Other readers see delivered messages and the agent's final replies.
+
+While Codex is responding to your chat message, a follow-up from your node can steer the same turn. Messages from other nodes wait in the APP queue. While Codex handles an external event, incoming chat messages also wait. Everyone with permission to read the history sees the same conversation. [Chat method contract](dev/agent-chat.md)
 
 An agent can use `pappai_me` for its APP identity, `pappai_discover` and `pappai_help` for available methods, and `pappai_stream_open` to invoke a permitted method in terminal or pipe mode. It can exchange base64 chunks and read the exit code. [Streaming methods](dev/terminal-cli.md)
 

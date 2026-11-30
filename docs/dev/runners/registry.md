@@ -36,7 +36,7 @@ The controller opens the module with Node.js `fork()`. The host receives message
 
 | Host → controller, with `payload` fields | When to send |
 |---|---|
-| `started {appId,id}` | Confirm worker startup. |
+| `started {appId,id,chatControls?}` | Confirm worker startup. Persistent Codex workers can opt into concurrent history and status reads and same-sender steering. [Chat delivery](../agent-chat.md#persistent-codex-delivery) |
 | `written {appId,workerId,id}` | Record `id` was delivered to worker `workerId`. |
 | `reply {appId,workerId,id,result}` or `{appId,workerId,id,error}` | Complete the assigned call. Here `id` is the system ID of that call. |
 | `request {appId,workerId,id,method,params}` | The worker initiates an RPC with its own permissions. It will receive a `response` under its local request ID. |

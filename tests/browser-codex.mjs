@@ -93,15 +93,9 @@ export async function exerciseCodexPanel(page, exec, detached) {
   const fill = (id,value) => page.locator('#'+id).fill(value);
   const chooseNode = name => page.locator('#nodes').getByRole('button',{name,exact:true}).click();
   await page.locator('[data-node="~"]').click();
-  async function create(type,name, profile) {
+  async function create(type,name) {
     await page.locator('[data-action="create/'+type+'"]').click();
     await fill('create-name',name);
-    if (profile) {
-      await page.locator('#create-profile').selectOption(profile);
-      await fill('create-source', JSON.stringify({manifest:{run:{asAgent:{
-        settings:{model:'gpt-5.4'},executors:{mode:'persistent'},
-      }}}}));
-    }
     await page.locator('#create-node').getByRole('button',{name:'Create',exact:true}).click();
     await page.waitForFunction(n => document.querySelector('#node-name').textContent === n,name);
     return page.locator('#node-id').textContent();
@@ -113,7 +107,13 @@ export async function exerciseCodexPanel(page, exec, detached) {
   await page.locator('#profile-import button').click();
   await page.getByText('Codex credentials imported.',{exact:true}).waitFor();
   await chooseNode('Panel team');
-  const app = await create('app','Panel agent',profile);
+  const app = await create('app','Panel agent');
+  await page.locator('#app-profile select').selectOption(profile);
+  await page.locator('#app-profile button').click();
+  await page.locator('#manifest-details summary').click();
+  await page.locator('[data-action="template/codex/persistentAgent"]').click();
+  await click('app-save');
+  await page.locator('#app-feedback').getByText('Manifest saved.',{exact:true}).waitFor();
   await chooseNode('Panel profile');
   await click('show-profile');
   await page.locator('#scope-app').selectOption(app);
@@ -123,8 +123,18 @@ export async function exerciseCodexPanel(page, exec, detached) {
   await page.locator('#node-status').getByText('Running',{exact:true}).waitFor();
   await chooseNode('Panel agent'); await click('app-start');
   await page.locator('#app-status').getByText('Running',{exact:true}).waitFor();
-  await click('show-chat'); await fill('message','panel greeting'); await page.locator('#send-message button').click();
-  await page.waitForFunction(() => document.querySelector('#reply').textContent === 'Message accepted',null,{timeout:45000});
+  await page.waitForURL('**/nodes/'+app+'/chat');
+  await fill('message','panel greeting');
+  await page.locator('#send-message [type=submit]').click();
+  await page.locator('#chat').getByText('panel reply',{exact:true}).waitFor({timeout:45000});
+  await page.setViewportSize({width:390,height:760});
+  await page.locator('.breadcrumbs').getByRole('button',{name:'Panel agent'}).click();
+  await page.reload();
+  await page.locator('#workspace[data-pane=node] #node-name').waitFor();
+  assert.equal(new URL(page.url()).pathname,'/nodes/'+app+'/chat');
+  await page.locator('.breadcrumbs').getByRole('button',{name:'Chat'}).click();
+  await page.locator('#chat').getByText('panel reply',{exact:true}).waitFor();
+  await page.setViewportSize({width:1280,height:800});
   await page.locator('[data-action="methods/agent.sendMessage"]').click();
   await page.locator('#schema-block summary').click();
   assert.match(await page.locator('#feature-schema').textContent(),/"input"/);

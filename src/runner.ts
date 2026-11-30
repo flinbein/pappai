@@ -30,7 +30,7 @@ export class ProcessRunner extends EventEmitter {
     this.#host.on('message', (msg: any) => {
       if (msg?.type === 'runnerReply' && typeof msg.payload?.id === 'string') {
         this.emit('adminReply:'+msg.payload.id,msg.payload);
-      } else if (['reply','exit','started','written','stderr','request','profileMethods','profileRead','profileReply','runnerReady'].includes(msg?.type) && msg.payload) this.emit(msg.type, msg.payload);
+      } else if (['reply','exit','started','written','steered','stderr','request','profileMethods','profileRead','profileReply','runnerReady'].includes(msg?.type) && msg.payload) this.emit(msg.type, msg.payload);
     });
     this.#host.once('error', error => this.#reportLoss(error.message));
     this.#host.once('disconnect', () => this.#reportLoss('IPC disconnected'));

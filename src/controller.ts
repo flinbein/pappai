@@ -15,12 +15,13 @@ const DAY = 86_400_000;
 type Work = InputRecord & { id:string; data:unknown; priority:number; canEvict:boolean };
 type Pending = {
   appId:string; version?:string; item:Work; worker?:string; authorize:()=>void;
-  stream?:MethodStream;
+  stream?:MethodStream; control?:boolean;
   resolve:(value:unknown)=>void; reject:(issue:Error)=>void; timer:NodeJS.Timeout;
 };
 type Worker = {
   id:string; appId:string; profileId?:string; profileMcpNetwork?:boolean; runnerType:string; persistent:boolean; started:boolean;
   retiring:boolean; profileRevoked?:boolean; stopRequested?:boolean; writing?:string; calls:Set<string>; requests:number; abort:AbortController;
+  chatControls?:boolean; chatSender?:string; steering?:string; steerDeclined?:boolean;
   idleTimeoutMs?:number|null; idle?:NodeJS.Timeout; first?:Work; maxRestarts:number;
 };
 type Config = ReturnType<typeof prepare>;
@@ -109,6 +110,7 @@ export class Controller {
   }
   private pending = new Map<string,Pending>();
   private queues = new Map<string,Work[]>();
+  private steerDuring = new WeakMap<Work,string>();
   private workers = new Map<string,Worker>();
   private runnersDown = new Map<string,string>();
   private runnersRestarting = new Set<string>();
@@ -152,26 +154,40 @@ export class Controller {
       if (check && !check(result)) return runner.rejectReply(id,'Result does not match output schema',workerId);
       this.finish(id,undefined,result);
     });
-    runner.on('started', ({id,appId}) => {
+    runner.on('started', ({id,appId,chatControls}) => {
       const worker = this.workers.get(id);
       if (!worker || worker.appId !== appId) return;
       worker.started = true;
+      worker.chatControls = chatControls === true && worker.persistent &&
+        (hooks.isCodex?.(worker.runnerType) ?? worker.runnerType === 'codex');
       if (worker.profileId) this.revalidateProfiles();
-      if (!worker.first || worker.retiring) return;
+      if (worker.retiring) return;
+      if (!worker.first) { this.next(appId); return; }
       const item = worker.first;
       worker.first = undefined;
       if (!this.admissible(item)) { this.retire(worker,true); return; }
       try {
         if (item.method) this.hooks.callAssigned?.(item.id,id);
         this.runner.deliver(id,item);
+        this.next(appId);
       }
       catch (error) { this.exited({id,appId,issue:(error as Error).message,startFailed:true}); }
+    });
+    runner.on('steered', ({workerId,appId,id,result}) => {
+      const worker=this.workers.get(workerId);
+      if (!worker || worker.appId!==appId || !worker.steering || worker.steering!==id || typeof result!=='boolean') return;
+      if (result) this.removeQueued(appId,id);
+      worker.steering=undefined;
+      worker.steerDeclined=!result;
+      this.next(appId);
+      this.armIdle(worker);
     });
     runner.on('written', ({workerId,id,appId}) => {
       const worker = this.workers.get(workerId);
       if (!worker || worker.appId !== appId || worker.writing !== id) return;
       this.reports.finish(id,'delivered');
       worker.writing = undefined;
+      worker.chatSender = undefined;
       if (worker.persistent) this.next(appId);
       this.armIdle(worker);
     });
@@ -260,14 +276,18 @@ export class Controller {
     if (!call) return;
     this.pending.delete(id);
     clearTimeout(call.timer);
-    const queue = this.queues.get(call.appId);
-    const index = queue?.findIndex(item=>item.id === id) ?? -1;
-    if (index >= 0) queue!.splice(index,1);
-    if (!queue?.length) this.queues.delete(call.appId);
+    this.removeQueued(call.appId,id);
     const worker = call.worker && this.workers.get(call.worker);
     if (worker) { worker.calls.delete(id); this.armIdle(worker); }
     this.hooks.callClosed?.(id);
     if (error) call.reject(error); else call.resolve(result);
+  }
+  private removeQueued(appId:string,id:string) {
+    const queue=this.queues.get(appId);
+    if (!queue) return;
+    const index=queue.findIndex(item=>item.id===id);
+    if (index>=0) queue.splice(index,1);
+    if (!queue.length) this.queues.delete(appId);
   }
   private clearQueue(id:string,issue:string) {
     const queue = this.queues.get(id) ?? [];
@@ -345,6 +365,8 @@ export class Controller {
   private release(worker:Worker,issue:string) {
     for (const [stream,reader] of this.readers) if (reader.executor===worker.id) stream.finish(0);
     this.workers.delete(worker.id);
+    // A disconnected worker may already have submitted this input to Codex.
+    if (worker.steering) this.removeQueued(worker.appId,worker.steering);
     this.reports.finish(worker.writing,worker.first ? 'rejected' : 'unknown');
     worker.abort.abort();
     clearTimeout(worker.idle);
@@ -401,9 +423,10 @@ export class Controller {
     const queue = this.queues.get(appId) ?? [];
     if (queue.length >= 100) {
       if (!item.canEvict) return false;
-      const minimum = queue[queue.length-1].priority;
-      if (minimum > item.priority) return false;
-      const [dropped] = queue.splice(queue.findIndex(other=>other.priority === minimum),1);
+      const steering = this.instances(appId).find(worker=>worker.steering)?.steering;
+      const last = queue.findLast(other=>other.id !== steering);
+      if (!last || last.priority > item.priority) return false;
+      const [dropped] = queue.splice(queue.findIndex(other=>other.id !== steering && other.priority === last.priority),1);
       this.reports.finish(dropped.id,'rejected');
       this.finish(dropped.id,Error('Call evicted from queue'));
     }
@@ -421,6 +444,16 @@ export class Controller {
     clearTimeout(worker.idle);
     if (worker.first?.id!==id) this.hooks.callAssigned?.(id,worker.id);
   }
+  private deliverControl(worker:Worker,item:Work) {
+    const call=this.pending.get(item.id);
+    if (!call || !this.admissible(item)) return;
+    call.control=true;
+    try {
+      this.assignCall(item.id,worker);
+      const {id,method,from,data}=item;
+      this.runner.notify(worker.id,method==='agent.interrupt' ? {interrupt:id} : {chat:{id,method,from,data}});
+    } catch (error) { this.finish(item.id,error as Error); }
+  }
   private admissible(item:Work) {
     if (!item.method) return true;
     const call=this.pending.get(item.id);
@@ -436,7 +469,29 @@ export class Controller {
     if (this.runnersRestarting.has(config.runnerType) || this.runnersDown.has(config.runnerType)) return;
     const current = this.instances(appId);
     const existing = current.find(w=>w.persistent);
-    if (existing && (existing.retiring || existing.writing || config.mode !== 'persistent')) return;
+    if (existing && (existing.retiring || config.mode !== 'persistent')) return;
+    if (existing?.chatControls && existing.writing) {
+      // Calls made during worker startup can read the snapshot as soon as the thread is ready.
+      for (const item of [...queue]) {
+        if (item.method!=='agent.getHistory' && item.method!=='agent.status.get') continue;
+        queue.splice(queue.indexOf(item),1);
+        if (existing.calls.size>=100) this.finish(item.id,Error('Too many pending calls'));
+        else this.deliverControl(existing,item);
+      }
+      if (!queue.length) { this.queues.delete(appId); return; }
+    }
+    if (existing?.steering) return;
+    if (existing?.writing) {
+      if (existing.chatControls && existing.chatSender && !existing.steerDeclined) {
+        const steer=queue.find(item=>this.steerDuring.get(item)===existing.writing);
+        if (steer) {
+          existing.steering=steer.id;
+          try { this.runner.notify(existing.id,{steer,expectedWorkId:existing.writing}); }
+          catch { existing.steering=undefined; existing.steerDeclined=true; }
+        }
+      }
+      return;
+    }
     if (!existing && current.length >= config.poolSize) return;
     const app=this.store.get(appId)!;
     if (app.profile) {
@@ -453,6 +508,8 @@ export class Controller {
     };
     this.workers.set(worker.id,worker);
     worker.writing = item.id;
+    worker.chatSender = item.event==='$.session.message' ? (item.data as any)?.sender : undefined;
+    worker.steerDeclined = false;
     clearTimeout(worker.idle);
     try {
       this.assignCall(item.id,worker);
@@ -571,32 +628,36 @@ export class Controller {
     const timeout = params.timeoutMs ?? DAY;
     if (!Number.isInteger(timeout) || timeout < 1 || timeout > DAY) throw Error('Invalid timeout');
     if (signal?.aborted) throw Error('Call cancelled');
-    if (method === 'agent.sendMessage' && config.mode === 'persistent' &&
-        (this.hooks.isCodex?.(config.runnerType) ?? config.runnerType === 'codex')) {
+    const persistentCodex=config.mode==='persistent' && (this.hooks.isCodex?.(config.runnerType) ?? config.runnerType==='codex');
+    if (method === 'agent.sendMessage' && persistentCodex) {
       if (actor === appId) throw Error('An agent cannot send a message to itself');
       if (app.profile) this.store.profileFor(app);
-      const accepted = this.enqueue(appId, {
-        id:randomUUID(), from:appId, event:'$.session.message', data:{sender:actor, input:data.input},
+      const messageId=randomUUID();
+      const item:Work = {
+        id:messageId, from:appId, event:'$.session.message', data:{sender:actor, input:data.input},
         priority:1000, canEvict:true,
-      });
-      if (!accepted) throw Error('Queue full');
-      return {accepted:true};
+      };
+      const active=this.instances(appId).find(w=>!w.retiring && w.runnerType===config.runnerType &&
+        w.profileId===(app.profile ?? undefined) && w.chatSender===actor);
+      if (active?.writing) this.steerDuring.set(item,active.writing);
+      if (!this.enqueue(appId,item)) throw Error('Queue full');
+      return {accepted:true,messageId};
     }
-    // Interrupting a busy turn cannot wait behind that same turn in the queue.
-    let interrupt:Worker|undefined;
-    if ((this.hooks.isCodex?.(config.runnerType) ?? config.runnerType==='codex') && config.mode==='persistent' && method==='agent.interrupt') {
+    let control:Worker|undefined;
+    if (persistentCodex && ['agent.getHistory','agent.status.get','agent.interrupt'].includes(method)) {
       if (app.profile) this.store.profileFor(app);
-      interrupt=this.instances(appId).find(w=>w.runnerType===config.runnerType && w.persistent && w.started && !w.retiring &&
-        w.profileId===(app.profile ?? undefined));
-      if (!interrupt) throw Error('No active Codex turn');
-      if (interrupt.calls.size>=100) throw Error('Too many pending calls');
+      control=this.instances(appId).find(w=>w.runnerType===config.runnerType && w.persistent && w.started && !w.retiring &&
+        w.profileId===(app.profile ?? undefined) && (method==='agent.interrupt' || w.chatControls));
+      if (method==='agent.interrupt' && !control) throw Error('No active Codex turn');
+      if (control && control.calls.size>=100) throw Error('Too many pending calls');
     }
     const id = randomUUID();
     const feature = config.features.get(method)!;
     const item = {id,from:actor,method,data,...(stream && {streamMode:stream.mode}),...(feature.schema?.output !== undefined && {outputSchema:feature.schema.output}),priority:feature.priority ?? 0,canEvict:feature.canEvict ?? false};
     const cancel = (issue:string) => {
-      const assigned=this.pending.get(id)?.worker;
-      if (!interrupt && assigned && this.workers.get(assigned)?.runnerType!=='process') {
+      const call=this.pending.get(id);
+      const assigned=call?.worker;
+      if (!call?.control && assigned && this.workers.get(assigned)?.runnerType!=='process') {
         try { this.runner.notify(assigned,{cancelled:id}); } catch { /* Runner disconnected. */ }
       }
       this.finish(id,Error(issue));
@@ -608,12 +669,7 @@ export class Controller {
         const timer = setTimeout(()=>cancel('Call timed out'),timeout);
         this.pending.set(id,{appId,item,version,timer,resolve,reject,authorize,stream});
         signal?.addEventListener('abort',abort,{once:true});
-        if (interrupt) {
-          try {
-            this.assignCall(id,interrupt);
-            this.runner.notify(interrupt.id,{interrupt:id});
-          } catch (error) { this.finish(id,error as Error); }
-        } else if (!this.enqueue(appId,item)) this.finish(id,Error('Queue full'));
+        if (control) this.deliverControl(control,item); else if (!this.enqueue(appId,item)) this.finish(id,Error('Queue full'));
       });
     } finally { signal?.removeEventListener('abort',abort); }
   }

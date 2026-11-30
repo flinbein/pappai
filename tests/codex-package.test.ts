@@ -134,7 +134,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
       assert.ok(turns[2].includes('first persistent'));
       assert.ok(!turns[2].includes('first oneShot'));
       const {messages}=await call(app,'agent.getHistory');
-      assert.ok(messages.some((item:{role:string,text:string})=>item.role==='user' && item.text.includes('first persistent')));
+      assert.ok(messages.some((item:{role:string,text:string})=>item.role==='event' && item.text.includes('first persistent')));
       assert.ok(messages.some((item:{role:string,text:string})=>item.role==='assistant' && item.text.includes('"result":2')));
     }
   }
@@ -177,12 +177,25 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.ok(!userInputs.some((text:string)=>text?.includes('"method":"classify"')));
 
   const namedSession = await named('named session',{executors:{mode:'persistent'},settings:{model:'gpt-5.4'}});
-  assert.deepEqual(await call(namedSession,'agent.sendMessage',{input:'NAMED-SESSION-MESSAGE'}),{accepted:true});
-  const history=await call(namedSession,'agent.getHistory');
-  const message=history.messages.find((m:any)=>m.role==='user' && m.text.includes('NAMED-SESSION-MESSAGE'));
-  assert.deepEqual(JSON.parse(message.text),{from:namedSession,event:'$.session.message',
-    data:{sender:admin.id,input:'NAMED-SESSION-MESSAGE'}});
-  assert.ok(history.messages.some((m:any)=>m.role==='assistant'));
+  const sent=await call(namedSession,'agent.sendMessage',{input:'NAMED-SESSION-MESSAGE'});
+  assert.equal(sent.accepted,true);
+  assert.equal(typeof sent.messageId,'string');
+  let replies;
+  for (let i=0;i<100;i++) {
+    const history=await call(namedSession,'agent.getHistory');
+    if (history.messages.some((m:any)=>m.role==='assistant')) {
+      const message=history.messages.find((m:any)=>m.id===sent.messageId);
+      assert.equal(message.role,'user');
+      assert.equal(message.sender,admin.id);
+      assert.equal(message.text,'NAMED-SESSION-MESSAGE');
+      replies=await call(namedSession,'agent.getHistory',{after:sent.messageId});
+      break;
+    }
+    await new Promise(resolve=>setTimeout(resolve,50));
+  }
+  assert.equal(replies?.messages[0]?.role,'assistant');
+  const previous=await call(namedSession,'agent.getHistory',{before:replies.messages[0].id,limit:1});
+  assert.equal(previous.messages[0]?.id,sent.messageId);
   const {id:target}=await configuredApp(call,'~',{name:'stream destination',permissions:[],source:{manifest:{
     executors:{mode:'oneShot'},run:{type:'process',settings:{command:'/bin/true',cwd:'/tmp',features:{
       greet:{type:'method',version:'1',description:'Print a greeting',terminal:true,pipe:true,
