@@ -13,11 +13,12 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright-core";
 import { Receiver } from "ws";
-import { exerciseCodexPanel, exerciseRunnerInstaller } from "./browser-codex.mjs";
+import { exerciseCodexPanel, exerciseProfileTerminal, exerciseRunnerInstaller, startModelFixture } from "./browser-codex.mjs";
 
 // Run explicitly from a host with Docker and Chrome. The test owns the container and its data.
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL("../examples/extract-text/manifest.json", import.meta.url)));
+manifest.run.settings.cwd = '/opt/pappai/examples/extract-text';
 const runId = "pappai-browser-" + randomUUID();
 const require = createRequire(import.meta.url);
 const webPackage = process.env.PAPPAI_BROWSER_WEB_PACKAGE
@@ -116,11 +117,16 @@ async function sessionIdentity(page) {
   return browserSession;
 }
 async function waitForService(origin) {
-  for (let i=0; i<100; i++) {
-    try { if ((await fetch(origin)).ok) return; } catch {}
-    await sleep(100);
+  let failure;
+  for (let i=0; i<120; i++) {
+    try {
+      const result=await fetch(origin,{signal:AbortSignal.timeout(2000)});
+      if (result.ok) return;
+      failure='HTTP '+result.status;
+    } catch(error) {failure=error.message;}
+    await sleep(500);
   }
-  throw new Error("Controller did not start");
+  throw new Error('Controller did not start ('+failure+'). '+docker('logs','--tail','30',runId));
 }
 async function panel(browser, origin, options = {}) {
   const context = await browser.newContext(options);
@@ -598,7 +604,7 @@ function startInstallation(platform, workspace, privateData) {
     "-e","HOST=0.0.0.0","-e","PAPPAI_ORIGIN="+origin,"-p",`127.0.0.1:${controllerPort}:8080`,runId);
   containerCreated = true;
 }
-try {
+acceptance: try {
   if (process.env.PAPPAI_BROWSER_WEB_PACKAGE) activateWebRelease(bundledVersion);
   if (process.env.PAPPAI_BROWSER_IMAGE) docker("tag",process.env.PAPPAI_BROWSER_IMAGE,runId);
   else docker("build","-t",runId,".");
@@ -620,9 +626,37 @@ try {
   const inContainer = (...args) => docker("exec",runId,...args);
   const background = (...args) => docker("exec","-d",runId,...args);
   const withCodex = !!process.env.PAPPAI_BROWSER_CODEX_DIST;
+  const onlyProfileTerminal=process.argv.includes('--profile-terminal');
+  if (onlyProfileTerminal && !withCodex) throw Error('--profile-terminal requires the native Codex fixture paths');
   await exerciseRunnerInstaller(admin,inContainer,background,withCodex,traffic.captureTerminalOutput);
-  if (withCodex) await exerciseCodexPanel(admin,inContainer,background);
   const call = (node,method,data)=>rpc(admin,"call",{node,method,data});
+  if (withCodex) {
+    let profile;
+    if (onlyProfileTerminal) {
+      startModelFixture(inContainer,background);
+      ({id:profile}=await call('~','$.children.createProfile',{name:'Terminal profile'}));
+      await call(profile,'codex.setup',{authFile:'/tmp/panel-auth.json'});
+      await call(profile,'$.lifecycle.start',{});
+    } else profile=await exerciseCodexPanel(admin,inContainer,background);
+    await exerciseProfileTerminal(admin,profile,true);
+    console.log('PASS: administrator received a model reply in the PROFILE terminal');
+    const email = 'codex-terminal@example.test';
+    const {id:user} = await call('~','$.children.createUser',{name:'Terminal user',email});
+    const home = '/workspace/terminal-user';
+    inContainer('mkdir','-p',home);
+    await call(user,'$.permissions.set',{permissions:[{node:profile,discover:true,methods:'codex.terminal'},{write:home}]});
+    await call(user,'$.user.env.set',{key:'HOME',value:home});
+    const {scope} = await call(profile,'$.profile.scope.get',{});
+    await call(profile,'$.profile.scope.set',{scope:[...scope,user]});
+    await call(user,'$.lifecycle.start',{});
+    const operator = await panel(browser,origin);
+    try {
+      await register(operator,email,inContainer('node','src/admin.ts','otp',email));
+      await exerciseProfileTerminal(operator,profile);
+    } finally { await operator.context().close(); }
+    console.log('PASS: both USER and administrator started a PROFILE terminal in the browser and received a model reply');
+    if (onlyProfileTerminal) break acceptance;
+  }
   if (!withCodex) {
     const {id}=await call('~','$.children.createProfile',{name:'Terminal fixture'});
     await admin.locator('[data-node="'+id+'"]').click();

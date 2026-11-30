@@ -17,7 +17,8 @@ process.on('message',msg=>{
     gateway.listen(socket,()=>{
       writeFileSync(join(__dirname,'last-session'),session);
       if (!existsSync(join(__dirname,'pause'))) reply({
-        binary:join(__dirname,'codex'),bootstrap:join(__dirname,'terminal-bootstrap.mjs'),socket,
+        binary:join(__dirname,'codex'),bootstrap:join(__dirname,'terminal-bootstrap.mjs'),
+        codeModeHost:join(__dirname,'codex-code-mode-host'),socket,
       });
     });
   }

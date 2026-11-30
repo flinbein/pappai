@@ -173,7 +173,11 @@ function buildSandboxArgs(job: SandboxJob, terminal?: TerminalMounts): string[] 
     if (terminal.socket) bind(terminal.socket,'/run/pappai/terminal.sock',true,true);
     if (terminal.modelSocket) bind(terminal.modelSocket,'/run/pappai/model.sock',true,true);
     if (terminal.codexHome) bind(terminal.codexHome,'/run/pappai/codex-home');
-    for (let i = 0; i < terminal.files; i++) args.push('--ro-bind-fd', String(5 + i), '/run/pappai/cli/' + i);
+    for (let i = 0; i < terminal.files; i++) {
+      // Native Codex resolves its code-mode helper beside the executable.
+      const name=terminal.codexHome && i===2 ? 'codex-code-mode-host' : String(i);
+      args.push('--ro-bind-fd',String(5+i),'/run/pappai/cli/'+name);
+    }
     if (terminal.scratch) bind(terminal.scratch.source, terminal.scratch.path);
     if (terminal.sharedCwd) args.push('--bind-fd', String(5 + terminal.files), terminal.sharedCwd);
   } else args.push('--bind', privateTmp, '/tmp');

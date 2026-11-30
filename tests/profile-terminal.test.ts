@@ -22,6 +22,7 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
   copyFileSync(new URL('./fixtures/profile-terminal-runner.cjs',import.meta.url),entry);
   copyFileSync(new URL('./fixtures/terminal-bootstrap.mjs',import.meta.url),join(directory,'terminal-bootstrap.mjs'));
   writeFileSync(join(directory,'codex'),'fixture',{mode:0o700});
+  writeFileSync(join(directory,'codex-code-mode-host'),'fixture',{mode:0o700});
   const db=new DatabaseSync(':memory:'),origin='http://localhost',service=createService({db,origin,runnerRoot:root});
   t.after(async()=>{await service.close();db.close();rmSync(root,{recursive:true,force:true});});
   const {store,controller}=service;
