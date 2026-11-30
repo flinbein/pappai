@@ -65,6 +65,8 @@ function inputIssue(config: Config, method: string, version: unknown, data: unkn
   if (feature.input && !feature.input(data)) return 'Input does not match schema';
 }
 
+const chatQueries = new Set(['agent.getHistory','agent.status.get','agent.context.get','agent.context.compact','agent.context.compaction.get']);
+
 export class Controller {
   store:Store;
   runner:Runner;
@@ -475,7 +477,7 @@ export class Controller {
     if (existing?.chatControls && existing.writing) {
       // Calls made during worker startup can read the snapshot as soon as the thread is ready.
       for (const item of [...queue]) {
-        if (item.method!=='agent.getHistory' && item.method!=='agent.status.get') continue;
+        if (!item.method || !chatQueries.has(item.method)) continue;
         queue.splice(queue.indexOf(item),1);
         if (existing.calls.size>=100) this.finish(item.id,Error('Too many pending calls'));
         else this.deliverControl(existing,item);
@@ -669,7 +671,7 @@ export class Controller {
       return {accepted:true,messageId};
     }
     let control:Worker|undefined;
-    if (persistentCodex && ['agent.getHistory','agent.status.get','agent.interrupt'].includes(method)) {
+    if (persistentCodex && (chatQueries.has(method) || method==='agent.interrupt')) {
       if (app.profile) this.store.profileFor(app);
       control=this.instances(appId).find(w=>w.runnerType===config.runnerType && w.persistent && w.started && !w.retiring &&
         w.profileId===(app.profile ?? undefined) && (method==='agent.interrupt' || w.chatControls));

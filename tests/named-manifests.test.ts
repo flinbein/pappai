@@ -214,3 +214,24 @@ test('an invalid combined option edit leaves removed and updated values intact',
   await update({level:'info'},['token']);
   assert.equal((await call(id,'$.app.options.get')).options.token.set,false);
 });
+
+test('persistent runner features follow the selected configuration flag', t => {
+  const db = new DatabaseSync(':memory:');
+  const store = new Store(db);
+  const admin = store.ensureAdmin('root@example.test');
+  const context = {'agent.context.get':{type:'method',version:'1',description:'Read context'}};
+  const manager = new ManifestSources(store, {
+    hasRunner:()=>true,
+    configurations:()=>[{name:'codex',kind:'codex',schema:true,
+      conditionalPersistentFeatures:{trackContext:context}}],
+    isPersistentRunning:()=>false,apply:(id,manifest)=>store.setManifest(id,manifest),failed:()=>{},changed:()=>{},
+  });
+  t.after(()=>{manager.close();db.close()});
+  const variant={executors:{mode:'persistent'},settings:{cwd:process.platform==='win32' ? process.cwd() : '/workspace',trackContext:true}};
+  const source={manifest:{run:{agent:variant}}};
+  const {id}=manager.system(admin.id,store.get('~'),'$.children.createApp',{name:'Context agent',source}).result;
+  assert.deepEqual(store.get(id)?.manifest.run.settings.features,context);
+  variant.settings.trackContext=false;
+  manager.system(admin.id,store.get(id),'$.app.manifest.set',{source});
+  assert.deepEqual(store.get(id)?.manifest.run.settings.features,{});
+});

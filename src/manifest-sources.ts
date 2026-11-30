@@ -21,7 +21,7 @@ function unconfigured() {
 type Source = {manifest: any} | {file: string; override?: any};
 type CallerFileAccess = {allows:(name:string,actual:string)=>boolean; mounts?:ReadonlyMap<string,number>};
 type Hooks = {
-  configurations?(): {name:string;schema:unknown;persistentFeatures?:Record<string,unknown>;kind?:string}[];
+  configurations?(): {name:string;schema:unknown;persistentFeatures?:Record<string,unknown>; conditionalPersistentFeatures?:Record<string,Record<string,unknown>>;kind?:string}[];
   hasRunner(type: string): boolean;
   validateSettings?(type: string, settings: unknown): void;
   isPersistentRunning(id: string): boolean;
@@ -252,7 +252,8 @@ export class ManifestSources {
       const launches=variant.executors.mode==='persistent' ? [settings] :
         [...Object.values<any>(settings.methods ?? {}), ...(settings.events ? [settings.events] : [])];
       for (const launch of launches) this.launchDirectory(source,launch.cwd);
-      features=variant.executors.mode==='persistent' ? {...contract.persistentFeatures} :
+      features=variant.executors.mode==='persistent' ? {...contract.persistentFeatures, ...Object.assign({}, ...Object.entries(contract.conditionalPersistentFeatures ?? {})
+          .filter(([flag])=>Object.hasOwn(settings,flag) && settings[flag]===true).map(([,group])=>group))} :
         Object.fromEntries(Object.entries<any>(settings.methods ?? {}).map(([name,m])=>[name,{
           type:'method',version:m.version ?? '1',description:m.description ?? name,...(m.doc && {doc:m.doc}),schema:{
             ...(m.inputSchema!==undefined && {input:m.inputSchema}),...(m.outputSchema!==undefined && {output:m.outputSchema})},

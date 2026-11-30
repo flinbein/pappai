@@ -91,7 +91,10 @@ export function runnerContract(payload:any) {
       typeof t.template!=='string' || !['cli','form'].includes(t.type) || typeof t.description!=='string' || typeof t.name!=='string' ||
       (t.readManifest!==undefined && typeof t.readManifest!=='boolean')) || new Set(templates.map(t=>t.template)).size!==templates.length)
     throw Error('Invalid manifest template declaration');
-  return {templates,methods,profileCli,runConfigurationSchema,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
+  const conditionalPersistentFeatures=payload.conditionalPersistentFeatures;
+  if (conditionalPersistentFeatures!==undefined && (!record(conditionalPersistentFeatures) ||
+      !Object.values(conditionalPersistentFeatures).every(record))) throw Error('Invalid conditional persistent features');
+  return {templates,methods,profileCli,runConfigurationSchema,conditionalPersistentFeatures,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
 }
 
 // Only files in this administrator-installed runner's directory may become private mounts.

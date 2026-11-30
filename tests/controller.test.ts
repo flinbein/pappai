@@ -148,7 +148,7 @@ test('only synchronous schemas can admit a call', () => {
 });
 
 test('persistent chat steers only matching senders and serves controls while the turn is busy', async () => {
-  const features=Object.fromEntries(['agent.sendMessage','agent.getHistory','agent.status.get','agent.interrupt','custom']
+  const features=Object.fromEntries(['agent.sendMessage','agent.getHistory','agent.status.get','agent.context.compact','agent.interrupt','custom']
     .map(name=>[name,{type:'method',version:'1',description:name}]));
   const app={id:'chat',type:'app',status:'working',manifest:{run:{type:'alias',settings:{features}},executors:{mode:'persistent'}}};
   const store={get:()=>app,allows:actor=>actor!=='denied',sandbox:()=>null};
@@ -184,6 +184,11 @@ test('persistent chat steers only matching senders and serves controls while the
   const interrupt=call('alice','agent.interrupt');
   reply(notices.at(-1).interrupt,{interrupted:true});
   assert.deepEqual(await interrupt,{interrupted:true});
+  const compaction=call('alice','agent.context.compact');
+  assert.equal(notices.at(-1).chat.method,'agent.context.compact');
+  reply(notices.at(-1).chat.id,{accepted:true});
+  assert.deepEqual(await compaction,{accepted:true});
+  await assert.rejects(call('denied','agent.context.compact'),/Permission denied/);
   await assert.rejects(call('denied','agent.getHistory'),/Permission denied/);
   complete(first.messageId);
   assert.deepEqual(deliveries,[]);

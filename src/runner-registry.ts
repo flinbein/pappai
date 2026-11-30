@@ -142,7 +142,7 @@ export class RunnerRegistry extends EventEmitter {
     return this.entries().filter(entry=>this.available(entry.name)).flatMap(({name})=>{
       const contract=this.contracts.get(name);
       const schema=name==='process' ? processRunConfigurationSchema : contract?.runConfigurationSchema;
-      return schema ? [{name,schema,persistentFeatures:contract?.persistentFeatures,kind:contract?.kind}] : [];
+      return schema ? [{name,schema,persistentFeatures:contract?.persistentFeatures,conditionalPersistentFeatures:contract?.conditionalPersistentFeatures,kind:contract?.kind}] : [];
     });
   }
   available(name:string) { return this.hosts.has(name) && !this.busy.has(name); }

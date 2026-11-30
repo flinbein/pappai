@@ -64,3 +64,37 @@ Each Codex APP executor can read its own generated images at the path returned b
 For inline manifests set an absolute working directory on each launch: on persistent settings, on each task method, and on the incoming event handler if enabled. A file manifest can use paths relative to its directory and defaults to that directory. The APP needs access to the directory.
 
 The runner connects Codex to a dedicated exec-server inside the APP sandbox. Native shell, file editing (when supported by the model), image viewing and project instruction discovery use the selected working directory and the APP's file permissions. The model connection and conversation state belong to a separate control process. Custom model endpoints can use WebSocket transport independently of the APP network permission.
+
+## Context tracking
+
+Enable **Track context window** in the Persistent Agent template or set `settings.trackContext` to `true`. Read the last measurement through `agent.context.get`. The chat displays the ratio when the model reports a window size. Select **Notify the agent when context reaches a threshold** and enter a percentage strictly between 0 and 100 to add a manifest subscription.
+
+The following rule sends the APP its own event when context crosses 50% upward. The ratio uses a 0–1 scale. The first measurement has `previous: null`. After context drops below the threshold, the next upward crossing matches again.
+
+```json
+{
+  "node": ".",
+  "events": {
+    "agent.context.updated": {
+      "type": "object",
+      "required": ["previous", "current"],
+      "properties": {
+        "previous": {
+          "type": "object",
+          "required": ["ratio"],
+          "properties": { "ratio": { "type": "number", "exclusiveMaximum": 0.5 } }
+        },
+        "current": {
+          "type": "object",
+          "required": ["ratio"],
+          "properties": { "ratio": { "type": "number", "minimum": 0.5 } }
+        }
+      }
+    }
+  }
+}
+```
+
+For a token threshold, use `usedTokens` in place of `ratio` with a token count as the bound. For a personal subscription, give the rule an `id` and pass it in `{"subscriptions":[...]}` to `$.subscriptions.add`.
+
+`agent.context.compact({})` acknowledges a request immediately and runs it at a turn boundary. Read `lastCompactedAt` from `agent.context.compaction.get({})` for the last successful completion. Access to each method and event follows the normal APP permissions.
