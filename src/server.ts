@@ -52,7 +52,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
         if (job.sandbox) (job.runtimeMounts ??= []).push({source:fileSocket,target:destination,readonly:true});
         job.settings={...job.settings,env:{...job.settings.env,PAPPAI_FILES_SOCKET:job.sandbox ? destination : fileSocket}};
       }
-      if (job.runnerType==='process' && process.platform==='linux') {
+      if ((job.runnerType==='process' || codex) && process.platform==='linux') {
         const view=files.executorView(job.id);
         if (!view) throw Error('Missing executor file view');
         const source=terminals.executorSocket(job.id,job.appId,view,()=>controller.isCurrentExecutor(job.appId,job.id));

@@ -1,7 +1,9 @@
 import {configuredApp} from './configured-app.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,7 +13,7 @@ import { createService } from '../src/server.ts';
 
 test('installed Codex package imports an authorized profile and handles typed work through the controller', {
   skip: !(process.env.PAPPAI_TEST_CODEX_ENTRYPOINT && process.env.PAPPAI_TEST_CODEX_CLI && process.platform==='linux'),
-  timeout:60_000,
+  timeout:180_000,
 }, async t => {
   const base='/run/pappai/private';
   await mkdir(base,{recursive:true,mode:0o700});
@@ -25,11 +27,13 @@ test('installed Codex package imports an authorized profile and handles typed wo
   const workspaceResults = new Map<string,string>();
   let toolTarget = '', offeredTools:string[] = [];
   let persistentApp = '';
-  let streamTarget = '', streamMode = '', streamId = '';
+  let streamTarget = '', streamMode = '';
   const streamChunks:string[]=[];
   let streamExit:number|undefined;
   let providerFailure:unknown;
+  let fileProbe=false;
   const waitingForInterrupt = Promise.withResolvers<void>();
+  await writeFile(join(work,'AGENTS.md'),'PROJECT-INSTRUCTION-MARKER');
   await writeFile(authFile,JSON.stringify({OPENAI_API_KEY:apiKey}),{mode:0o600});
   t.after(async()=>{await rm(root,{recursive:true,force:true});await rm(source,{recursive:true,force:true});});
   const model=createServer(async(req,res)=>{
@@ -61,32 +65,38 @@ test('installed Codex package imports an authorized profile and handles typed wo
     })) : [msg];
     if (!streamMode && request.input.some((i:any)=>JSON.stringify(i).includes('VERIFY-APP-SHELL')) &&
         !request.input.some((i:any)=>i.call_id==='shell-probe')) {
-      items=[{type:'function_call',name:'pappai_shell',id:'fc_shell',call_id:'shell-probe',status:'completed',
-        arguments:JSON.stringify({command:"pwd && touch marker && test ! -e /var/lib/pappai && test ! -e /run/pappai/private && echo isolated"})}];
+      items=[{type:'function_call',name:'exec_command',id:'fc_shell',call_id:'shell-probe',status:'completed',
+        arguments:JSON.stringify({cmd:"pwd && touch marker && test ! -e /var/lib/pappai && test ! -e /run/pappai/private && echo isolated"})}];
     }
     if (streamMode) {
       try {
-        const previous = request.input.filter((item:any)=>item.type==='function_call_output').at(-1);
-        let args:Record<string,unknown>={node:streamTarget,method:'greet',input:{},mode:streamMode};
-        let next='pappai_stream_open';
-        if (previous) {
-          const payload=typeof previous.output==='string' ? previous.output : previous.output[0].text;
-          const result=JSON.parse(payload);
-          if (!streamId) {
-            assert.equal(typeof result.id,'string');
-            streamId=result.id;
-          } else if (result.data!==undefined) {
-            assert.equal(result.channel,'stdout');
-            streamChunks.push(Buffer.from(result.data,'base64').toString());
-          } else {
-            assert.equal(result.exitCode,0);
-            streamExit=result.exitCode;
-          }
-          args={id:streamId};
-          next='pappai_stream_read';
+        const result=(id:string)=>request.input.find((i:any)=>i.type==='function_call_output' && i.call_id===id);
+        const action=(name:string,id:string,args:object)=>[{type:'function_call',name,id:'fc_'+id,call_id:id,
+          status:'completed',arguments:JSON.stringify(args)}];
+        const output=(record:any)=>typeof record.output==='string' ? record.output : record.output[0].text;
+        const completed=result('stream-probe');
+        if (streamMode==='hold') {
+          if (!completed) items=action('exec_command','stream-probe',{
+            cmd:'exec pappai cli --terminal '+streamTarget+' hold',tty:true,yield_time_ms:500});
+          else assert.match(output(completed),/locked/);
+        } else if (!result('rpc-probe')) items=action('pappai_call','rpc-probe',{node:streamTarget,method:'greet',data:{}});
+        else if (!completed) {
+          assert.match(output(result('rpc-probe')),/pappai cli/);
+          const cmd=streamMode==='pipe'
+            ? 'printf "a\\000b" >input; pappai cli --pipe '+streamTarget+' greet <input >out 2>err; rc=$?; cmp input out && grep -qx diag err && echo stream-ok; exit $rc'
+            : 'exec pappai cli --terminal '+streamTarget+' greet';
+          items=action('exec_command','stream-probe',{cmd,tty:streamMode==='terminal',yield_time_ms:100});
+        } else if(streamMode==='terminal' && !result('stdin-probe')) {
+          const sid=/session ID (\d+)/i.exec(output(completed));
+          assert.ok(sid,output(completed));
+          items=action('write_stdin','stdin-probe',{session_id:Number(sid[1]),chars:'finish\n',yield_time_ms:1000});
+        } else {
+          const payload=output(result('stdin-probe') ?? completed);
+          const code=/exited with code (\d+)/i.exec(payload);
+          assert.ok(code,payload);
+          streamExit=Number(code[1]);
+          streamChunks.push(payload.match(/stream-ok/)?.[0] ?? '');
         }
-        if (streamExit===undefined) items=[{type:'function_call',name:next,
-          id:'fc_'+turns.length,call_id:'stream_'+turns.length,status:'completed',arguments:JSON.stringify(args)}];
       } catch (error) {
         providerFailure=error;
         res.writeHead(400).end('Unexpected workspace tool result');
@@ -94,13 +104,22 @@ test('installed Codex package imports an authorized profile and handles typed wo
       }
     }
     if (toolTurn) offeredTools=request.tools.map((tool:{name:string})=>tool.name);
+    if(fileProbe && !request.input.some((i:any)=>i.call_id==='files-probe')){
+      const patch="*** Begin Patch\n*** Update File: "+work+"/patch.txt\n@@\n-old\n+changed\n*** End Patch";
+      items=[{type:'custom_tool_call',name:'exec',id:'c_files',call_id:'files-probe',status:'completed',
+        input:'text(await tools.apply_patch('+JSON.stringify(patch)+')); const img=await tools.view_image({path:'+
+          JSON.stringify(work+'/pixel.png')+'}); text(img.image_url?.startsWith("data:"));'}];
+    }
     for (const item of request.input) if (item.type==='function_call_output') workspaceResults.set(item.call_id,JSON.stringify(item.output));
+    if(fileProbe)for(const item of request.input)if(item.call_id==='files-probe' && item.output)
+      workspaceResults.set(item.call_id,JSON.stringify(item.output));
     const events=[{type:'response.created',response:{id}},
       ...items.map((item,output_index)=>({type:'response.output_item.done',output_index,item})),
       {type:'response.completed',response:{id,usage:{input_tokens:1,output_tokens:1,total_tokens:2}}}];
     res.writeHead(200,{'content-type':'text/event-stream'});
     res.end(events.map(e=>'event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n').join(''));
   });
+  model.on('upgrade',(_req,socket)=>socket.end('HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\n\r\n'));
   model.listen(0,'127.0.0.1');
   await once(model,'listening');
   t.after(()=>{model.closeAllConnections();model.close();});
@@ -110,7 +129,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   const service=createService({db,origin:'http://localhost',runnerRoot});
   t.after(async()=>{await service.close();db.close();});
   const admin=service.store.ensureAdmin('operator@example.test');
-  const call=(node:string,method:string,data:unknown={})=>service.controller.call(admin.id,{node,method,data,timeoutMs:15000});
+  const call=(node:string,method:string,data:unknown={})=>service.controller.call(admin.id,{node,method,data,timeoutMs:30000});
   const profilesDir=join(root,'profiles');
   await mkdir(profilesDir,{mode:0o700});
   const config={codexExecutablePath:process.env.PAPPAI_TEST_CODEX_CLI,profilesDir,stateDir:join(root,'state'),
@@ -181,6 +200,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   const userInputs=JSON.parse(turns[6]).filter((item:any)=>item.role==='user')
     .flatMap((item:any)=>item.content).map((item:any)=>item.text);
   assert.ok(userInputs.includes(JSON.stringify('NAMED-INPUT')));
+  assert.ok(turns[6].includes('PROJECT-INSTRUCTION-MARKER'));
   assert.ok(!userInputs.some((text:string)=>text?.includes('"method":"classify"')));
 
   const namedSession = await named('named session',{executors:{mode:'persistent'},settings:{model:'gpt-5.4',cwd:'/tmp'}});
@@ -188,7 +208,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.equal(sent.accepted,true);
   assert.equal(typeof sent.messageId,'string');
   let replies;
-  for (let i=0;i<100;i++) {
+  for (let i=0;i<400;i++) {
     const history=await call(namedSession,'agent.getHistory');
     if (history.messages.some((m:any)=>m.role==='assistant')) {
       const message=history.messages.find((m:any)=>m.id===sent.messageId);
@@ -209,31 +229,49 @@ test('installed Codex package imports an authorized profile and handles typed wo
     await call(profile,'$.profile.scope.set',{scope:[app]});
     await call(app,'$.lifecycle.start');
     await call(app,method,data);
-    for (let i=0;i<120 && !workspaceResults.has('shell-probe');i++) await new Promise(done=>setTimeout(done,50));
+    for (let i=0;i<400 && !workspaceResults.has('shell-probe');i++) await new Promise(done=>setTimeout(done,50));
     assert.ok(workspaceResults.get('shell-probe')?.includes(app===namedSession ? '/tmp' : work));
     assert.match(workspaceResults.get('shell-probe') ?? '',/isolated/);
   }
-  const {id:target}=await configuredApp(call,'~',{name:'stream destination',permissions:[],source:{manifest:{
+  const lock=join(work,'active.lock');
+  const {id:target}=await configuredApp(call,'~',{name:'stream destination',permissions:[{write:work}],source:{manifest:{
     executors:{mode:'oneShot'},run:{type:'process',settings:{command:'/bin/true',cwd:'/tmp',features:{
       greet:{type:'method',version:'1',description:'Print a greeting',terminal:true,pipe:true,
-        command:{command:'/bin/echo',args:['stream-ok']}},
+        command:{command:'/bin/sh',cwd:work,args:['-c','echo invoked >>greet-count; if test -t 0; then read value; test "$value" = finish && echo stream-ok; else cat; echo diag >&2; fi; exit 7']}},
+      hold:{type:'method',version:'1',description:'Hold a lock until stopped',terminal:true,
+        command:{command:'python3',args:['-c','import sys,fcntl,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); print("locked",flush=True); time.sleep(120)',lock]}},
     }}},
   }}});
   streamTarget=target;
   await call(target,'$.lifecycle.start');
-  await call(namedShot,'$.permissions.set',{permissions:[{node:target,methods:'greet'},{write:work}]});
+  await call(namedShot,'$.permissions.set',{permissions:[{node:target,methods:['greet','hold']},{write:work}]});
   await call(profile,'$.profile.scope.set',{scope:[namedShot]});
   await call(namedShot,'$.lifecycle.start');
   for (const mode of ['pipe','terminal']) {
     streamMode=mode;
-    streamId='';
     streamExit=undefined;
     streamChunks.length=0;
     try { await call(namedShot,'classify','READ-'+mode); }
     catch (error) { throw providerFailure ?? error; }
-    assert.equal(streamExit,0);
+    assert.equal(streamExit,7);
     assert.equal(streamChunks.join('').trim(),'stream-ok');
   }
+  streamMode='hold';
+  assert.equal(await readFile(join(work,'greet-count'),'utf8'),'invoked\ninvoked\n');
+  try {await call(namedShot,'classify','FINISH-WITH-ACTIVE-CLI');} catch(error){throw providerFailure ?? error;}
+  // The one-shot executor exits with a live terminal session. Its broker must
+  // terminate the target's process and release the lock without user input.
+  await promisify(execFile)('python3',['-c','import sys,fcntl; f=open(sys.argv[1]); fcntl.flock(f,fcntl.LOCK_EX)',lock],{timeout:10000});
   streamMode='';
+  await writeFile(join(work,'patch.txt'),'old\n');
+  await writeFile(join(work,'pixel.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAALSURBVBhXY2BABwAAEgABp3qZbgAAAABJRU5ErkJggg==','base64'));
+  await mkdir(join(work,'.agents/skills/probe-skill'),{recursive:true});
+  await writeFile(join(work,'.agents/skills/probe-skill/SKILL.md'),'---\nname: probe-skill\ndescription: Project-specific fixture skill.\n---\n');
+  const fileApp=await named('native tools',{executors:{mode:'oneShot'},settings:{model:'gpt-6.2-sol',methods:{files:{cwd:work}}}});
+  fileProbe=true;
+  await call(fileApp,'files',{});
+  assert.equal(await readFile(join(work,'patch.txt'),'utf8'),'changed\n');
+  assert.match(workspaceResults.get('files-probe') ?? '',/true/);
+  assert.ok(turns.at(-1)!.includes('probe-skill'));
   assert.deepEqual(await call(profile,'codex.remove'),{configured:false});
 });

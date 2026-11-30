@@ -10,8 +10,12 @@ For the default name `codex`, PROFILE credentials and persistent conversations r
 
 Prepare a release from the workspace and switch the entrypoint with `$.runners.restart({name,entrypoint})`. The previous package is available for rollback. A package rollback changes runner code only. CLI versions, credentials and stored conversation formats have their own lifecycle. See [installation](install.md) and [runner protocol](registry.md).
 
+## Execution environment
+
+The controller supplies a trusted launcher to runner hosts. The Codex runner uses it to start the installed exec-server inside the APP's bubblewrap namespace. A single-use authenticated loopback connection carries the exec-server protocol over its standard streams. Each turn selects this environment and requests external sandbox enforcement. The control process disables its local execution environment, including when resuming an older thread. Executor shutdown revokes its RPC socket and closes its terminal sessions.
+
 ## Verification
 
-On Alpine Linux x86_64 with Codex CLI 0.170.0, the [end-to-end test](../../../tests/codex-package.test.ts) installs the packaged archive, registers the runner, imports a credentials file accessible to the caller, sets `scope` and invokes APP methods. It checks a one-shot agent's output JSON Schema, restoration of a persistent agent's history after restart, and controller responses to permitted and denied operations.
+On Alpine Linux x86_64 with Codex CLI 0.172.0, the [end-to-end test](../../../tests/codex-package.test.ts) registers the runner, imports an authorized profile and invokes APP methods. It checks one-shot output, persistent history after restart, project instructions, file isolation and nested terminal and binary pipe calls.
 
 In the [session history probe](../../../tests/probes/codex-sessions/README.md), two app-servers shared test Codex credentials and used separate state directories. After container recreation, each resumed its own conversation with its previous context. Even with the other thread's ID, `thread/resume` could not open it. The probe uses a local mock model and API-key authentication. Integration tests separately check that APP commands cannot read the other worker's files directly.
