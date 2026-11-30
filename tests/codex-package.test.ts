@@ -91,11 +91,19 @@ test('installed Codex package imports an authorized profile and handles typed wo
           assert.ok(sid,output(completed));
           items=action('write_stdin','stdin-probe',{session_id:Number(sid[1]),chars:'finish\n',yield_time_ms:1000});
         } else {
-          const payload=output(result('stdin-probe') ?? completed);
+          const polls=request.input.filter((record:any)=>record.type==='function_call_output' &&
+            record.call_id?.startsWith('stream-poll-'));
+          const records=[result('stdin-probe') ?? completed,...polls];
+          const payload=output(records.at(-1));
           const code=/exited with code (\d+)/i.exec(payload);
-          assert.ok(code,payload);
-          streamExit=Number(code[1]);
-          streamChunks.push(payload.match(/stream-ok/)?.[0] ?? '');
+          if (code) {
+            streamExit=Number(code[1]);
+            streamChunks.push(records.map(output).join('').match(/stream-ok/)?.[0] ?? '');
+          } else {
+            const session=/session ID (\d+)/i.exec(payload);
+            assert.ok(session && polls.length<10,payload);
+            items=action('write_stdin','stream-poll-'+polls.length,{session_id:Number(session[1]),chars:'',yield_time_ms:1000});
+          }
         }
       } catch (error) {
         providerFailure=error;
