@@ -142,7 +142,7 @@ export class RunnerRegistry extends EventEmitter {
     return this.entries().filter(entry=>this.available(entry.name)).flatMap(({name})=>{
       const contract=this.contracts.get(name);
       const schema=name==='process' ? processRunConfigurationSchema : contract?.runConfigurationSchema;
-      return schema ? [{name,schema,persistentFeatures:contract?.persistentFeatures,conditionalPersistentFeatures:contract?.conditionalPersistentFeatures,kind:contract?.kind}] : [];
+      return schema ? [{name,schema,appMethods:Object.fromEntries(contract?.appMethods ?? []),persistentFeatures:contract?.persistentFeatures,conditionalPersistentFeatures:contract?.conditionalPersistentFeatures,kind:contract?.kind}] : [];
     });
   }
   available(name:string) { return this.hosts.has(name) && !this.busy.has(name); }
@@ -233,6 +233,12 @@ export class RunnerRegistry extends EventEmitter {
     for (const [name,contract] of this.contracts) if (!this.busy.has(name))
       for (const [method,feature] of contract.methods) methods.set('runners.'+name+'.'+method,feature);
     return methods;
+  }
+  hasAppMethod(name:string,method:string) { return this.contracts.get(name)?.appMethods.has(method) ?? false; }
+  async appCall(name:string,appId:string,method:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number) {
+    const host=this.hosts.get(name);
+    if (!host || !this.available(name) || !this.hasAppMethod(name,method)) throw Error('Runner APP method unavailable');
+    return host.adminCall('@app.call',{appId,method,data},signal,timeoutMs);
   }
   async workspaceCall(actor:string,method:string,data:unknown,signal?:AbortSignal,timeoutMs=600_000) {
     if ((actor!=='~' && this.store.get(actor)?.type!=='user') || !this.store.isAdmin(actor) || !this.store.allows(actor,'~',method,data)) throw Error('Permission denied');
