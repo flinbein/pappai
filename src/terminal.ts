@@ -28,7 +28,7 @@ type SessionUser = (req: IncomingMessage, touch?: boolean, expectedBrowserSessio
 const validDimension = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 1000;
 export type TerminalView = FileView;
 type CliAction = {files: string[]; argv: string[]; env?: Record<string,string>; node?:string; calls?:string[];template?:boolean};
-type CodexTerminal = {admin:boolean;binary:string;bootstrap:string;socket:string;close():void};
+type CodexTerminal = {admin:boolean;binary:string;bootstrap:string;codeModeHost:string;socket:string;close():void};
 export type TerminalHooks = {
   watchStream?(check:()=>void):()=>void;
   track?(stream:MethodStream,node:string,method:string):void;
@@ -501,7 +501,7 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
     } else if (context.mounted?.privateTmp) view.privateTmp = context.mounted.privateTmp;
     if (codex && !codex.admin) {
       codexHome=mkdtempSync('/run/pappai-codex-home-');
-      for (const file of [codex.binary,codex.bootstrap]) fds.push(openRegularFile(file,'read'));
+      for (const file of [codex.binary,codex.bootstrap,codex.codeModeHost]) fds.push(openRegularFile(file,'read'));
     }
     if (action) {
       if (!sandbox || !Array.isArray(action.files) || action.files.length > 64) throw Error('Invalid terminal CLI files');

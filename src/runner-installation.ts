@@ -1,5 +1,5 @@
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { compilePolicySchema } from './policy-schema.ts';
 
 export function installationDirectory(root:string,name:string) {
@@ -128,14 +128,16 @@ export function codexTerminalPlan(entrypoint:string,reply:unknown,session:string
   const readonly=readOnlyMountChecker();
   const protectedPath=(path:string)=>path.startsWith('/run/pappai/private/') || readonly(path);
   if (!protectedPath(entrypoint)) throw Error('Untrusted terminal installation');
-  const {binary,bootstrap,socket}=reply;
+  const {binary,bootstrap,codeModeHost,socket}=reply;
   const artifact=(path:unknown):path is string => typeof path==='string' && isAbsolute(path) &&
     realpathSync(path)===path && lstatSync(path).isFile() && protectedPath(path);
-  if (!artifact(binary) || !artifact(bootstrap) || basename(bootstrap)!=='terminal-bootstrap.mjs')
+  if (!artifact(binary) || !artifact(bootstrap) || basename(bootstrap)!=='terminal-bootstrap.mjs' ||
+      !artifact(codeModeHost) || codeModeHost!==join(dirname(binary),'codex-code-mode-host'))
     throw Error('Untrusted terminal executable');
   accessSync(binary,constants.X_OK);
+  accessSync(codeModeHost,constants.X_OK);
   if (typeof socket!=='string' || socket!=='/run/pappai/private/terminals/'+session+'/model.sock' ||
       realpathSync(socket)!==socket || !lstatSync(socket).isSocket())
     throw Error('Invalid terminal model socket');
-  return {binary,bootstrap,socket};
+  return {binary,bootstrap,codeModeHost,socket};
 }

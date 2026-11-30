@@ -8,11 +8,18 @@ async function serveModel() {
     for await (const chunk of req) chunks.push(chunk);
     if (req.url !== '/v1/responses' || req.headers.authorization !== 'Bearer panel-test-only') return res.writeHead(401).end();
     const received = JSON.parse(Buffer.concat(chunks).toString());
-    const text = JSON.stringify(received.input).includes('panel greeting') ? 'panel reply' : 'unexpected input';
+    const input = JSON.stringify(received.input);
+    const text = input.includes('terminal greeting') ? 'TUI_FIXTURE_OK' : input.includes('panel greeting') ? 'panel reply' : 'unexpected input';
     const item = {type:'message',role:'assistant',status:'completed',id:'msg1',content:[{type:'output_text',text,annotations:[]}]};
-    const events = [{type:'response.created',response:{id:'response1'}},
+    const response={id:'resp_panel',object:'response',model:received.model,created_at:1};
+    const events = [{type:'response.created',response:{...response,status:'in_progress',output:[]}},
+      {type:'response.output_item.added',output_index:0,item:{...item,status:'in_progress',content:[]}},
+      {type:'response.content_part.added',item_id:item.id,output_index:0,content_index:0,part:{...item.content[0],text:''}},
+      {type:'response.output_text.delta',item_id:item.id,output_index:0,content_index:0,delta:text},
+      {type:'response.output_text.done',item_id:item.id,output_index:0,content_index:0,text},
+      {type:'response.content_part.done',item_id:item.id,output_index:0,content_index:0,part:item.content[0]},
       {type:'response.output_item.done',output_index:0,item},
-      {type:'response.completed',response:{id:'response1',usage:{input_tokens:1,output_tokens:1,total_tokens:2}}}];
+      {type:'response.completed',response:{...response,status:'completed',output:[item],usage:{input_tokens:1,output_tokens:1,total_tokens:2}}}];
     res.writeHead(200,{'content-type':'text/event-stream'});
     res.end(events.map(e => 'event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n').join(''));
   }).listen(19871,'127.0.0.1');
@@ -28,7 +35,9 @@ export async function exerciseRunnerInstaller(page, exec, detached, codex, captu
     ? 'process.env.PAPPAI_RUNNER_CONFIG = ' + JSON.stringify(JSON.stringify({
       profilesDir:'/run/pappai/private/profiles', stateDir:'/run/pappai/private/state',
       codexExecutablePath:'/code-dist/bin/codex', modelBaseUrl:'http://127.0.0.1:19871/v1',
-    })) + ';\nawait import("/installed/node_modules/@flinbein/pappai-runner-codex/src/index.mjs");'
+    })) + ';\n' +
+      'import {existsSync,symlinkSync} from "node:fs"; const deps=new URL("./runner/node_modules",import.meta.url); ' +
+      'if (!existsSync(deps)) symlinkSync("/installed/node_modules",deps); await import("./runner/src/index.mjs");'
     : `process.on('message', ({type, id, method, data}) => {
         if (type === 'close') process.disconnect();
         if (type === 'runnerCall') {
@@ -44,6 +53,10 @@ export async function exerciseRunnerInstaller(page, exec, detached, codex, captu
   const manifest = {name:pkg,version:'1.0.0',main:'fixture.mjs'};
   write(dir+'/package/package.json',JSON.stringify(manifest));
   write(dir+'/package/fixture.mjs',source);
+  if (codex) {
+    exec('mkdir','-p',dir+'/package/runner');
+    exec('cp','-a','/installed/node_modules/@flinbein/pappai-runner-codex/.',dir+'/package/runner/');
+  }
   exec('tar','czf',dir+'/fixture.tgz','-C',dir,'package');
   write(dir+'/'+pkg,JSON.stringify({name:pkg,'dist-tags':{latest:'1.0.0'},
     versions:{'1.0.0':{...manifest,dist:{tarball:registry+'/fixture.tgz'}}}}));
@@ -85,10 +98,14 @@ export async function exerciseRunnerInstaller(page, exec, detached, codex, captu
   console.log('PASS: npm wizard, PTY result, stored entrypoint and workspace runner method '+method);
 }
 
-export async function exerciseCodexPanel(page, exec, detached) {
+export function startModelFixture(exec,detached) {
   exec('mkdir','-p','-m','700','/run/pappai/private/profiles','/run/pappai/private/state');
   exec('node','-e',"require('fs').writeFileSync('/tmp/panel-auth.json',JSON.stringify({OPENAI_API_KEY:'panel-test-only'}),{mode:0o600})");
   detached('node','-e','('+serveModel.toString()+')()');
+}
+
+export async function exerciseCodexPanel(page, exec, detached) {
+  startModelFixture(exec,detached);
   const click = id => page.locator('#'+id).click();
   const fill = (id,value) => page.locator('#'+id).fill(value);
   const chooseNode = name => page.locator('#nodes').getByRole('button',{name,exact:true}).click();
@@ -112,6 +129,7 @@ export async function exerciseCodexPanel(page, exec, detached) {
   await page.locator('#app-profile button').click();
   await page.locator('#manifest-details summary').click();
   await page.locator('[data-action="template/codex/persistentAgent"]').click();
+  await page.getByRole('textbox',{name:'Working directory'}).fill('/workspace');
   await click('app-save');
   await page.locator('#app-feedback').getByText('Manifest saved.',{exact:true}).waitFor();
   await chooseNode('Panel profile');
@@ -156,4 +174,37 @@ export async function exerciseCodexPanel(page, exec, detached) {
   await click('show-chat');
   if (process.env.PAPPAI_BROWSER_SCREENSHOT) await page.screenshot({path:process.env.PAPPAI_BROWSER_SCREENSHOT});
   console.log('PASS: browser runner registration, TEAM, PROFILE import and scope, persistent Codex APP, message and history');
+  return profile;
+}
+
+export async function exerciseProfileTerminal(page, profile, administrator=false) {
+  await page.goto(new URL('/nodes/'+profile+'/methods/codex.terminal',page.url()).href);
+  const start=page.locator('#start-terminal:visible');
+  try {
+    await start.waitFor({timeout:20000});
+    assert.equal(await start.textContent(),'Start');
+    await start.click();
+  } catch(error) {
+    throw Error('PROFILE launch form '+page.url()+' '+(await page.locator('body').innerText()).slice(-3000),{cause:error});
+  }
+  const screen = page.locator('.terminal-frame:not([hidden]) .xterm-rows');
+  const input = page.locator('.terminal-frame:not([hidden]) .xterm-helper-textarea');
+  try {
+    const restricted=screen.getByText(/Open restricted/i).first();
+    await input.focus();
+    if (administrator) {
+      await restricted.waitFor({timeout:45000});
+      await page.keyboard.press('Enter');
+      await screen.getByText(/YOLO mode/i).first().waitFor({timeout:45000});
+    } else await screen.getByText(/OpenAI Codex/i).first().waitFor({timeout:45000});
+    await page.keyboard.type('terminal greeting',{delay:65});
+    await screen.getByText(/terminal greeting/).first().waitFor();
+    await new Promise(resolve=>setTimeout(resolve,700)); // A rapid paste followed by Enter inserts a newline in the native TUI.
+    await page.keyboard.press('Enter');
+    await screen.getByText(/TUI_FIXTURE_OK/).first().waitFor({timeout:60000});
+  } catch (error) {
+    throw new Error('Disposable PROFILE terminal: '+(await screen.allTextContents()).join('').slice(-3000),{cause:error});
+  }
+  const tab = page.locator('.terminal-tab[data-terminal][aria-selected=true]');
+  await page.locator('[data-close-terminal="'+await tab.getAttribute('data-terminal')+'"]').click();
 }
