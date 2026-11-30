@@ -59,6 +59,8 @@ The PROFILE selects the authorization the APP can use. The APP's effective permi
 
 ## Working directory and shell commands
 
+Each Codex APP executor can read its own generated images at the path returned by image generation. To keep an image after the executor stops, copy it to a writable workspace directory. In a chat reply, use Markdown such as `![Blue die](/workspace/dice.png)` to show the saved image. The viewer needs read permission for that file. Requests delivered through another channel follow the APP instructions for that channel.
+
 For inline manifests set an absolute working directory on each launch: on persistent settings, on each task method, and on the incoming event handler if enabled. A file manifest can use paths relative to its directory and defaults to that directory. The APP needs access to the directory.
 
 The runner connects Codex to a dedicated exec-server inside the APP sandbox. Native shell, file editing (when supported by the model), image viewing and project instruction discovery use the selected working directory and the APP's file permissions. The model connection and conversation state belong to a separate control process. Custom model endpoints can use WebSocket transport independently of the APP network permission.

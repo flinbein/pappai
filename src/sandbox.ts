@@ -156,7 +156,10 @@ function buildSandboxArgs(job: SandboxJob, terminal?: TerminalMounts): string[] 
   }
   for (const dir of maskedDirs) args.push('--remount-ro',dir);
   for (const mount of job.runtimeMounts ?? []) {
-    if (!['/run/pappai/http','/run/pappai/files','/run/pappai/terminal.sock','/run/pappai/exec-server'].includes(mount.target) ||
+    const generatedImages = mount.target === '/state/codex/generated_images' && mount.readonly &&
+      mount.source.startsWith('/run/pappai/private/') && /\/run-[a-zA-Z0-9]{6}\/generated_images$/.test(mount.source) &&
+      lstatSync(mount.source).isDirectory();
+    if ((!generatedImages && !['/run/pappai/http','/run/pappai/files','/run/pappai/terminal.sock','/run/pappai/exec-server'].includes(mount.target)) ||
       !isAbsolute(mount.source) || realpathSync(mount.source)!==mount.source) throw Error('Invalid runtime mount');
     args.push(mount.readonly?'--ro-bind':'--bind',mount.source,mount.target);
   }
