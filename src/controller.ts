@@ -1,4 +1,5 @@
 import { callerFileView, type FileView } from './file-delegations.ts';
+import { checkAppDirectory, runAppShell } from './app-shell.ts';
 import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import { MethodStream,packet } from './method-stream.ts';
@@ -20,7 +21,7 @@ type Pending = {
 };
 type Worker = {
   id:string; appId:string; profileId?:string; profileMcpNetwork?:boolean; runnerType:string; persistent:boolean; started:boolean;
-  retiring:boolean; profileRevoked?:boolean; stopRequested?:boolean; writing?:string; calls:Set<string>; requests:number; abort:AbortController;
+  shellCwd?:string; retiring:boolean; profileRevoked?:boolean; stopRequested?:boolean; writing?:string; calls:Set<string>; requests:number; abort:AbortController;
   chatControls?:boolean; chatSender?:string; steering?:string; steerDeclined?:boolean;
   idleTimeoutMs?:number|null; idle?:NodeJS.Timeout; first?:Work; maxRestarts:number;
 };
@@ -521,6 +522,15 @@ export class Controller {
           sandbox:this.store.sandbox(appId),maxLifetimeMs:config.maxLifetimeMs};
         if (this.hooks.launchSettings)
           job.settings=this.hooks.launchSettings(appId,config.runnerType,{input:item.data,caller:item.from},item.method);
+        if (this.hooks.isCodex?.(config.runnerType)) {
+          const handler=item.method ? (job.settings.methods as any)?.[item.method] : job.settings.events as any;
+          const cwd=handler?.cwd ?? job.settings.cwd;
+          if (typeof cwd==='string') {
+            if (cwd!=='/' && !this.store.allowsFile(appId,cwd)) throw Error('APP working directory is unavailable');
+            if (process.platform==='linux') checkAppDirectory(appId,cwd);
+            worker.shellCwd=cwd;
+          }
+        }
         const secrets=this.hooks.diagnosticSecrets?.(appId);
         if (secrets?.length) {
           this.diagnosticSecrets.set(worker.id,secrets);
@@ -685,6 +695,15 @@ export class Controller {
       if (worker.profileId) this.store.profileFor(this.store.get(appId)!);
       let result;
       switch (method) {
+        case 'shell': {
+          if (!worker.shellCwd || worker.retiring || worker.requests>8) throw Error('APP shell unavailable');
+          const mounted=this.hooks.executorView?.(workerId);
+          const view=this.store.fileSnapshot(appId,undefined,mounted?.sandbox);
+          if (!view.sandbox || (worker.shellCwd!=='/' && !view.allows(worker.shellCwd)))
+            throw Error('APP working directory unavailable');
+          result=await runAppShell(appId,view.sandbox,worker.shellCwd,params?.command,worker.abort.signal);
+          break;
+        }
         case 'me': {
           const {id, parentId, type, name} = this.store.get(appId)!;
           result = {id, parentId, type, name};

@@ -1,5 +1,7 @@
 # Make your first method call
 
+Before starting, copy the bundled example into the workspace from an administrator terminal with `cp -R /opt/pappai/examples/extract-text /workspace/extract-text` on a fresh installation.
+
 You need Docker with Linux containers, Compose and a browser with passkey support. Run these commands from the repository root.
 
 ```sh
@@ -19,7 +21,7 @@ Open **RPC console** in the panel menu, choose `call` and send the following req
 }
 ```
 
-Use the returned APP ID to call `$.permissions.set` with `{"permissions":[{"read":"/opt/pappai/examples/extract-text"}]}`. Then install its manifest:
+Use the returned APP ID to call `$.permissions.set` with `{"permissions":[{"read":"/workspace/extract-text"}]}`. Then install its manifest:
 
 ```json
 {
@@ -28,7 +30,7 @@ Use the returned APP ID to call `$.permissions.set` with `{"permissions":[{"read
   "data": {
     "source": {"manifest": {
       "run": {"type":"process","settings":{
-        "cwd":"/opt/pappai/examples/extract-text","command":"node","args":["extract.cjs"],
+        "cwd":"/workspace/extract-text","command":"node","args":["extract.cjs"],
         "features":{"message.extractText":{"type":"method","description":"Trim leading and trailing whitespace","version":"1","schema":{
           "input":{"type":"object","required":["text"],"properties":{"text":{"type":"string"}},"additionalProperties":false},
           "output":{"type":"string"}

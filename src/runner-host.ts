@@ -1,8 +1,8 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { Writable, Readable } from 'node:stream';
+import type { ChildProcess } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { createInterface } from 'node:readline';
 import type { Assignment, InputRecord, ProcessSettings } from './runner.ts';
-import { sandboxArgs } from './sandbox.ts';
+import { spawnAppCommand } from './sandbox.ts';
 
 type Worker = {
   appId: string; id: string; child: ChildProcess; executablePid?: number;
@@ -125,17 +125,7 @@ function readReplies(worker: Worker) {
 function dispatch(job: Assignment<ProcessSettings>) {
   const {appId, id, settings} = job;
   if (closing || workers.has(id)) throw new Error('runner cannot accept assignment');
-  let child: ChildProcess;
-  let options: string[] | undefined;
-  if (job.sandbox === null) {
-    const env = {PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...settings.env};
-    child = spawn(settings.command, settings.args ?? [], {cwd: settings.cwd, env, stdio: 'pipe', windowsHide: true});
-  } else {
-    options = sandboxArgs(job);
-    child = spawn('/usr/bin/bwrap', ['--args', '3', '--', settings.command, ...(settings.args ?? [])], {
-      stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'], env: {PATH: '/usr/bin:/bin'},
-    });
-  }
+  const child=spawnAppCommand(job,true);
   const worker: Worker = {appId, id, child, persistent:job.mode === 'persistent',eventInput:settings.eventInput===true,
     holdFirst:job.holdFirst === true,requests:new Set()};
   workers.set(id, worker);
@@ -144,12 +134,7 @@ function dispatch(job: Assignment<ProcessSettings>) {
     if (!child.pid) worker.startFailed = true;
   });
   let sandboxReportedExit = false;
-  if (options) {
-    // Keep the workload's environment off the command line and out of the
-    // privileged bwrap process's environment. bwrap reads these from a private fd.
-    const configuration = child.stdio[3] as Writable;
-    configuration.on('error', () => {});
-    configuration.end(Buffer.from(options.join('\0') + '\0'));
+  {
     const status = createInterface({input: child.stdio[4] as Readable});
     status.on('line', (line: string) => {
       try {
@@ -179,7 +164,6 @@ function dispatch(job: Assignment<ProcessSettings>) {
     }, job.maxLifetimeMs);
   });
   child.once('exit', () => {
-    // Trusted, unsandboxed descendants may inherit pipes and keep them open.
     // The worker slot belongs to the main process; allow its buffered reply to drain.
     const drain = setTimeout(() => {
       child.stdout!.destroy(); child.stderr!.destroy();
@@ -193,7 +177,7 @@ function dispatch(job: Assignment<ProcessSettings>) {
     clearTimeout(worker.killTimer);
     workers.delete(id);
     if (code !== 0) {
-      if (options && !sandboxReportedExit && !worker.stopped) worker.startFailed = true;
+      if (!sandboxReportedExit && !worker.stopped) worker.startFailed = true;
       worker.issue ??= 'executor exited: ' + (signame ?? code);
       if (diagnostic) process.stderr.write(`[process ${appId}] ${diagnostic}\n`);
     }

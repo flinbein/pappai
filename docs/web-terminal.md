@@ -51,3 +51,5 @@ Keep files that must survive container replacement on a mounted persistent volum
 Call `$.user.env.list({})` on the USER to read terminal defaults. Call `$.user.env.set({"key":"HOME","value":"/workspace/ivan"})` to set a variable. Set its value to null to remove it. The ordinary method permission controls delegation. Granting write access lets the caller influence future programs run with the target USER's permissions.
 
 New ordinary terminals inherit these values. Explicit launch values take precedence. An accessible absolute HOME is used as the initial directory. APP executors and method terminals have their own environments. Names starting with `PAPPAI_` are reserved.
+
+User environment defaults apply only to sandboxed terminals. An unsandboxed administrator terminal uses the explicit environment supplied at launch.

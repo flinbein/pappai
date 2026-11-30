@@ -1,6 +1,6 @@
 # Runner registry
 
-Manage runners through workspace methods (`node: "~"`). The caller must be a working APP or USER with an unrestricted permission chain and a permit for the method on the workspace. Runner code executes with the controller's privileges. Install only trusted modules and keep their files accessible after container restarts.
+Manage runners through workspace methods (`node: "~"`). Installation changes require an administrator USER or local workspace administrator. A fully trusted APP may list installations. Runner code executes with the controller's privileges. Install only trusted modules and keep their files accessible after container restarts.
 
 | Method | Result |
 |---|---|

@@ -1,5 +1,7 @@
 # A persistent APP with a public webhook
 
+Before starting, copy the bundled example into the workspace from an administrator terminal with `cp -R /opt/pappai/examples/webhook /workspace/webhook` on a fresh installation.
+
 The Linux image includes a [webhook example](../examples/webhook/webhook.mjs) and its [file manifest](../examples/webhook/pappai-manifest.json). The process receives HTTP over a private Unix socket and checks a request secret. Incoming requests require `http:true`. Outbound connections require a separate `network:true` permission.
 
 Set `PAPPAI_APP_HOST_TEMPLATE` on the controller, for example `{name}.apps.example.org`. Configure DNS, TLS and original Host forwarding on the reverse proxy for those names. The panel uses its own host from `PAPPAI_ORIGIN`.
@@ -14,7 +16,7 @@ Create it with `$.children.createApp({"name":"Webhook"})` on the parent. Call th
 {
   "permissions": [
     {
-      "read": "/opt/pappai/examples/webhook",
+      "read": "/workspace/webhook",
       "http": true
     },
     {
@@ -46,7 +48,7 @@ Create it with `$.children.createApp({"name":"Webhook"})` on the parent. Call th
 ```json
 {
   "source": {
-    "file": "/opt/pappai/examples/webhook/pappai-manifest.json",
+    "file": "/workspace/webhook/pappai-manifest.json",
     "override": {
       "run": {
         "settings": {

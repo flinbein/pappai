@@ -2,7 +2,7 @@
   "run": {
     "type": "process",
     "settings": {
-      "cwd": "/opt/pappai/examples/extract-text",
+      "cwd": ".",
       "command": "node",
       "args": ["extract.cjs"],
       "features": {

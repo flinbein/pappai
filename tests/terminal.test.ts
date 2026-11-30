@@ -81,7 +81,12 @@ test('terminal upgrade checks origin, host and session; Linux bridge provides a 
     const modes: [string, boolean, boolean][] = [];
     if (process.platform === 'linux' && process.getuid?.() === 0) modes.push(['test=admin', false, false]);
     if (bwrap) modes.push(['test=session', false, true], ['test=admin', true, true]);
+    store.manage(admin.id,admin.id,'$.user.env.set',{key:'ENV_TEST_MARKER',value:'configured'});
     for (const [cookie, force, sandboxed] of modes) {
+      if (cookie==='test=admin') {
+        const env=await manual(`/bin/sh -c 'echo "\${ENV_TEST_MARKER:-absent}"'`,cookie,force);
+        assert.equal(env.messages.slice(1,-1).join('').trim(),sandboxed ? 'configured' : 'absent');
+      }
       const size = await manual('stty size', cookie, force, {cols: 101, rows: 38});
       assert.deepEqual(size.messages, [{started: true, program: 'stty', sandboxed}, '38 101\r\n', {exitCode: 0}]);
       const run = await manual(`printf '%s' '$(echo expanded) {"exitCode":42}'`, cookie, force);

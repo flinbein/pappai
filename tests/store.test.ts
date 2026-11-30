@@ -79,21 +79,23 @@ test('sandbox intersects path and network grants, null on a restricted branch is
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   const store = new Store(db);
   const team = store.create('~', 'team', { name: 'outer', permissions: [
-    {read:'/data/in', write:'/data/out', network:true, deny:false}
+    {read:'/workspace/data/in', write:'/workspace/data/out', network:true, deny:false}
   ] });
   const app = store.create(team.id,'app',{name:'inner', manifest:{}, permissions:[
-    {network:true, deny:true}, {network:true, write:['/data', '/extra']}
+    {network:true, deny:true}, {network:true, write:['/workspace/data', '/extra']}
   ]});
   const effective = store.sandbox(app.id);
   assert.ok(effective);
   assert.equal(effective.network,false);
-  assert.deepEqual(effective.read,['/data/in']);
-  assert.deepEqual(effective.write,['/data/out']);
+  assert.deepEqual(effective.read,['/workspace/data/in']);
+  assert.deepEqual(effective.write,['/workspace/data/out']);
   const inherited = store.create(team.id,'app',{name:'inherited', permissions:null, manifest:{}});
   assert.equal(store.isAdmin(inherited.id),false);
   assert.equal(store.sandbox(inherited.id)?.network,true);
   const full = store.create('~','app',{name:'full', permissions:null, manifest:{}});
-  assert.equal(store.sandbox(full.id),null);
+  assert.deepEqual(store.sandbox(full.id),{read:[],write:['/workspace'],network:true});
+  assert.equal(store.allowsFile(full.id,'/var/lib/pappai/workspace.sqlite'),false);
+  assert.equal(store.allowsFile(full.id,'/usr/bin',true),false);
   const limited = store.create('~','app',{name:'limited', manifest:{}});
   assert.deepEqual(store.sandbox(limited.id),{read:[],write:[],network:false});
 });
@@ -108,9 +110,9 @@ test('malformed rules and invalid filesystem paths are rejected before use', (t)
   ]) {
     assert.throws(() => store.create('~','app',{name:'bad',manifest:{},permissions:[rule]}));
   }
-  const app = store.create('~','app',{name:'example',manifest:{},permissions:[{read:'/data/secret',deny:true},{write:'/data'}]});
-  assert.equal(store.allowsFile(app.id,'/data/public',true),true);
-  assert.equal(store.allowsFile(app.id,'/data/secret/x'),false);
+  const app = store.create('~','app',{name:'example',manifest:{},permissions:[{read:'/workspace/data/secret',deny:true},{write:'/workspace/data'}]});
+  assert.equal(store.allowsFile(app.id,'/workspace/data/public',true),true);
+  assert.equal(store.allowsFile(app.id,'/workspace/data/secret/x'),false);
 });
 
 test('membership composes grants through the TEAM and preserves restrictions on the member', t=>{
@@ -164,7 +166,7 @@ test('TEAM defaults delegate creation on the team and node management below it',
   assert.equal(store.hasHttp(user.id),false);
   assert.equal(store.allowsFile(user.id,'/private/report'),false);
   assert.equal(store.sandbox(user.id)?.network,false);
-  for (const permissions of [null,[],[{read:'/data'}]]) {
+  for (const permissions of [null,[],[{read:'/workspace/data'}]]) {
     assert.deepEqual(store.create('~','team',{name:'custom',permissions}).permissions,permissions);
   }
 });

@@ -15,7 +15,7 @@ test('profile membership gates launch while ordinary capabilities and files use 
   const admin=store.ensureAdmin('profiles@example.test');
   const call=(actor,node,method,data={})=>controller.call(actor,{node,method,data,timeoutMs:3000});
   const {id:profile}=await call(admin.id,'~','$.children.createProfile',{name:'limited'});
-  await call(admin.id,profile,'$.permissions.set',{permissions:[{methods:'echo',read:'/work'}]});
+  await call(admin.id,profile,'$.permissions.set',{permissions:[{methods:'echo',read:'/workspace/work'}]});
   const manifest={run:{type:'process',settings:{command:'echo',cwd:process.cwd(),features:{
     echo:{type:'method',version:'1',description:'example'}}}},executors:{mode:'oneShot'}};
   const {id:app}=await configuredApp((n,m,d)=>call(admin.id,n,m,d),'~',{name:'actor',permissions:null,profile,source:{manifest}});
@@ -33,15 +33,15 @@ test('profile membership gates launch while ordinary capabilities and files use 
   assert.equal(store.allowsEvent(app,admin.id,'notice'),true);
   assert.equal(store.allowsDelivery(app,admin.id),true);
   assert.ok(store.visible(app).some(entry=>entry.id===admin.id));
-  assert.equal(store.allowsFile(app,'/work/file'),true);
-  assert.equal(store.allowsFile(app,'/work/file',true),true);
-  assert.equal(store.sandbox(app),null);
-  await call(admin.id,app,'$.permissions.set',{permissions:[{methods:'other',write:'/app-only',network:true}]});
+  assert.equal(store.allowsFile(app,'/workspace/work/file'),true);
+  assert.equal(store.allowsFile(app,'/workspace/work/file',true),true);
+  assert.deepEqual(store.sandbox(app),{read:[],write:['/workspace'],network:true});
+  await call(admin.id,app,'$.permissions.set',{permissions:[{methods:'other',write:'/workspace/app-only',network:true}]});
   assert.equal(store.isAdmin(app),false);
   assert.equal(store.allows(app,app,'echo'),false);
-  assert.equal(store.allowsFile(app,'/work/file'),false);
-  assert.equal(store.fileSnapshot(app).allows('/app-only/file',true),true);
-  assert.deepEqual(store.sandbox(app),{read:[],write:['/app-only'],network:true});
+  assert.equal(store.allowsFile(app,'/workspace/work/file'),false);
+  assert.equal(store.fileSnapshot(app).allows('/workspace/app-only/file',true),true);
+  assert.deepEqual(store.sandbox(app),{read:[],write:['/workspace/app-only'],network:true});
   await call(admin.id,app,'$.app.manifest.set',{source:{manifest}});
   assert.equal(store.get(app).profile,profile);
   const reopened=new Store(db);
@@ -109,7 +109,7 @@ test('profile HTTP MCP uses both network permits and revalidates running assignm
   };
   const denied=await go(agent.id);
   assert.equal(denied.profileMcpNetwork,false);
-  assert.equal(denied.sandbox,null);
+  assert.deepEqual(denied.sandbox,{read:[],write:['/workspace'],network:true});
   assert.deepEqual(denied.settings.mcp.servers,servers);
   assert.deepEqual(denied.settings.mcp.profile ?? [],[]);
   runner.emit('exit',denied);

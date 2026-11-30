@@ -58,7 +58,7 @@ test('one-shot event command reads one complete record through EOF and may write
   t.after(()=>runner.close());
   const exit=once(runner,'exit');
   const code="let input='';process.stdin.on('data',b=>input+=b);process.stdin.on('end',()=>{const r=JSON.parse(input);console.log('done');if(r.from!=='src'||r.event!=='changed'||r.data!==17||r.subscription!=='rule')process.exitCode=1})";
-  runner.dispatch({id:'event',appId:'app',from:'src',event:'changed',subscription:'rule',data:17,mode:'oneShot',sandbox:null,
-    settings:{eventInput:true,command:process.execPath,args:['-e',code],cwd:process.cwd()}});
+  runner.dispatch({id:'event',appId:'app',from:'src',event:'changed',subscription:'rule',data:17,mode:'oneShot',sandbox:{read:[],write:[],network:false},
+    settings:{eventInput:true,command:process.execPath,args:['-e',code],cwd:'/tmp'}});
   assert.deepEqual((await exit)[0],{id:'event',appId:'app'});
 });

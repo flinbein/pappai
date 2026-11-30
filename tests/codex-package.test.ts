@@ -18,6 +18,8 @@ test('installed Codex package imports an authorized profile and handles typed wo
   const root=await mkdtemp(join(base,'pappai-integration-'));
   const source=await mkdtemp('/tmp/pappai-profile-source-');
   const authFile=join(source,'auth.json');
+  const work=await mkdtemp('/workspace/codex-test-');
+  t.after(()=>rm(work,{recursive:true,force:true}));
   const apiKey='synthetic-e2e-only';
   const turns:string[]=[];
   const workspaceResults = new Map<string,string>();
@@ -57,6 +59,11 @@ test('installed Codex package imports an authorized profile and handles typed wo
       type:'function_call',name,call_id:'workspace_'+index,id:'fc_'+index,status:'completed',
       arguments:JSON.stringify(args),
     })) : [msg];
+    if (!streamMode && request.input.some((i:any)=>JSON.stringify(i).includes('VERIFY-APP-SHELL')) &&
+        !request.input.some((i:any)=>i.call_id==='shell-probe')) {
+      items=[{type:'function_call',name:'pappai_shell',id:'fc_shell',call_id:'shell-probe',status:'completed',
+        arguments:JSON.stringify({command:"pwd && touch marker && test ! -e /var/lib/pappai && test ! -e /run/pappai/private && echo isolated"})}];
+    }
     if (streamMode) {
       try {
         const previous = request.input.filter((item:any)=>item.type==='function_call_output').at(-1);
@@ -117,7 +124,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.deepEqual(await call(profile,'codex.setup',{authFile}),{configured:true});
   for (const mode of ['oneShot','persistent']) {
     const {id:app}=await configuredApp(call,'~',{name:mode,profile,permissions:[],source:{manifest:{
-      executors:{mode},run:{type:'codex',settings:{model:'gpt-5.4',features:{
+      executors:{mode},run:{type:'codex',settings:{cwd:'/tmp',model:'gpt-5.4',features:{
         'agent.execute':{type:'method',description:'Count turns',version:'1',schema:{output:{type:'integer'}}},
         ...(mode==='persistent' && {
           'agent.getHistory':{type:'method',description:'Read conversation messages',version:'1'},
@@ -140,7 +147,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   }
   assert.equal(turns.length,3);
   const createApp = (name:string,permissions:unknown[])=>configuredApp(call,'~',{name,profile,permissions,source:{manifest:{
-    executors:{mode:'oneShot'},run:{type:'codex',settings:{model:'gpt-5.4',features:{
+    executors:{mode:'oneShot'},run:{type:'codex',settings:{cwd:'/tmp',model:'gpt-5.4',features:{
       execute:{type:'method',description:'Check visible workspace state',version:'1',schema:{output:{type:'integer'}}}}}}}}});
   toolTarget=(await createApp('inspectee',[])).id;
   const {id:inspector}=await createApp('inspector',[{node:toolTarget,methods:'$.lifecycle.get',discover:true}]);
@@ -161,14 +168,14 @@ test('installed Codex package imports an authorized profile and handles typed wo
   await interrupted;
   assert.equal(turns.length,6);
   const named = async (name:string, variant:unknown) => {
-    const {id} = await configuredApp(call,'~',{name,profile,permissions:[],
+    const {id} = await configuredApp(call,'~',{name,profile,permissions:[{write:work}],
       source:{manifest:{run:{asAgent:variant}}}});
     await call(profile,'$.profile.scope.set',{scope:[id]});
     await call(id,'$.lifecycle.start');
     return id;
   };
   const namedShot = await named('named method',{executors:{mode:'oneShot'},settings:{model:'gpt-5.4',methods:{
-    classify:{inputSchema:{type:'string'},outputSchema:{type:'integer'},instructions:'Classify the supplied string.'},
+    classify:{cwd:work,inputSchema:{type:'string'},outputSchema:{type:'integer'},instructions:'Classify the supplied string.'},
   }}});
   assert.equal(await call(namedShot,'classify','NAMED-INPUT'),7);
   const userInputs=JSON.parse(turns[6]).filter((item:any)=>item.role==='user')
@@ -176,7 +183,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.ok(userInputs.includes(JSON.stringify('NAMED-INPUT')));
   assert.ok(!userInputs.some((text:string)=>text?.includes('"method":"classify"')));
 
-  const namedSession = await named('named session',{executors:{mode:'persistent'},settings:{model:'gpt-5.4'}});
+  const namedSession = await named('named session',{executors:{mode:'persistent'},settings:{model:'gpt-5.4',cwd:'/tmp'}});
   const sent=await call(namedSession,'agent.sendMessage',{input:'NAMED-SESSION-MESSAGE'});
   assert.equal(sent.accepted,true);
   assert.equal(typeof sent.messageId,'string');
@@ -196,6 +203,16 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.equal(replies?.messages[0]?.role,'assistant');
   const previous=await call(namedSession,'agent.getHistory',{before:replies.messages[0].id,limit:1});
   assert.equal(previous.messages[0]?.id,sent.messageId);
+  for (const [app,method,data] of [[namedSession,'agent.sendMessage',{input:'VERIFY-APP-SHELL'}],
+    [namedShot,'classify','VERIFY-APP-SHELL']] as const) {
+    workspaceResults.delete('shell-probe');
+    await call(profile,'$.profile.scope.set',{scope:[app]});
+    await call(app,'$.lifecycle.start');
+    await call(app,method,data);
+    for (let i=0;i<120 && !workspaceResults.has('shell-probe');i++) await new Promise(done=>setTimeout(done,50));
+    assert.ok(workspaceResults.get('shell-probe')?.includes(app===namedSession ? '/tmp' : work));
+    assert.match(workspaceResults.get('shell-probe') ?? '',/isolated/);
+  }
   const {id:target}=await configuredApp(call,'~',{name:'stream destination',permissions:[],source:{manifest:{
     executors:{mode:'oneShot'},run:{type:'process',settings:{command:'/bin/true',cwd:'/tmp',features:{
       greet:{type:'method',version:'1',description:'Print a greeting',terminal:true,pipe:true,
@@ -204,7 +221,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   }}});
   streamTarget=target;
   await call(target,'$.lifecycle.start');
-  await call(namedShot,'$.permissions.set',{permissions:[{node:target,methods:'greet'}]});
+  await call(namedShot,'$.permissions.set',{permissions:[{node:target,methods:'greet'},{write:work}]});
   await call(profile,'$.profile.scope.set',{scope:[namedShot]});
   await call(namedShot,'$.lifecycle.start');
   for (const mode of ['pipe','terminal']) {

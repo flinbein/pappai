@@ -22,7 +22,7 @@ async function until(check:()=>boolean, label:string) {
 }
 test('live stderr preserves bytes, gates reads and follows pooled workers through exit and replacement',
   {timeout:60000,skip:process.platform!=='linux'}, async t=>{
-    const dir=mkdtempSync(join(tmpdir(),'pappai-stderr-'));
+    const dir=mkdtempSync(join(process.platform==='linux'?'/workspace':tmpdir(),'pappai-stderr-'));
     const db=new DatabaseSync(':memory:');
     const origin='http://localhost';
     const service=createService({db,origin});

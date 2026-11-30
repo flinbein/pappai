@@ -1,5 +1,7 @@
 import { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, readlinkSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
+import { spawn } from 'node:child_process';
+import type { Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import type { Assignment, ProcessSettings } from './runner.ts';
 import { enclosingMount, openMountSource } from './file-view.ts';
@@ -29,6 +31,7 @@ function checkPath(path: string) {
 // bubblewrap setup error may fall back to a launch on the host.
 type SandboxJob = Pick<Assignment<ProcessSettings>, 'appId' | 'sandbox' | 'settings'|'runtimeMounts'>;
 type TerminalMounts = {
+  syntheticCwd?:boolean;
   socket?: string;
   files: number;
   scratch?: {source: string; path: string};
@@ -58,8 +61,9 @@ function buildSandboxArgs(job: SandboxJob, terminal?: TerminalMounts): string[] 
   if (process.platform !== 'linux' || !sandbox || typeof sandbox.network !== 'boolean' ||
       !Array.isArray(sandbox.read) || !Array.isArray(sandbox.write)) throw new Error('unsupported sandbox profile');
   if (!(terminal && job.appId === '~') && !/^[a-zA-Z0-9_-]+$/.test(job.appId)) throw new Error('invalid APP id');
-  checkPath(settings.cwd);
-  if (!lstatSync(settings.cwd).isDirectory()) throw new Error('working directory must be a directory');
+  if (!isAbsolute(settings.cwd)) throw Error('Expected an absolute working directory');
+  if (!terminal) checkPath(settings.cwd);
+  if (!terminal && !lstatSync(settings.cwd).isDirectory()) throw new Error('working directory must be a directory');
   const mounts = new Map<string, string>();
   for (const path of ['/bin', '/sbin', '/lib', '/usr', '/etc']) mounts.set(path, '--ro-bind');
   const hidden = (sandbox as typeof sandbox & {hide?:string[]}).hide ?? [];
@@ -94,7 +98,7 @@ function buildSandboxArgs(job: SandboxJob, terminal?: TerminalMounts): string[] 
   if (sandbox.network) args.push('--share-net');
   // A cwd does not confer a filesystem grant. Create its visible location in
   // the synthetic root before applying the actual mounts.
-  if (settings.cwd !== '/') args.push('--dir', settings.cwd);
+  if ((!terminal || terminal.syntheticCwd) && settings.cwd !== '/') args.push('--dir', settings.cwd);
   // The mount list is ordered so that a more specific grant takes effect last.
   for (const [path,target] of links) args.push('--symlink',target,path);
   const maskedDirs:string[]=[];
@@ -177,4 +181,25 @@ function buildSandboxArgs(job: SandboxJob, terminal?: TerminalMounts): string[] 
     args.push('--setenv', key, value);
   }
   return args;
+}
+
+// Pin caller-selected paths before handing them to bubblewrap. Working directory
+// lookup takes place inside the final namespace, including the APP-private /tmp.
+export function spawnAppCommand(job:SandboxJob,syntheticCwd=false) {
+  if (!job.sandbox) throw Error('APP sandbox required');
+  const fds:number[]=[];
+  const sources=new Map<string,number>();
+  const setupFds:number[]=[];
+  try {
+    const args=buildSandboxArgs(job,{
+      files:0,syntheticCwd,sources,setupFds,verifyMounts:[],passFd:fd=>4+fds.push(fd),
+    });
+    const child=spawn('/usr/bin/bwrap',['--args','3','--',job.settings.command,...(job.settings.args ?? [])],{
+      stdio:['pipe','pipe','pipe','pipe','pipe',...fds],env:{PATH:'/usr/bin:/bin'},
+    });
+    const config=child.stdio[3] as Writable;
+    config.on('error',()=>{});
+    config.end(Buffer.from(args.join('\0')+'\0'));
+    return child;
+  } finally { for (const fd of new Set([...sources.values(),...setupFds])) closeSync(fd); }
 }

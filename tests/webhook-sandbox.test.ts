@@ -1,5 +1,6 @@
 import {configuredApp} from './configured-app.mjs';
 import assert from 'node:assert/strict';
+import { cpSync,mkdtempSync,rmSync } from 'node:fs';
 import { once } from 'node:events';
 import { request } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
@@ -27,10 +28,13 @@ test('file-backed webhook starts from a subscription, rotates its secret on rest
     t.after(async ()=>{await service.close(); db.close();});
     const admin = service.store.ensureAdmin('webhook-test@example.test');
     const invoke = (node,method,data={})=>service.controller.call(admin.id,{node,method,data});
-    const source = secret=>({file:'/opt/pappai/examples/webhook/pappai-manifest.json',
+    const workspace=mkdtempSync('/workspace/webhook-');
+    cpSync('/opt/pappai/examples/webhook',workspace,{recursive:true});
+    t.after(()=>rmSync(workspace,{recursive:true,force:true}));
+    const source = secret=>({file:workspace+'/pappai-manifest.json',
       override:{run:{settings:{env:{TELEGRAM_WEBHOOK_SECRET:{secret}}}}}});
     const {id} = await configuredApp(invoke,'~',{name:'Webhook',httpName:'hook',source:source('first'),
-      permissions:[{read:'/opt/pappai/examples/webhook',http:true},
+      permissions:[{read:workspace,http:true},
         {node:'.',events:['$.lifecycle.statusChanged','$.app.restarted','$.app.executors.failed']},
         {node:'.',events:'$.node.init'}]});
     const webhook = secret=>new Promise((resolve,reject)=>{

@@ -322,6 +322,7 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
   if (!authorized()) throw Error('Terminal session expired');
   if (context.children.size >= 16) throw Error('Too many terminal processes');
   const view: TerminalView = store.fileSnapshot(actor,context.permissions,context.mounted?.sandbox ?? undefined);
+  if (run?.appCommand && !view.sandbox) throw Error('APP sandbox required');
   if (!view.sandbox && (forceSandbox || action || (run && !run.appCommand))) {
     view.sandbox = {read: [], write: [], network: !!(action || run) && !forceSandbox};
     view.allows = (path, write = false) => path === '/tmp' || path.startsWith('/tmp/') ||
@@ -386,15 +387,15 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
       sources:view.mountSources = new Map(),parentSources:context.mounted?.mountSources,setupFds,verifyMounts,
       parentAllowsWrite:context.mounted && (path => context.mounted!.allows(path,true)),
       passFd:fd => 4 + childFds.push(fd)});
-    const defaults=(!run && !action && context.depth===0) ? store.userEnv(actor) : {};
+    const defaults=(sandbox && !run && !action && context.depth===0) ? store.userEnv(actor) : {};
     const childEnv = {...defaults,...command.env,
       ...(run?.appCommand && !sandbox && broker && {PAPPAI_RPC_SOCKET:broker.path}),
       ...(view.scratch && {PAPPAI_CLI_TMP: view.scratch.path})};
-    if (run?.appCommand && !view.allows(run.cwd)) throw Error('APP working directory is unavailable');
+    if (run?.appCommand && run.cwd!=='/' && !view.allows(run.cwd)) throw Error('APP working directory is unavailable');
     const home=Object.hasOwn(childEnv,'HOME') ? (childEnv as Record<string,string>).HOME : undefined;
     const initialHome=!action && !run && home && posix.isAbsolute(home) && view.allows(home) ? home : undefined;
     const data = Buffer.from(JSON.stringify({...command, env: childEnv,...(initialHome && {cwd:initialHome}), ...(verifyMounts.length && {verifyMounts}),
-      ...(run && {tty:run.tty,strictCwd:run.appCommand,reportStdinClosed:run.reportStdinClosed,cwd:view.allows(run.cwd) ? run.cwd : '/tmp'})}));
+      ...(run && {tty:run.tty,strictCwd:run.appCommand,reportStdinClosed:run.reportStdinClosed,cwd:run.cwd==='/' || view.allows(run.cwd) ? run.cwd : '/tmp'})}));
     if (data.length > 65536) throw Error('Terminal command is too long');
     const header = Buffer.alloc(8);
     header.writeUInt32BE(data.length);

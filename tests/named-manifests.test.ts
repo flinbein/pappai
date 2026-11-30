@@ -10,8 +10,8 @@ import {ManifestSources} from '../src/manifest-sources.ts';
 import {resolvePattern} from '../src/manifest-pattern.ts';
 import {Store} from '../src/store.ts';
 
-const fixture={settings:{cwd:process.cwd(),rpc:{command:process.execPath,args:['-e',
-  "process.stdin.once('data',chunk=>{const m=JSON.parse(chunk);console.log(JSON.stringify({id:m.id,result:process.env.TEST_VALUE}))})"],
+const fixture={settings:{cwd:'/tmp',rpc:{command:process.execPath,args:['-e',
+  "process.stdin.once('data',chunk=>{const m=JSON.parse(chunk);process.stdout.write(JSON.stringify({id:m.id,result:process.env.TEST_VALUE})+'\\n',()=>process.exit(0))})"],
   env:{TEST_VALUE:{select:'/token',from:'options'}}},features:{read:{type:'method',version:'1',description:'Read'}}},
   executors:{mode:'oneShot'}};
 function setup(t,filename=':memory:') {
@@ -113,9 +113,13 @@ test('a method-only Codex APP ignores events without evaluating method parameter
   t.after(()=>{manager.close();db.close()});
   const source={manifest:{run:{agent:{executors:{mode:'oneShot'},settings:{
     instructions:{from:'parameters',select:'/input/request'},
-    methods:{inspect:{inputSchema:true,outputSchema:true}},
+    methods:{inspect:{cwd:process.cwd(),inputSchema:true,outputSchema:true}},
   }}}}};
   const {id}=manager.system(admin.id,store.get('~'),'$.children.createApp',{name:'methods only',source}).result;
+  const missing=structuredClone(source);
+  delete missing.manifest.run.agent.settings.methods.inspect.cwd;
+  assert.throws(()=>manager.system(admin.id,store.get(id),'$.app.manifest.set',{source:missing}),/absolute cwd/);
+  assert.equal(manager.runtime(id,'codex',{input:{request:'inspect'},caller:admin.id},'inspect').methods.inspect.cwd,process.cwd());
   assert.deepEqual(manager.runtime(id,'codex',{input:{},caller:admin.id}),{methods:{}});
   assert.equal(manager.runtime(id,'codex',{input:{request:'inspect'},caller:admin.id},'inspect').instructions,'inspect');
 });
@@ -131,7 +135,7 @@ test('Pattern uses JSON Pointer, one pass, active-path cycles and bounded expans
   assert.throws(()=>resolvePattern({value:'{{a}}'.repeat(2048),replace:{a:'x'.repeat(1024)}},sources),/limit/);
 });
 test('a copied legacy APP database preserves identity, profile, permissions and the source file',async t=>{
-  const root=mkdtempSync(join(tmpdir(),'pappai-migration-'));
+  const root=mkdtempSync(join(process.platform==='linux'?'/workspace':tmpdir(),'pappai-migration-'));
 
   const original=join(root,'old.sqlite'), migrated=join(root,'new.sqlite'), file=join(root,'manifest.json');
   const db=new DatabaseSync(original), old=new Store(db);

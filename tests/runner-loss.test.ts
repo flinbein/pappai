@@ -11,7 +11,7 @@ import { Store } from '../src/store.ts';
 test('losing a real runner host closes two calls and removes processes from its sandbox', {
   skip: process.env.PAPPAI_TEST_BWRAP !== '1', timeout: 15000,
 }, async t => {
-  const dir = mkdtempSync('/var/pappai-loss-');
+  const dir = mkdtempSync('/workspace/pappai-loss-');
   const log = join(dir, 'starts'), heartbeat = join(dir, 'heartbeat');
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const db = new DatabaseSync(':memory:');

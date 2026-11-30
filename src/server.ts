@@ -46,7 +46,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     launchSettings:(...args)=>sources.runtime(...args),
     executorStart(job) {
       const codex=runner.isCodex(job.runnerType ?? 'process');
-      const fileSocket=files.socketFor(job.id,job.appId,codex);
+      const fileSocket=files.socketFor(job.id,job.appId);
       if (fileSocket && !codex) {
         const destination='/run/pappai/files';
         if (job.sandbox) (job.runtimeMounts ??= []).push({source:fileSocket,target:destination,readonly:true});

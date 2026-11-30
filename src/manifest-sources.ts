@@ -249,6 +249,9 @@ export class ManifestSources {
     const settings=variant.settings;
     let features={...settings.features};
     if (contract?.kind==='codex') {
+      const launches=variant.executors.mode==='persistent' ? [settings] :
+        [...Object.values<any>(settings.methods ?? {}), ...(settings.events ? [settings.events] : [])];
+      for (const launch of launches) this.launchDirectory(source,launch.cwd);
       features=variant.executors.mode==='persistent' ? {...contract.persistentFeatures} :
         Object.fromEntries(Object.entries<any>(settings.methods ?? {}).map(([name,m])=>[name,{
           type:'method',version:m.version ?? '1',description:m.description ?? name,...(m.doc && {doc:m.doc}),schema:{
@@ -263,9 +266,13 @@ export class ManifestSources {
       ...(raw.subscriptions && {subscriptions:raw.subscriptions})};
   }
   private cwd(settings:any,source:Source,command:any) {
-    const path=command.cwd ?? settings.cwd;
+    return this.launchDirectory(source,command.cwd ?? settings.cwd);
+  }
+  private launchDirectory(source:Source,path:unknown) {
+    if (path!==undefined && (typeof path!=='string' || !path || path.includes('\0')))
+      throw Error('Invalid manifest cwd');
     if ('file' in source) return resolve(dirname(source.file),path ?? '.');
-    if (!path || !isAbsolute(path)) throw Error('Inline process manifest requires an absolute cwd');
+    if (!path || !isAbsolute(path)) throw Error('Inline manifest requires an absolute cwd');
     return path;
   }
   private candidate(id:string,source:Source,allowLinks:boolean,caller?:CallerFileAccess,canSelect?:(p:RunPair)=>boolean) {
@@ -274,6 +281,8 @@ export class ManifestSources {
     if (Object.hasOwn(candidate ?? {},'configuration')) throw Error('Invalid legacy manifest');
     const config = prepare(candidate);
     if (!this.hooks.hasRunner(config.runnerType)) throw Error('Unknown runner type');
+    if (this.hooks.configurations?.().find(c=>c.name===config.runnerType)?.kind==='codex')
+      this.launchDirectory(source,config.settings.cwd);
     this.hooks.validateSettings?.(config.runnerType,config.settings);
     const pair={configuration:'legacy',runner:config.runnerType};
     let selected=this.selected(id);
@@ -319,6 +328,8 @@ export class ManifestSources {
       const config=prepare(raw);
       if (config.runnerType!==runner) throw Error('Runner configuration changed');
       this.hooks.validateSettings?.(runner,config.settings);
+      if (this.hooks.configurations?.().find(c=>c.name===runner)?.kind==='codex')
+        return {...config.settings,cwd:this.launchDirectory(source,config.settings.cwd)};
       return config.settings;
     }
     if (runner!==selected!.runner) throw Error('Runner configuration changed');
@@ -339,6 +350,7 @@ export class ManifestSources {
       if (handler) {
         const normalized=Object.fromEntries(Object.entries(handler).map(([k,v])=>[k,
           ['instructions','model','effort'].includes(k) ? mapPatterns(v,expand) : v]));
+        normalized.cwd=this.launchDirectory(source,handler.cwd);
         runtime={...runtime,...(method ? {methods:{[method]:normalized}} : {events:normalized})};
       }
     }
@@ -351,7 +363,7 @@ export class ManifestSources {
       return {...prepare({run:{type:'process',settings:normal},executors:variant.executors}).settings,
         ...(settings.eventInput && {eventInput:true})};
     }
-    return {...resolved,...(codex && variant.executors.mode==='persistent' && {eventSession:true})};
+    return {...resolved,...(codex && variant.executors.mode==='persistent' && {eventSession:true,cwd:this.launchDirectory(source,settings.cwd)})};
   }
   streamCommand(id:string,method:string,parameters:{input:unknown;caller:string}) {
     const {source,raw,selected,variant,options}=this.execution(id);

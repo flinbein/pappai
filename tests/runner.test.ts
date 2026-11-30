@@ -11,7 +11,7 @@ function assignment(script?: string) {
     id: 'call-1', appId: 'app-1', from: 'user-1', method: 'message.extractText',
     data: { text: '  Привет  ' },
     settings: { command: process.execPath, cwd: example, args: script ? ['-e', script] : ['extract.cjs'] },
-    sandbox: null,
+    sandbox: {read:[example],write:[],network:false},
   };
 }
 

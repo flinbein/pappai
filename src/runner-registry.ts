@@ -194,6 +194,8 @@ export class RunnerRegistry extends EventEmitter {
   system(actor:string,target:string,method:string,data:any,context?:PermissionContext) {
     if(target!=='~' || !registryMethods.includes(method)) return {handled:false};
     const authorize=()=>{
+      if(actor!=='~' && this.store.get(actor)?.type!=='user' && method!=='$.runners.list')
+        throw Error('Runner management requires an administrator user');
       if(!this.store.contextAdmin(actor,context) || !this.store.contextAllows(actor,context,target,'methods',method,data))
         throw Error('Permission denied');
     };
@@ -208,7 +210,7 @@ export class RunnerRegistry extends EventEmitter {
     return methods;
   }
   async workspaceCall(actor:string,method:string,data:unknown,signal?:AbortSignal,timeoutMs=600_000) {
-    if (!this.store.isAdmin(actor) || !this.store.allows(actor,'~',method,data)) throw Error('Permission denied');
+    if ((actor!=='~' && this.store.get(actor)?.type!=='user') || !this.store.isAdmin(actor) || !this.store.allows(actor,'~',method,data)) throw Error('Permission denied');
     const [,name,...parts]=method.split('.');
     const local=parts.join('.');
     const feature=this.contracts.get(name)?.methods.get(local),host=this.hosts.get(name);

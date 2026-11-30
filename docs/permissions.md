@@ -1,6 +1,6 @@
 # Permissions and membership
 
-Each node stores its permissions. `null` leaves that level unrestricted. An empty array leaves the base sandbox filesystem and the node's private temporary directory. Each level on a path from the APP or USER to the workspace must permit an operation. Team membership adds another path. The APP's or USER's own permissions apply on every path. A fully trusted path allows a process to run outside the sandbox.
+Each node stores its permissions. `null` leaves that level unrestricted. An empty array leaves the base sandbox filesystem and the node's private temporary directory. Each level on a path from the APP or USER to the workspace must permit an operation. Team membership adds another path. The APP's or USER's own permissions apply on every path. A fully trusted USER can open an unsandboxed web terminal. APP executors and their terminal or pipe handlers always use a sandbox. Their writable filesystem is limited to permitted paths under /workspace and their private /tmp. Base system files are read-only. APPs cannot install or replace workspace runner code.
 
 Read and replace rules with `$.permissions.get` and `$.permissions.set({permissions})`. Management methods and their arguments also undergo permission checks. Permission to manage another node's rules or membership can grant additional authority.
 

@@ -18,7 +18,7 @@ async function until(check) {
   assert.ok(check(),'Expected watcher to publish new state');
 }
 function setup(t) {
-  const dir = mkdtempSync(join(tmpdir(),'pappai-manifest-'));
+  const dir = mkdtempSync(join(process.platform==='linux'?'/workspace':tmpdir(),'pappai-manifest-'));
   const file = join(dir,'manifest.json');
   const manifest = {run:{type:'process',settings:{command:'node',features:{},env:{BASE:'package'}}},
     executors:{mode:'persistent'}};
@@ -100,7 +100,7 @@ test('invalid source creation is atomic and existing inline nodes can switch to 
 test('delegated package installation rejects a later symlink to another authorized file',
   {skip:process.platform!=='linux'},async t=>{
     const {manager,store,manifest} = setup(t);
-    const dir = mkdtempSync('/var/tmp/pappai-publisher-');
+    const dir = mkdtempSync('/workspace/pappai-publisher-');
     t.after(()=>rmSync(dir,{force:true,recursive:true}));
     const file=join(dir,'manifest.json'), moved=join(dir,'other.json');
     const user = store.create('~','user',{name:'operator',email:'op@example.test',
@@ -117,7 +117,7 @@ test('delegated package installation rejects a later symlink to another authoriz
 
 test('restricting a file-based installation checks the caller view before creating the APP', {skip:process.platform!=='linux'},t=>{
   const {store,manager,manifest}=setup(t);
-  const dir=mkdtempSync('/var/tmp/pappai-limited-package-');
+  const dir=mkdtempSync('/workspace/pappai-limited-package-');
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const file=join(dir,'manifest.json');
   writeFileSync(file,JSON.stringify(manifest));

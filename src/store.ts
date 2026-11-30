@@ -298,7 +298,12 @@ export class Store {
     const node=this.get(id);
     if (!node || node.type === 'profile') throw Error('Unknown filesystem principal');
     this.profileFor(node);
-    return this.filePolicies(node);
+    const policies=this.filePolicies(node);
+    if (node.type!=='app') return policies;
+    // An unrestricted APP can use all workspace files, while system directories
+    // retain the ordinary read-only base. This level also bounds delegated I/O.
+    const ceiling:Rule[]=[{write:'/workspace',network:true}];
+    return policies.map(chain=>[...chain,ceiling]);
   }
   sandbox(nodeId: string) {
     return filesystemProfile(this.principalFilePolicies(nodeId));

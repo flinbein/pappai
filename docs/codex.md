@@ -46,3 +46,9 @@ An agent can use `pappai_me` for its APP identity, `pappai_discover` and `pappai
 The PROFILE selects the authorization the APP can use. The APP's effective permissions govern its own files, network tools and pappai calls. For example, two APPs can share one model login while writing to different directories. An HTTP MCP configured by the APP requires APP network access. An HTTP MCP selected from the PROFILE requires network access for both the APP and the PROFILE. Model access is independent of tool network access. See [profile scope and revocation](dev/runners/profiles.md) and the [Codex runner](dev/runners/codex.md).
 
 **Upgrading from shared permission limits:** Review APP permissions before upgrading the controller. A PROFILE which previously limited an APP to read-only access will no longer restrict the APP's own writes. Move required restrictions to the APP or its TEAM.
+
+## Working directory and shell commands
+
+For inline manifests set an absolute working directory on each launch: on persistent settings, on each task method, and on the incoming event handler if enabled. A file manifest can use paths relative to its directory and defaults to that directory. The APP needs access to the directory.
+
+Use the agent tool `pappai_shell` to run a command in this directory. Commands use separate shells, with a 60-second deadline and a 512 KiB combined output limit. Permitted workspace files and the APP's private temporary directory remain available between commands. The Codex control process keeps credentials and conversation state in a separate filesystem.

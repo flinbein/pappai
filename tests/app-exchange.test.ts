@@ -9,7 +9,7 @@ import { Store } from '../src/store.ts';
 const method = {type:'method',description:'test',version:'1'};
 const event = {type:'event',description:'test',version:'1'};
 function manifest(features,script = '',executors = {mode:'oneShot',poolSize:2},subscriptions = []) {
-  return {run:{type:'process',settings:{command:process.execPath,cwd:process.cwd(),args:['-e',script],features}},executors,subscriptions};
+  return {run:{type:'process',settings:{command:process.execPath,cwd:'/tmp',args:['-e',script],features}},executors,subscriptions};
 }
 function setup(t,real = false) {
   const db = new DatabaseSync(':memory:');
