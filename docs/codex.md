@@ -20,6 +20,16 @@ pappai call PROFILE_ID codex.status '{}'
 
 The USER needs method permissions for `codex.authorize`, `codex.setup` and `codex.status`, and network access for device login. Use your normal USER terminal when starting this command. If an administrator explicitly checks **Run in sandbox** on an ordinary terminal, that minimal sandbox disables networking for its nested commands. To import an existing file instead, use **Profile settings → Import Codex credentials**. For aliased installations, substitute the registered runner name for `codex`.
 
+## Open a Codex terminal
+
+Open an enabled PROFILE, select **codex.terminal** and press **Start**. From an existing USER terminal, run `pappai cli PROFILE_ID codex.terminal`. Replace `codex` with the installation name when using a named runner. The PROFILE supplies the model account. The built-in pappai MCP tools act as the USER who opened the terminal. Ask Codex to use `pappai_me` to check its identity or `pappai_discover` to list visible nodes.
+
+From the controller's administrative shell, use `pappai -u ADMIN_USER_ID cli PROFILE_ID codex.terminal` to select the administrator's USER identity.
+
+A USER needs a permit for this method and must match the PROFILE scope. Add the USER in **Profile settings**. Their shell and MCP run in the USER sandbox, starting in the USER's configured `HOME` or private `/tmp` if unset. The runner handles model credentials outside that sandbox. An administrator starting the method from the panel gets an unrestricted Codex terminal in `/workspace` with `--no-daemon --yolo`. Administrators bypass the scope check. OAuth clients cannot open this method.
+
+In Codex 0.172.0, press **Enter** on **Open restricted** at the administrator's startup prompt. This keeps project settings in the shared `/workspace` disabled. Codex then shows **YOLO mode**, and the pappai MCP is available. The controller checks that restricted users cannot write to the system files used to launch the administrative terminal.
+
 ## Equivalent method calls
 
 | Target | Method | Arguments |

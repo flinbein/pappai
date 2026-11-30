@@ -17,6 +17,7 @@ USAGE = """Usage: pappai [OPTIONS] COMMAND
       --with-rpc             Give a run child access to the narrowed RPC socket
 
   pappai me
+  pappai mcp [-u USER_ID] [-r NODE_ID ...] [--permissions JSON]
   pappai checkPermissions JSON
   pappai call NODE METHOD [JSON]
   pappai help [--schema] [--doc] NODE [FEATURE]
@@ -37,7 +38,7 @@ def request(args):
         print(USAGE)
         sys.exit(0)
     op, *args = args
-    if op == 'me' and not args:
+    if op in ('me', 'mcp') and not args:
         return op, {}
     if op == 'checkPermissions' and len(args) == 1:
         return op, json.loads(args[0])
@@ -117,6 +118,34 @@ def geometry():
         return 80, 24
 
 
+def relay_mcp(sock):
+    kind, status = frame(sock)
+    if kind or not status.get('ready'):
+        raise ValueError('MCP connection unavailable')
+    to_socket = bytearray()
+    to_stdout = bytearray()
+    while True:
+        inputs = ([] if to_socket else [0]) + ([] if to_stdout else [sock])
+        outputs = ([sock] if to_socket else []) + ([1] if to_stdout else [])
+        readable, writable, _ = select.select(inputs, outputs, [])
+        if 0 in readable:
+            data = os.read(0, 32768)
+            if not data:
+                return 0
+            to_socket.extend(data)
+        if sock in readable:
+            data = sock.recv(32768)
+            if not data:
+                return 0
+            to_stdout.extend(data)
+        if sock in writable:
+            sent = sock.send(to_socket)
+            del to_socket[:sent]
+        if 1 in writable:
+            sent = os.write(1, to_stdout[:select.PIPE_BUF])
+            del to_stdout[:sent]
+
+
 def relay(sock, size, interactive):
     kind, started = frame(sock)
     if kind or not started.get('started'):
@@ -189,6 +218,10 @@ def main():
     args = sys.argv[1:]
     options = {}
     with_rpc = parse_options(args, options)
+    if args[:1] == ['mcp']:
+        tail = args[1:]
+        with_rpc = parse_options(tail, options) or with_rpc
+        args = ['mcp', *tail]
     if len(args) >= 3 and args[0] == 'response' and args[2].startswith('-'):
         tail = args[2:]
         with_rpc = parse_options(tail, options, allow_identity=False) or with_rpc
@@ -216,6 +249,8 @@ def main():
         except FileNotFoundError:
             raise ValueError('pappai RPC is unavailable in this process') from None
         sock.sendall(struct.pack('!I', len(message)) + message)
+        if method == 'mcp':
+            return relay_mcp(sock)
         if method in ('cli', 'run'):
             return relay(sock, size, (params.get('mode', 'terminal') == 'terminal') if method == 'cli' else params['tty'])
         if method == 'response':

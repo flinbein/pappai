@@ -33,6 +33,8 @@ type SandboxJob = Pick<Assignment<ProcessSettings>, 'appId' | 'sandbox' | 'setti
 type TerminalMounts = {
   syntheticCwd?:boolean;
   socket?: string;
+  modelSocket?: string;
+  codexHome?: string;
   files: number;
   scratch?: {source: string; path: string};
   privateTmp?: string;
@@ -169,6 +171,8 @@ function buildSandboxArgs(job: SandboxJob, terminal?: TerminalMounts): string[] 
     };
     bind(privateTmp,'/tmp');
     if (terminal.socket) bind(terminal.socket,'/run/pappai/terminal.sock',true,true);
+    if (terminal.modelSocket) bind(terminal.modelSocket,'/run/pappai/model.sock',true,true);
+    if (terminal.codexHome) bind(terminal.codexHome,'/run/pappai/codex-home');
     for (let i = 0; i < terminal.files; i++) args.push('--ro-bind-fd', String(5 + i), '/run/pappai/cli/' + i);
     if (terminal.scratch) bind(terminal.scratch.source, terminal.scratch.path);
     if (terminal.sharedCwd) args.push('--bind-fd', String(5 + terminal.files), terminal.sharedCwd);

@@ -87,7 +87,7 @@ def run():
             os.chdir(launch['cwd'])
         except (FileNotFoundError, NotADirectoryError, PermissionError):
             if launch.get('strictCwd'):
-                status(error='APP working directory is unavailable', startFailed=True)
+                status(error=launch.get('cwdError', 'APP working directory is unavailable'), startFailed=True)
                 return
             # A nested run may retain the fresh /tmp when the requested cwd is unavailable.
 

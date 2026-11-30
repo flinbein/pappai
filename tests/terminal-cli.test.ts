@@ -49,6 +49,19 @@ test('Linux terminal CLI authenticates calls and relays sandboxed actions in the
     ].join('\n') + "' </dev/null || exit 86",
     'test ! -e /tmp/run-data || exit 87',
     'pappai call profile import "{}" || exit 94',
+    "python3 -I - <<'MCP' || exit 98",
+    'import json, subprocess',
+    'with subprocess.Popen(["pappai", "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:',
+    '    def call(name, args):',
+    '        msg = {"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"pappai_" + name, "arguments":args}}',
+    '        print(json.dumps(msg), file=client.stdin, flush=True)',
+    '        return json.loads(client.stdout.readline())["result"]',
+    '    assert call("call", {"node":"profile", "method":"import"}).get("isError") is not True',
+    '    for name, args in [("call", {"node":"other", "method":"import"}), ("discover", {}),',
+    '                       ("stream_open", {"node":"profile", "method":"import", "mode":"terminal"})]:',
+    '        assert "outside the CLI launch permissions" in call(name, args)["content"][0]["text"]',
+    '    client.stdin.close()',
+    'MCP',
     'printf "ready\\n"',
     'read -r value',
     'printf "[%s] " "$value"',
@@ -199,7 +212,7 @@ test('Linux terminal CLI authenticates calls and relays sandboxed actions in the
     const noOverride = await (await open({argv:['true'],env:{PAPPAI_TERMINAL_TOKEN:'x'}})).closed;
     assert.equal(noOverride.code,1008);
 
-    assert.equal(rpcCalls,8);
+    assert.equal(rpcCalls,10);
     const subject = store.create('~','user',{name:'Run subject',email:'run@example.org',permissions:[]}).id;
     store.setStatus(subject,'working');
     const revoke = await (await open({argv:['pappai','-r',subject,'--with-rpc','run','/bin/sh','-ec',[

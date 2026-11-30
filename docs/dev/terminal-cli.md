@@ -7,6 +7,7 @@ The built-in process runner also mounts this socket in each sandboxed APP execut
 | Command | Operation |
 | --- | --- |
 | `pappai me` | Return `{id,parentId,type,name}` for the effective caller. The workspace has a null parent. Available on every RPC socket. |
+| `pappai mcp [OPTIONS]` | Serve the workspace MCP tools over stdio for the effective caller. |
 | `pappai checkPermissions JSON` | Check a concrete action against the current permissions. See [permission checks](../permissions.md#checking-and-narrowing-permissions). |
 | `pappai call NODE METHOD [JSON]` | Call a method with JSON data. The default input is `{}`. |
 | `pappai help [--schema] [--doc] NODE [FEATURE]` | Request help. Flags include the schema and documentation when available. |
@@ -48,6 +49,14 @@ Running `pappai cli` from a shell forwards the nested PTY's bytes, terminal size
 The Linux controller running as root also listens at `/run/pappai-admin/rpc.sock` in a root-owned directory with mode 0700. This directory is outside sandbox mounts. The CLI uses that endpoint in a direct container shell. Its default caller is the workspace (`~`). The controller logs local administrative operations with their effective caller. Each sandbox broker rejects the identity override on the server. Neither endpoint requires environment credentials.
 
 Run the Linux PTY and broker tests inside the pappai image with namespaces enabled and `PAPPAI_TEST_BWRAP=1` using `node --test tests/terminal.test.ts tests/terminal-cli.test.ts tests/profile-cli.test.ts`.
+
+## Local MCP
+
+Configure a stdio MCP client with command `/usr/local/bin/pappai` and arguments `["mcp"]`. The controller serves the same tool catalog as the [HTTP endpoint](../http-mcp.md). Start with `pappai_discover`, use a returned node ID with `pappai_help` to inspect a method's schema, then invoke it with `pappai_call`. An APP method can receive delegated paths in the call's `read`, `write` or `create` lists. The controller uses the caller's mounted view, including its private temporary directory.
+
+On the local administrator socket, `pappai mcp` acts as the workspace. Use `pappai mcp -u USER_ID` to select an active USER. A sandbox socket supplies its own identity. The controller checks inherited restrictions and current grants for each tool call. Both `pappai -r TEAM_ID mcp` and `pappai mcp -r TEAM_ID --permissions JSON` narrow the session. A PROFILE action keeps its original method and target restrictions.
+
+Each invocation owns its stream handles. Closing the client's stdin terminates its socket connection, pending reads and streams. Set `PAPPAI_RPC_SOCKET` to select an explicit socket. If that socket is unavailable, the CLI reports the error on stderr and exits.
 
 ## Streaming methods
 

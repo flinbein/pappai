@@ -251,6 +251,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
   });
   const terminals = attachTerminals(server, address, store, auth.user, {
     prepareCli:runner.prepareCli.bind(runner),
+    prepareCodexTerminal:runner.prepareCodexTerminal.bind(runner),
     watchStream:controller.watchStream.bind(controller),
     track:controller.trackStream.bind(controller),
     watchStderr:controller.watchStderr.bind(controller),
