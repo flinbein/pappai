@@ -65,7 +65,9 @@ The same settings are available through `agent.model.get`, `agent.model.list` an
 
 ## Working directory and shell commands
 
-Each Codex APP executor can read its own generated images at the path returned by image generation. To keep an image after the executor stops, copy it to a writable workspace directory. In a chat reply, use Markdown such as `![Blue die](/workspace/dice.png)` to show the saved image. The viewer needs read permission for that file. Requests delivered through another channel follow the APP instructions for that channel.
+Enable **Generate images** in the Persistent Agent template or on a specific method or event handler in Agent Tasks. New templates select it by default. Existing configurations enable it by setting `imagegen: true` on the corresponding persistent settings, method or event handler.
+
+The assistant can pass the native generator's saved path and a full destination path to `save_generated_image`. The tool copies the generated file with the APP's file permissions and returns its new path. It leaves existing files intact. Keep the final image in a writable workspace directory so it survives executor shutdown. In a chat reply, use Markdown such as `![Blue die](/workspace/dice.png)`. The viewer needs read permission for the saved file. Requests delivered through another channel follow the APP instructions for that channel.
 
 For inline manifests set an absolute working directory on each launch: on persistent settings, on each task method, and on the incoming event handler if enabled. A file manifest can use paths relative to its directory and defaults to that directory. The APP needs access to the directory.
 
@@ -109,7 +111,7 @@ For a token threshold, use `usedTokens` in place of `ratio` with a token count a
 
 Select the session size below the chat composer to see its size in bytes and the local start time. The summary shows a whole number in B, KiB, MiB or a larger binary unit. Use the shared refresh button if any visible model, session or context detail cannot receive every update automatically.
 
-Call `agent.session.get({})` to read the current session ID, start time, and logical size of its saved history file in bytes. Before the first saved turn, the result is `null`. The start time or size can be `null` if unavailable. The size excludes other runtime storage such as SQLite and generated images.
+Call `agent.session.get({})` to read the current session ID, start time, and logical size of its saved history file in bytes. The session appears when the first turn starts and the runner saves its ID. The size is measured after the turn. The start time or size can be `null` if unavailable. The size excludes other runtime storage such as SQLite and generated images.
 
 Set **Maximum session size (bytes)** in the Persistent Agent template or add `settings.maxSessionBytes` to the manifest. The runner checks the size at turn boundaries and after compaction. When the measured size reaches the limit, the runner resets the session before processing more work. A long turn can grow the file past the limit before the check. For advance warning, set a personal or manifest subscription using the 10 MiB JSON Schema example in the `agent.session.updated` feature documentation. Use a threshold below the configured limit.
 

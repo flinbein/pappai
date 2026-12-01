@@ -52,7 +52,7 @@ export type ControllerHooks = {
   callAssigned?:(id:string,workerId:string)=>void;
   callClosed?:(id:string)=>void;
   unfinished?:(id:string)=>boolean;
-  executorRequest?:(workerId:string,appId:string,method:string,params:any)=>any;
+  executorRequest?:(workerId:string,appId:string,method:string,params:any,signal:AbortSignal)=>any;
 };
 const childTypes = new Map<string, 'app' | 'team' | 'user' | 'profile' | 'client'>([
   ['$.user.createClient','client'],
@@ -759,7 +759,9 @@ export class Controller {
         case 'checkPermissions': result = this.checkPermissions(appId,params,undefined,this.hooks.executorView?.(workerId)); break;
         default:
           if (!this.hooks.executorRequest) throw Error('Unknown executor request');
-          result = await this.hooks.executorRequest(workerId,appId,method,params);
+          if (method==='files.saveGeneratedImage' && (worker.retiring || worker.requests>8 ||
+              !this.hooks.isCodex?.(worker.runnerType))) throw Error('Generated image copy unavailable');
+          result = await this.hooks.executorRequest(workerId,appId,method,params,worker.abort.signal);
       }
       response = {result:result ?? null};
     } catch (error) { response = {error:{message:(error as Error).message}}; }

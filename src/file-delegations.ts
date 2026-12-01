@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, createReadStream, createWriteStream, fstatSync, ftruncateSync, mkdtempSync,
-  rmdirSync, readSync } from 'node:fs';
+import { closeSync, constants, createReadStream, createWriteStream, fstatSync, ftruncateSync, linkSync, lstatSync, mkdtempSync,
+  openSync, rmdirSync, readSync, unlinkSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, posix } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { openMountedFile, openReadFile, openRegularFile, type FileMode } from './file-view.ts';
+import { openDirectory, openMountedFile, openReadFile, openRegularFile, type FileMode } from './file-view.ts';
 import { sandboxPrivateTmp } from './sandbox.ts';
 import type { PermissionContext, Store } from './store.ts';
 
@@ -19,6 +19,8 @@ type Call = {
 type Handle = {fd?: number; mode: FileMode};
 type Endpoint = {path: string; dir: string; server: Server; app?: string; view?: FileView};
 const maxOperations = 32;
+const generatedImageMount = '/state/codex/generated_images';
+const maxGeneratedImageBytes = 32 * 1024 * 1024;
 
 export function callerFileView(store:Pick<Store,'fileSnapshot'>,actor:string,mounted?:FileView,context?:PermissionContext) {
   const effective=store.fileSnapshot(actor,context,mounted?.sandbox);
@@ -195,7 +197,64 @@ export class FileDelegations {
     } finally { closeSync(fd); }
   }
 
-  async executorRequest(executor: string, app: string, method: string, params: any) {
+  private async saveGeneratedImage(executor:string, app:string, params:any, signal?:AbortSignal) {
+    const endpoint=this.endpoints.get(executor);
+    const view=endpoint?.view;
+    if (endpoint?.app!==app || !view?.sandbox) throw Error('Generated image copy unavailable');
+    const source=filePath(params?.savedPath);
+    const sourceDirectory=filePath(params?.sourceDirectory,true);
+    const destination=filePath(params?.destination);
+    if (!source.startsWith(generatedImageMount+'/') || !sourceDirectory.startsWith('/run/pappai/private/') ||
+        !/\/run-[a-zA-Z0-9]{6}\/generated_images$/.test(sourceDirectory)) throw Error('Invalid generated image source');
+    const authorize=()=>{
+      signal?.throwIfAborted();
+      const current=callerFileView(this.store,app,view);
+      if (!current.allows(destination,true) || !current.allows(posix.dirname(destination),true)) throw Error('Image destination is not writable');
+    };
+    authorize();
+    const actual=destination.startsWith('/tmp/') ? join(view.privateTmp ?? sandboxPrivateTmp(app),destination.slice(5)) : destination;
+    let srcDir:number|undefined, src:number|undefined, parent:number|undefined;
+    let temporary:string|undefined, file:number|undefined;
+    try {
+      srcDir=openDirectory(sourceDirectory);
+      src=openRegularFile(source.slice(generatedImageMount.length),'read',false,srcDir);
+      const size=fstatSync(src).size;
+      if (size<1 || size>maxGeneratedImageBytes) throw Error('Invalid generated image size');
+      parent=openDirectory(posix.dirname(actual));
+      const directory='/proc/self/fd/'+parent;
+      const parentInode=fstatSync(parent,{bigint:true});
+      const staging=directory+'/.pappai-image-'+randomUUID();
+      file=openSync(staging,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
+      temporary=staging;
+      const inode=fstatSync(file,{bigint:true});
+      const input=createReadStream('',{fd:src,end:size-1});
+      src=undefined;
+      const output=createWriteStream('',{fd:file});
+      file=undefined;
+      await pipeline(input,output,{signal});
+      if (output.bytesWritten!==size) throw Error('Generated image size changed during copy');
+      authorize();
+      const currentParent=openDirectory(posix.dirname(actual));
+      try {
+        const named=fstatSync(currentParent,{bigint:true});
+        if (named.dev!==parentInode.dev || named.ino!==parentInode.ino) throw Error('Destination changed during copy');
+      } finally { closeSync(currentParent); }
+      const copied=lstatSync(staging,{bigint:true});
+      if (!copied.isFile() || copied.dev!==inode.dev || copied.ino!==inode.ino) throw Error('Destination changed during copy');
+      linkSync(staging,directory+'/'+posix.basename(actual));
+      return {path:destination};
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code==='EEXIST') throw Error('Image destination already exists');
+      if ((error as NodeJS.ErrnoException).code) throw Error('Could not copy the generated image');
+      throw error;
+    } finally {
+      if (temporary) try { unlinkSync(temporary); } catch { /* Destination may have been removed. */ }
+      for (const fd of [file,src,srcDir,parent]) if (fd!==undefined) closeSync(fd);
+    }
+  }
+
+  async executorRequest(executor: string, app: string, method: string, params: any, signal?:AbortSignal) {
+    if (method==='files.saveGeneratedImage') return this.saveGeneratedImage(executor,app,params,signal);
     const call = this.calls.get(params?.callId);
     if (!call || call.executor !== executor || call.target !== app) throw Error('File access denied');
     if (call.handles.size + call.copies >= maxOperations) throw Error('Too many open file operations');

@@ -13,6 +13,40 @@ import { sandboxPrivateTmp } from '../src/sandbox.ts';
 import { openMountSource } from '../src/file-view.ts';
 
 const linux = {skip:process.platform !== 'linux'};
+test('a Codex executor copies its pinned generated image with exclusive, permitted publication',linux,async t=>{
+  const root='/run/pappai/private';
+  mkdirSync(root,{recursive:true});
+  const run=mkdtempSync(root+'/run-');
+  const source=join(run,'generated_images');
+  mkdirSync(source);
+  const output=mkdtempSync('/workspace/pappai-image-test-');
+  t.after(()=>{
+    rmSync(run,{recursive:true,force:true});
+    rmSync(output,{recursive:true,force:true});
+  });
+  let allowed=true;
+  const files=new FileDelegations({fileSnapshot:()=>({sandbox:{read:[],write:[output],network:false},
+    allows:path=>allowed && (path===output || path.startsWith(output+'/'))})});
+  files.socketFor('worker','app');
+  t.after(()=>files.close());
+  const bytes=Buffer.from('binary\0image');
+  writeFileSync(join(source,'result.png'),bytes);
+  symlinkSync(join(source,'result.png'),join(source,'alias.png'));
+  const destination=join(output,'copied.png');
+  const copy=(params:object = {}, app = 'app')=>files.executorRequest('worker',app,'files.saveGeneratedImage',{
+    sourceDirectory:source,savedPath:'/state/codex/generated_images/result.png',destination,...params,
+  });
+  await assert.rejects(copy({},'another-app'),/unavailable/);
+  await assert.rejects(copy({sourceDirectory:output}),/Invalid generated image source/);
+  await assert.rejects(copy({savedPath:'/state/codex/generated_images/alias.png'}),/ordinary file/);
+  assert.deepEqual(await copy(),{path:destination});
+  assert.deepEqual(readFileSync(destination),bytes);
+  await assert.rejects(copy(),/already exists/);
+  assert.deepEqual(readFileSync(destination),bytes);
+  allowed=false;
+  await assert.rejects(copy({destination:join(output,'denied.png')}),/not writable/);
+});
+
 function stream(socketPath: string, key: string, method: string, data?: Buffer) {
   return new Promise<{status: number; body:Buffer}>((resolve, reject) => {
     const req = request({socketPath, path:'/' + key, method, agent:false}, res => {

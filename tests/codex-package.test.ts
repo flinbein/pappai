@@ -25,6 +25,9 @@ test('installed Codex package imports an authorized profile and handles typed wo
   const apiKey='synthetic-e2e-only';
   const turns:string[]=[];
   const modelRequests:{model:string,effort?:string,input:string}[]=[];
+  const firstSessionRequest=Promise.withResolvers<void>();
+  const releaseFirstSessionResponse=Promise.withResolvers<void>();
+  let holdingFirstSession=false;
   const heldModelRequest=Promise.withResolvers<void>();
   const releaseModelResponse=Promise.withResolvers<void>();
   let holdingModelTurn=false;
@@ -36,6 +39,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   let streamExit:number|undefined;
   let providerFailure:unknown;
   let fileProbe=false;
+  let probeImageTools=false;
   const waitingForInterrupt = Promise.withResolvers<void>();
   await writeFile(join(work,'AGENTS.md'),'PROJECT-INSTRUCTION-MARKER');
   await writeFile(authFile,JSON.stringify({OPENAI_API_KEY:apiKey}),{mode:0o600});
@@ -47,6 +51,11 @@ test('installed Codex package imports an authorized profile and handles typed wo
     const request=JSON.parse(Buffer.concat(body).toString());
     turns.push(JSON.stringify(request.input));
     modelRequests.push({model:request.model,effort:request.reasoning?.effort,input:turns.at(-1)!});
+    if (!holdingFirstSession && turns.at(-1)!.includes('NAMED-SESSION-MESSAGE')) {
+      holdingFirstSession=true;
+      firstSessionRequest.resolve();
+      await releaseFirstSessionResponse.promise;
+    }
     if (!holdingModelTurn && turns.at(-1)!.includes('HOLD-MODEL-CHANGE')) {
       holdingModelTurn=true;
       heldModelRequest.resolve();
@@ -126,10 +135,16 @@ test('installed Codex package imports an authorized profile and handles typed wo
       const patch="*** Begin Patch\n*** Update File: "+work+"/patch.txt\n@@\n-old\n+changed\n*** End Patch";
       items=[{type:'custom_tool_call',name:'exec',id:'c_files',call_id:'files-probe',status:'completed',
         input:'text(await tools.apply_patch('+JSON.stringify(patch)+')); const img=await tools.view_image({path:'+
-          JSON.stringify(work+'/pixel.png')+'}); text(img.image_url?.startsWith("data:"));'}];
+          JSON.stringify(work+'/pixel.png')+'}); text(img.image_url?.startsWith("data:")); text({imageSave: ALL_TOOLS.some(tool=>tool.name.endsWith("save_generated_image"))});'}];
+    }
+    if (probeImageTools && !request.input.some((i:any)=>i.call_id==='image-tools-probe')) {
+      items=[{type:'custom_tool_call',name:'exec',id:'c_image_tools',call_id:'image-tools-probe',status:'completed',
+        input:'text({imageSave: ALL_TOOLS.some(tool=>tool.name.endsWith("save_generated_image"))});'}];
     }
     for (const item of request.input) if (item.type==='function_call_output') workspaceResults.set(item.call_id,JSON.stringify(item.output));
     if(fileProbe)for(const item of request.input)if(item.call_id==='files-probe' && item.output)
+      workspaceResults.set(item.call_id,JSON.stringify(item.output));
+    if(probeImageTools)for(const item of request.input)if(item.call_id==='image-tools-probe' && item.output)
       workspaceResults.set(item.call_id,JSON.stringify(item.output));
     const events=[{type:'response.created',response:{id}},
       ...items.map((item,output_index)=>({type:'response.output_item.done',output_index,item})),
@@ -222,7 +237,24 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.ok(!userInputs.some((text:string)=>text?.includes('"method":"classify"')));
 
   const namedSession = await named('named session',{executors:{mode:'persistent'},settings:{model:'gpt-5.4',cwd:'/tmp'}});
+  const sessionCreated=Promise.withResolvers<any>();
+  const stopWatchingSession=service.controller.connectUser(admin.id,item=>{
+    if (item.from===namedSession && item.event==='agent.session.updated') sessionCreated.resolve(item.data);
+    return true;
+  });
   const sent=await call(namedSession,'agent.sendMessage',{input:'NAMED-SESSION-MESSAGE'});
+  try {
+    await firstSessionRequest.promise;
+    const {previous,current}=await sessionCreated.promise;
+    assert.equal(previous,null);
+    assert.ok(Date.parse(current.startedAt)>0);
+    assert.equal(current.sizeBytes,null);
+    assert.deepEqual(await call(namedSession,'agent.session.get'),current);
+    assert.equal((await call(namedSession,'agent.status.get')).status,'working');
+  } finally {
+    stopWatchingSession();
+    releaseFirstSessionResponse.resolve();
+  }
   assert.equal(sent.accepted,true);
   assert.equal(typeof sent.messageId,'string');
   let replies;
@@ -340,11 +372,18 @@ test('installed Codex package imports an authorized profile and handles typed wo
   await writeFile(join(work,'pixel.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAALSURBVBhXY2BABwAAEgABp3qZbgAAAABJRU5ErkJggg==','base64'));
   await mkdir(join(work,'.agents/skills/probe-skill'),{recursive:true});
   await writeFile(join(work,'.agents/skills/probe-skill/SKILL.md'),'---\nname: probe-skill\ndescription: Project-specific fixture skill.\n---\n');
-  const fileApp=await named('native tools',{executors:{mode:'oneShot'},settings:{model:'gpt-6.2-sol',methods:{files:{cwd:work}}}});
+  const fileApp=await named('native tools',{executors:{mode:'oneShot'},settings:{model:'gpt-6.2-sol',methods:{
+    files:{cwd:work,imagegen:true},noImages:{cwd:work},
+  }}});
   fileProbe=true;
   await call(fileApp,'files',{});
   assert.equal(await readFile(join(work,'patch.txt'),'utf8'),'changed\n');
   assert.match(workspaceResults.get('files-probe') ?? '',/true/);
+  assert.match(workspaceResults.get('files-probe') ?? '',/imageSave[^a-z]*true/);
   assert.ok(turns.at(-1)!.includes('probe-skill'));
+  fileProbe=false;
+  probeImageTools=true;
+  await call(fileApp,'noImages',{});
+  assert.match(workspaceResults.get('image-tools-probe') ?? '',/imageSave[^a-z]*false/);
   assert.deepEqual(await call(profile,'codex.remove'),{configured:false});
 });

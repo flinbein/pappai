@@ -71,9 +71,9 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     },
     callOpened:files.callOpened.bind(files), callAssigned:files.callAssigned.bind(files),
     callClosed:files.callClosed.bind(files), unfinished:files.unfinished.bind(files),
-    executorRequest:(id,app,method,params)=>method.startsWith('stream.')
+    executorRequest:(id,app,method,params,signal)=>method.startsWith('stream.')
       ? terminals.agentRequest(id,app,method,params,()=>controller.isCurrentExecutor(app,id))
-      : files.executorRequest(id,app,method,params),
+      : files.executorRequest(id,app,method,params,signal),
     executorView:id=>files.executorView(id),
     manifestChanged:id=>sources.manifestChanged(id), beforeRestart:id=>sources.applyPending(id),
     profileFeatures:()=>runner.profileFeatures(),
