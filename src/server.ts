@@ -81,7 +81,8 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     workspaceFeatures:()=>runner.workspaceFeatures(),
     workspaceCall:(...args)=>runner.workspaceCall(...args),
     hasRunnerAppMethod:(...args)=>runner.hasAppMethod(...args),
-    runnerAppCall:(...args)=>runner.appCall(...args),
+    runnerAppCall:(name,appId,method,data,signal,timeout,persistent)=>
+      runner.appCall(name,appId,method,data,signal,timeout,persistent,keys=>sources.persistentSettings(appId,name,keys)),
     isCodex:name=>runner.isCodex(name),
     profileCall:(...args)=>runner.profileCall(...args),
     userStopped() { terminals.checkSessions(); events.checkSessions(); },

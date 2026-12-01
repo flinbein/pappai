@@ -135,6 +135,19 @@ test('personal rules are atomic, survive restart and cannot bypass event permits
   assert.throws(()=>ctrl.publish(source,{event:'$.lifecycle.statusChanged'}),/publication/i);
 });
 
+test('checking an event without data preserves the payload filter on delivery',async t=>{
+  const {runner,ctrl,app,call}=setup(t);
+  const source=app('source',manifest({work:event}));
+  const recipient=app('receiver',manifest({},'',{mode:'oneShot',poolSize:1},[{node:source,events:'work'}]),
+    [{node:source,events:{work:{type:'integer'}}}]);
+  await Promise.all([source,recipient].map(id=>call(id,'$.lifecycle.start')));
+  const action={type:'event',node:source,event:'work'};
+  assert.deepEqual(ctrl.checkPermissions(recipient,{mode:'withoutData',action}),{decision:'dependsOnData'});
+  ctrl.publish(source,{event:'work',data:'ignored'});
+  ctrl.publish(source,{event:'work',data:1});
+  assert.deepEqual(runner.jobs.map(j=>[j.appId,j.event,j.data]),[[recipient,'work',1]]);
+});
+
 test('persistent transport waits for stdin completion and preserves queued work through restart', async t=>{
   const {runner,app,call} = setup(t);
   const id = app('service',manifest({work:method},'',{mode:'persistent'},[{node:'.',events:'$.lifecycle.statusChanged'}]));

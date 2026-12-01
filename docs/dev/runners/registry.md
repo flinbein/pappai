@@ -48,6 +48,10 @@ Newly registered hosts receive `PAPPAI_RUNNER_NAME` and `PAPPAI_RUNNER_DIR`. Wit
 
 Legacy registrations still receive their saved administrative configuration in `PAPPAI_RUNNER_CONFIG`. The host announces relative PROFILE method names in a `profileMethods` message. The controller prefixes them with the registered runner name, checks permits and sends `profileCall` to the same host. A `profileRead` with an open call ID and a path requests up to 1 MiB from the caller's filesystem view. A `profileFile` reply carries the contents as base64 over IPC. Completion, cancellation, timeout or loss of the host ends the right to read again. [External runner example](codex.md)
 
+Use `persistentAppMethods` in the readiness payload for control methods on named persistent APP configurations. They are callable while the APP is busy or stopped and do not start an executor. The controller checks the caller's method permit and invokes `@app.call` with `{appId,method,data}`. A method can declare `settingsKeys` to receive selected resolved manifest values in `settings`. Values requiring work-item parameters are omitted. Include only settings that the method can safely expose to its callers.
+
+Declare events that a persistent host publishes in `persistentFeatures`. A host can send `{type:"appEvent",payload:{appId,event,data}}` after committing a change. The controller checks the installed runner, APP configuration and event schema. Delivery observes the recipients' ordinary event permissions.
+
 ## Interactive PROFILE features
 
 Add a `profileTerminalMethods` dictionary to the managed host's `runnerReady.payload`. Each local feature declares a description, optional version (defaults to `"1"`), optional `doc` and optional `schema.input`. The latter validates the launch input, e.g. `{"args":["report"],"env":{"FORMAT":"json"}}`. Unspecified fields are omitted. Expose distinct names for methods and CLI features. The ordinary method takes precedence in case of a collision.

@@ -31,11 +31,19 @@ After creation, call `$.permissions.set` on the new node to replace its rules. T
 
 ## Checking and narrowing permissions
 
-Use the native RPC operation `checkPermissions` to ask about a particular action and its input. It returns `{"allowed":true}` or `{"allowed":false}`. Omit `subject` to check the caller. A foreign subject requires a matching permission such as `{"node":"SUPPORT_TEAM/**","checkPermissions":true}`. The controller reports the same permission error for an unavailable or unauthorized subject. The actual call checks permissions again.
+Use the native RPC operation `checkPermissions` to ask about a particular action and its input. By default, or with `"mode":"exact"`, it returns `{"allowed":true}` or `{"allowed":false}`. Omit `subject` to check the caller. A foreign subject requires a matching permission such as `{"node":"SUPPORT_TEAM/**","checkPermissions":true}`. The controller reports the same permission error for an unavailable or unauthorized subject. The actual call checks permissions again.
 
 ```json
 {"subject":"IVAN_USER","action":{"type":"call","node":"TELEGRAM_APP","method":"telegram.sendMessage","data":{"chatId":42,"text":"Ready"}}}
 ```
+
+To check a method or event before its payload is available, pass `"mode":"withoutData"` and omit `action.data`.
+
+```json
+{"mode":"withoutData","action":{"type":"event","node":"TELEGRAM_APP","event":"telegram.message"}}
+```
+
+The result contains a `decision` field. `allowed` means the permission rules permit the action for every payload. `denied` means the rules rule out every payload. `dependsOnData` means the check cannot establish either result without evaluating data. For example, an earlier payload-based deny can override a later unconditional permit. With `dependsOnData`, use an exact check once you have the payload. Restrictions on the subject and request apply in both modes.
 
 Choose the action that corresponds to the operation you intend to perform.
 

@@ -57,6 +57,12 @@ The PROFILE selects the authorization the APP can use. The APP's effective permi
 
 **Upgrading from shared permission limits:** Review APP permissions before upgrading the controller. A PROFILE which previously limited an APP to read-only access will no longer restrict the APP's own writes. Move required restrictions to the APP or its TEAM.
 
+## Switch model or effort
+
+Select the model and effort below the chat composer to edit them. This control requires permission to read the settings, list the model choices and update a permitted pair. Select **Apply** to save. The change takes effect when the next turn starts. An active turn, including messages steered into it, keeps its original settings. The APP keeps its selection across restarts and session clears.
+
+The same settings are available through `agent.model.get`, `agent.model.list` and `agent.model.set`. Changing only the model keeps the current effort when the new model supports it. To change to a model with incompatible effort, send a supported pair. [Chat method contract](dev/agent-chat.md#model-settings)
+
 ## Working directory and shell commands
 
 Each Codex APP executor can read its own generated images at the path returned by image generation. To keep an image after the executor stops, copy it to a writable workspace directory. In a chat reply, use Markdown such as `![Blue die](/workspace/dice.png)` to show the saved image. The viewer needs read permission for that file. Requests delivered through another channel follow the APP instructions for that channel.

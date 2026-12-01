@@ -151,9 +151,11 @@ export function matchesName(filter: NameSelector | undefined, method: string): b
 }
 
 export type Capability = 'methods'|'events'|'http'|'network'|'delivery'|'discover'|'checkPermissions';
+export type PermissionBound = 'possible'|'guaranteed';
+
 export function allowsAtLevel(rules: Permissions, owners: string[], targets: string[], targetType: NodeType,
     actorId: string, method?: string, capability: Capability = method === undefined ? 'discover' : 'methods',
-    data?: unknown, resolve?: ResolveNodes, member?: (team:string,id:string)=>boolean): boolean {
+    data?: unknown, resolve?: ResolveNodes, member?: (team:string,id:string)=>boolean, bound?: PermissionBound): boolean {
   if (rules === null) return true;
   for (const rule of rules) {
     const mask = rule[capability];
@@ -162,7 +164,10 @@ export function allowsAtLevel(rules: Permissions, owners: string[], targets: str
       if (typeof mask === 'object' && !Array.isArray(mask)) {
         const matched = Object.entries(mask).some(([name,condition]) => matchesName(name,method) &&
           list(condition).some(schema => {
-            if (schema === '*') return true;
+            if (schema === '*' || schema === true) return true;
+            if (schema === false) return false;
+            // For an unknown predicate, take the branch that favors this bound.
+            if (bound) return (bound === 'possible') !== !!rule.deny;
             try { return compilePolicySchema(schema,resolve)(data); } catch { return !!rule.deny; }
           }));
         if (!matched) continue;

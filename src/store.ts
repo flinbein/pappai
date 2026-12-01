@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { allowsAtLevel, filesystemProfile, fileLevel, mountedPermissions, networkAllowed, selectsNode, validNodes, validateSchemaSelector, validatePermissions } from './permits.ts';
-import type { Capability, NodeType, Permissions, Rule } from './permits.ts';
+import type { Capability, NodeType, PermissionBound, Permissions, Rule } from './permits.ts';
 
 export type NodeStatus = 'stopped' | 'working' | 'stopping' | 'error';
 export type NodeRecord = {
@@ -348,7 +348,8 @@ export class Store {
     return {sandbox,allows};
   }
 
-  private permitted(actorId: string,targetId: string,capability: Capability,method?:string,data?:unknown,recovery = false, live = false) {
+  private permitted(actorId: string,targetId: string,capability: Capability,method?:string,data?:unknown,recovery = false, live = false,
+    bound?:PermissionBound) {
     const actor = this.get(actorId), target = this.get(targetId);
     if (!actor || (!(live && actor.type==='app') && !(recovery && actor.type==='user' && actorId===targetId) && !activeCaller(actor)) || !target) return false;
     const targets = this.chain(target).map(n=>n.id);
@@ -359,7 +360,7 @@ export class Store {
         const snapshot=profileMethod && this.db.prepare('SELECT rules FROM migrated_profile_methods WHERE node=?').get(owner.id);
         const rules=snapshot ? JSON.parse(String(snapshot.rules)) : owner.permissions;
         return allowsAtLevel(rules,this.chain(owner).map(n=>n.id),targets,target.type,actorId,method,capability,data,
-          (selector,types)=>this.resolveNodes(owner.id,selector,types),this.member);
+          (selector,types)=>this.resolveNodes(owner.id,selector,types),this.member,bound);
       }));
     } catch { return false; }
   }
@@ -393,20 +394,21 @@ export class Store {
     return client;
   }
 
-  private layerAllows(actor:string, layer:PermissionLayer, target:string, capability:Capability, method?:string, data?:unknown) {
-    if (!layer.subjects.every(id=>this.principalAllows(id,target,capability,method,data))) return false;
+  private layerAllows(actor:string, layer:PermissionLayer, target:string, capability:Capability, method?:string, data?:unknown,
+    bound?:PermissionBound) {
+    if (!layer.subjects.every(id=>this.principalAllows(id,target,capability,method,data,bound))) return false;
     const owner=layer.clientId ? this.activeClient(layer.clientId) : this.get(actor);
     const rules=layer.clientId ? owner!.permissions : layer.permissions;
     if (!rules) return true;
     const node=this.get(target);
     return !!owner && !!node && allowsAtLevel(rules,this.chain(owner).map(n=>n.id),
       this.chain(node).map(n=>n.id),node.type,actor,method,capability,data,
-      (selector,types)=>this.resolveNodes(owner.id,selector,types),this.member);
+      (selector,types)=>this.resolveNodes(owner.id,selector,types),this.member,bound);
   }
 
-  private principalAllows(id:string,target:string,capability:Capability,method?:string,data?:unknown) {
+  private principalAllows(id:string,target:string,capability:Capability,method?:string,data?:unknown,bound?:PermissionBound) {
     if (id===target && (capability==='checkPermissions' || capability==='delivery')) return activeCaller(this.get(id));
-    return this.permitted(id,target,capability,method,data);
+    return this.permitted(id,target,capability,method,data,false,false,bound);
   }
 
   private authorizeSubject(actor:string, inherited:PermissionContext, id:string) {
@@ -461,11 +463,12 @@ export class Store {
     return this.subjectsAdmin(actor,ctx);
   }
 
-  private subjectAllows(actor:string,subject:string,ctx:PermissionContext|undefined,target:string,capability:Capability,method?:string,data?:unknown) {
+  private subjectAllows(actor:string,subject:string,ctx:PermissionContext|undefined,target:string,capability:Capability,method?:string,
+    data?:unknown,bound?:PermissionBound) {
     if (capability==='methods' && target==='~' && (method?.startsWith('$.runners.') || method?.startsWith('runners.')) &&
         !this.subjectsAdmin(subject,ctx)) return false;
-    return this.principalAllows(subject,target,capability,method,data) &&
-      (ctx ?? []).every(layer=>this.layerAllows(actor,layer,target,capability,method,data));
+    return this.principalAllows(subject,target,capability,method,data,bound) &&
+      (ctx ?? []).every(layer=>this.layerAllows(actor,layer,target,capability,method,data,bound));
   }
 
   contextAllows(actor:string,ctx:PermissionContext|undefined,target:string,capability:Capability,method?:string,data?:unknown) {
@@ -484,6 +487,12 @@ export class Store {
     const action=params?.action;
     if (!action || typeof action!=='object' || Array.isArray(action)) throw Error('Expected a permission action');
     const {type,node}=action;
+    const mode=params.mode;
+    if (mode!==undefined && mode!=='exact' && mode!=='withoutData') throw Error('Unknown permission check mode');
+    if (mode==='withoutData') {
+      if (type!=='call' && type!=='event') throw Error('Expected a call or event action for withoutData');
+      if (action.data!==undefined) throw Error('Omit action data for withoutData');
+    }
     if (['network','read','write'].includes(type)) {
       const view=this.subjectFileSnapshot(actor,subject,ctx,actor===subject ? ceiling : undefined);
       if (type==='network') return {allowed:view.sandbox?.network ?? true};
@@ -495,11 +504,13 @@ export class Store {
     switch (type) {
       case 'call': {
         if (typeof action.method!=='string' || !action.method) throw Error('Expected an action method');
+        if (mode==='withoutData') return this.checkWithoutData(actor,subject,ctx,node,'methods',action.method);
         const data=normalizeCallData(action.method,action.data,this.get(node)?.type);
         return {allowed:this.subjectAllows(actor,subject,ctx,node,'methods',action.method,data)};
       }
       case 'event':
         if (typeof action.event!=='string' || !action.event) throw Error('Expected an event name');
+        if (mode==='withoutData') return this.checkWithoutData(actor,subject,ctx,node,'events',action.event);
         return {allowed:this.subjectAllows(actor,subject,ctx,node,'events',action.event,action.data)};
       case 'help': case 'discover': return {allowed:this.subjectAllows(actor,subject,ctx,node,'discover')};
       case 'delivery': return {allowed:this.subjectAllows(actor,subject,ctx,node,'delivery')};
@@ -511,6 +522,13 @@ export class Store {
       }
       default: throw Error('Unknown permission action');
     }
+  }
+
+  private checkWithoutData(actor:string,subject:string,ctx:PermissionContext|undefined,target:string,capability:'methods'|'events',
+    name:string):{decision:'allowed'|'denied'|'dependsOnData'} {
+    if (!this.subjectAllows(actor,subject,ctx,target,capability,name,undefined,'possible')) return {decision:'denied'};
+    if (this.subjectAllows(actor,subject,ctx,target,capability,name,undefined,'guaranteed')) return {decision:'allowed'};
+    return {decision:'dependsOnData'};
   }
 
   getSubscriptions(id:string): any[] {

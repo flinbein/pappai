@@ -40,8 +40,8 @@ export type ControllerHooks = {
   manifestChanged?:(appId:string)=>boolean;
   beforeRestart?:(appId:string)=>void;
   diagnosticSecrets?:(id:string)=>string[];
-  hasRunnerAppMethod?:(runner:string,method:string)=>boolean;
-  runnerAppCall?:(runner:string,appId:string,method:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number)=>Promise<unknown>;
+  hasRunnerAppMethod?:(runner:string,method:string,persistent:boolean)=>boolean;
+  runnerAppCall?:(runner:string,appId:string,method:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number,persistent:boolean)=>Promise<unknown>;
   launchSettings?:(id:string,name:string,parameters:{input:unknown;caller:string},method?:string)=>Assignment['settings'];
   executorStart?:(job:Assignment)=>void;
   executorProfileRevoked?:(workerId:string)=>void;
@@ -198,6 +198,17 @@ export class Controller {
       this.armIdle(worker);
     });
     runner.on('request', msg => { void this.request(msg); });
+    runner.on('appEvent',(name:string,msg:unknown)=>{
+      if (!msg || typeof msg!=='object') return;
+      const {appId,event,data}=msg as {appId:unknown;event:string;data:unknown};
+      if (typeof appId!=='string' || typeof event!=='string' || this.store.get(appId)?.type!=='app') return;
+      const config=this.config(appId);
+      if (config.runnerType!==name || config.mode!=='persistent') return;
+      const feature=config.features.get(event);
+      if (feature?.type!=='event' || feature.data && !feature.data(data) ||
+          Buffer.byteLength(JSON.stringify({event,data}))>10*1024) return;
+      this.route(appId,event,data);
+    });
     runner.on('exit', msg => this.exited(msg));
     runner.on('restarting', (name:string) => {
       this.runnersRestarting.add(name);
@@ -649,7 +660,8 @@ export class Controller {
     }
     if (app.type !== 'app') throw Error('APP is not working');
     const config = this.config(appId);
-    const runnerMethod=this.hooks.hasRunnerAppMethod?.(config.runnerType,method) && config.features.get(method)?.type==='method';
+    const persistent=config.mode==='persistent';
+    const runnerMethod=this.hooks.hasRunnerAppMethod?.(config.runnerType,method,persistent) && config.features.get(method)?.type==='method';
     if (!runnerMethod && app.status !== 'working') throw Error('APP is not working');
     const issue = inputIssue(config,method,version,data);
     if (issue) throw Error(issue);
@@ -660,7 +672,7 @@ export class Controller {
     if (!Number.isInteger(timeout) || timeout < 1 || timeout > DAY) throw Error('Invalid timeout');
     if (signal?.aborted) throw Error('Call cancelled');
     if (runnerMethod && this.hooks.runnerAppCall) {
-      const result=await this.hooks.runnerAppCall(config.runnerType,appId,method,data,signal,timeout);
+      const result=await this.hooks.runnerAppCall(config.runnerType,appId,method,data,signal,timeout,persistent);
       if (streamFeature.output && !streamFeature.output(result)) throw Error('Result does not match schema');
       return result;
     }
@@ -975,7 +987,7 @@ export class Controller {
     const context=this.requestContext(actor,params,inherited);
     const decision=this.store.checkPermissions(actor,params,context,view?.sandbox);
     const action=params.action;
-    if (decision.allowed && (params.subject===undefined || params.subject===actor) &&
+    if ('allowed' in decision && decision.allowed && (params.subject===undefined || params.subject===actor) &&
         (action.type==='read' || action.type==='write')) {
       return {allowed:callerFileView(this.store,actor,view,context).allows(action.path,action.type==='write')};
     }

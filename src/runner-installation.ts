@@ -33,6 +33,7 @@ export function preparedRelease(directory:string,entrypoint:string|null) {
 }
 
 export type RunnerMethod = {type:'method';version:string;description:string;doc?:string;schema?:{input?:unknown;output?:unknown}};
+type PersistentAppMethod = RunnerMethod & {settingsKeys?: string[]};
 export type ProfileCli = {type:'method';terminal:true;version:string;description:string;doc?:string;schema?:{input?:unknown}};
 const featureName=/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)*$/;
 function record(value:unknown):value is Record<string,unknown> {
@@ -54,6 +55,24 @@ function validateObjects(schema:any) {
     if (Array.isArray(schema[key])) for (const child of schema[key]) validateObjects(child);
   for (const key of ['additionalProperties','items','if','then','else','not']) validateObjects(schema[key]);
 }
+function checkedAppMethods(value:unknown, haveSettings=false) {
+  const methods=new Map<string,PersistentAppMethod>();
+  if (value!==undefined && !record(value)) throw Error('Invalid APP runner methods');
+  for (const [name,valueMethod] of Object.entries(value ?? {})) {
+    const method=valueMethod as PersistentAppMethod;
+    if (!featureName.test(name) || method?.type!=='method' || typeof method.description!=='string' ||
+        typeof method.version!=='string' || !method.version || methods.size>=128 ||
+        (method.doc!==undefined && typeof method.doc!=='string') ||
+        (method.settingsKeys!==undefined && (!haveSettings || !Array.isArray(method.settingsKeys) ||
+          method.settingsKeys.length>32 || method.settingsKeys.some(key=>typeof key!=='string' || !featureName.test(key)) ||
+          new Set(method.settingsKeys).size!==method.settingsKeys.length))) throw Error('Invalid APP runner method');
+    for (const schema of Object.values(method.schema ?? {})) compilePolicySchema(schema);
+    methods.set(name,{type:'method',version:method.version,description:method.description,
+      ...(method.doc!==undefined && {doc:method.doc}),...(method.schema && {schema:method.schema}),
+      ...(method.settingsKeys && {settingsKeys:method.settingsKeys})});
+  }
+  return methods;
+}
 export function runnerContract(payload:any) {
   if (!payload || typeof payload!=='object' || Array.isArray(payload) ||
       (payload.methods!==undefined && (!payload.methods || typeof payload.methods!=='object' || Array.isArray(payload.methods))))
@@ -66,17 +85,10 @@ export function runnerContract(payload:any) {
     for (const schema of Object.values(method.schema ?? {})) compilePolicySchema(schema);
     methods.set(name,{type:'method',version:method.version ?? '1',description:method.description,schema:method.schema});
   }
-  const appMethods = new Map<string,RunnerMethod>();
-  if (payload.appMethods!==undefined && !record(payload.appMethods)) throw Error('Invalid APP runner methods');
-  for (const [name,value] of Object.entries(payload.appMethods ?? {})) {
-    const method=value as RunnerMethod;
-    if (!featureName.test(name) || method?.type!=='method' || typeof method.description!=='string' ||
-        typeof method.version!=='string' || !method.version || appMethods.size>=128 ||
-        (method.doc!==undefined && typeof method.doc!=='string')) throw Error('Invalid APP runner method');
-    for (const schema of Object.values(method.schema ?? {})) compilePolicySchema(schema);
-    appMethods.set(name,{type:'method',version:method.version,description:method.description,
-      ...(method.doc!==undefined && {doc:method.doc}),...(method.schema && {schema:method.schema})});
-  }
+  const appMethods=checkedAppMethods(payload.appMethods);
+  const persistentAppMethods=checkedAppMethods(payload.persistentAppMethods,true);
+  for (const key of persistentAppMethods.keys())
+    if (appMethods.has(key)) throw Error('Duplicate APP runner method: '+key);
   const runConfigurationSchema=payload.runConfigurationSchema;
   if (!closedVariant(runConfigurationSchema))
     throw Error('Runner requires a strict runConfigurationSchema for a complete variant');
@@ -105,7 +117,7 @@ export function runnerContract(payload:any) {
   const conditionalPersistentFeatures=payload.conditionalPersistentFeatures;
   if (conditionalPersistentFeatures!==undefined && (!record(conditionalPersistentFeatures) ||
       !Object.values(conditionalPersistentFeatures).every(record))) throw Error('Invalid conditional persistent features');
-  return {templates,methods,appMethods,profileCli,runConfigurationSchema,conditionalPersistentFeatures,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
+  return {templates,methods,appMethods,persistentAppMethods,profileCli,runConfigurationSchema,conditionalPersistentFeatures,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
 }
 
 // Only files in this administrator-installed runner's directory may become private mounts.

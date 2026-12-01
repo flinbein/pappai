@@ -19,6 +19,14 @@ A runner that acknowledges a send with only `{"accepted":true}` can still provid
 - Expose `agent.status.get({})` with a `status` of `idle` or `working`, and publish `agent.status.updated` on changes.
 - Provide `agent.interrupt({})` to let an authorized caller stop an active turn.
 
+### Model settings
+
+`agent.model.get({})` reads `{model?,effort?}`. A present null value identifies an unknown setting. An omitted field identifies an unsupported setting. The panel hides the control when both fields are omitted. To make a field editable, include it in the input schema of `agent.model.set`. This method accepts a nonempty partial update and returns the same state as `get`.
+
+`agent.model.list({})` describes input choices. It can return `{models:[{id,name,efforts?,defaultEffort?}]}` or `{efforts,defaultEffort?}` when the effort options do not depend on a model. An `agent.model.updated` event carries `{previous,current,changed}`. The `changed` array contains only the names of fields whose values changed. Subscribe with `{"type":"object","required":["changed"],"properties":{"changed":{"type":"array","contains":{"const":"model"}}}}` to match model changes.
+
+The panel reads the model settings when permitted and subscribes when receiving every update is allowed. Otherwise it provides a refresh button. For data-dependent write rules, the panel checks the valid draft while it is being edited. Applying it makes the normal method call. The runner documents when a change takes effect and whether it requires a new session.
+
 ## Persistent Codex delivery
 
 The worker advertises `chatControls:true` in its `started` notification. A busy worker can receive a read request through `notify.chat` and reply under its call ID. This lets the user read history and status during generation.

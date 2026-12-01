@@ -16,6 +16,10 @@ The controller stores each open call under a system ID. An APP queue holds these
 
 Completing a call and releasing a worker slot can happen at different times. A client may already have received a timeout while the process is still running. The next assignment waits for that process to exit. [Implementation](../../src/controller.ts) · [Race condition tests](../../tests/controller.test.ts)
 
+## Checking permissions without data
+
+The controller evaluates the same ordered lists, membership paths and request restrictions used by exact checks. To bound the result, the possible check treats unknown schemas in allow rules as matches and unknown schemas in deny rules as misses. The guaranteed check reverses those assumptions. Name selectors and constant schema selectors keep their usual behavior. Correlations between schemas can leave a result at `dependsOnData`. [Permission checks](../permissions.md#checking-and-narrowing-permissions)
+
 ## Worker configuration
 
 The controller validates the manifest when it creates an APP and caches the prepared configuration. It uses that configuration for `help`, validators and process settings. At dispatch, the controller computes the APP's effective permissions and passes the corresponding sandbox settings to the runner. [Manifest preparation](../../src/manifest.ts) · [Starting a process](runners/process.md)

@@ -24,6 +24,10 @@ test('installed Codex package imports an authorized profile and handles typed wo
   t.after(()=>rm(work,{recursive:true,force:true}));
   const apiKey='synthetic-e2e-only';
   const turns:string[]=[];
+  const modelRequests:{model:string,effort?:string,input:string}[]=[];
+  const heldModelRequest=Promise.withResolvers<void>();
+  const releaseModelResponse=Promise.withResolvers<void>();
+  let holdingModelTurn=false;
   const workspaceResults = new Map<string,string>();
   let toolTarget = '', offeredTools:string[] = [];
   let persistentApp = '';
@@ -42,6 +46,12 @@ test('installed Codex package imports an authorized profile and handles typed wo
     for await (const chunk of req) body.push(chunk);
     const request=JSON.parse(Buffer.concat(body).toString());
     turns.push(JSON.stringify(request.input));
+    modelRequests.push({model:request.model,effort:request.reasoning?.effort,input:turns.at(-1)!});
+    if (!holdingModelTurn && turns.at(-1)!.includes('HOLD-MODEL-CHANGE')) {
+      holdingModelTurn=true;
+      heldModelRequest.resolve();
+      await releaseModelResponse.promise;
+    }
     if (turns.at(-1)!.includes('HOLD-UNTIL-INTERRUPTED')) {
       res.writeHead(200,{'content-type':'text/event-stream'});
       res.write('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_hold"}}\n\n');
@@ -239,10 +249,46 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.equal(typeof firstSession?.sessionId,'string');
   assert.ok(firstSession.sizeBytes>0);
   assert.ok(Date.parse(firstSession.startedAt)>0);
+  assert.equal(service.controller.help(admin.id,{node:namedShot,features:'agent.model.get'})['agent.model.get'],undefined);
+  assert.deepEqual(await call(namedSession,'agent.model.get'),{model:'gpt-5.4',effort:null});
+  const {models}=await call(namedSession,'agent.model.list');
+  const choice=models.find(candidate=>candidate.id==='gpt-6.2-sol');
+  assert.ok(choice?.efforts?.includes('medium'));
+  const pair={model:choice.id,effort:'medium'};
+  const updates:unknown[]=[];
+  const disconnect=service.controller.connectUser(admin.id,item=>{
+    if (item.from===namedSession && item.event==='agent.model.updated') updates.push(item.data);
+    return true;
+  });
+  t.after(disconnect);
+  await call(namedSession,'agent.sendMessage',{input:'HOLD-MODEL-CHANGE'});
+  await heldModelRequest.promise;
+  try {
+    assert.equal(modelRequests.at(-1)?.model,'gpt-5.4');
+    assert.deepEqual(await call(namedSession,'agent.model.set',pair),pair);
+    await assert.rejects(call(namedSession,'agent.model.set',{effort:'unsupported'}),/effort/i);
+    assert.deepEqual(await call(namedSession,'agent.model.get'),pair);
+    const steered=await call(namedSession,'agent.sendMessage',{input:'STEER-OLD-MODEL'});
+    for (let i=0;i<120 && !(await call(namedSession,'agent.getHistory')).messages.some(m=>m.id===steered.messageId);i++)
+      await new Promise(resolve=>setTimeout(resolve,25));
+    assert.ok((await call(namedSession,'agent.getHistory')).messages.some(m=>m.id===steered.messageId));
+  } finally { releaseModelResponse.resolve(); }
+  assert.deepEqual(updates,[{previous:{model:'gpt-5.4',effort:null},current:pair,changed:['model','effort']}]);
+  for (let i=0;i<200 && (await call(namedSession,'agent.status.get')).status!=='idle';i++)
+    await new Promise(resolve=>setTimeout(resolve,25));
+  const marker='NEW-MODEL-TURN-'+firstSession.sessionId;
+  await call(namedSession,'agent.sendMessage',{input:marker});
+  for (let i=0;i<200 && !modelRequests.some(turn=>turn.input.includes(marker));i++)
+    await new Promise(resolve=>setTimeout(resolve,25));
+  const newTurn=modelRequests.find(turn=>turn.input.includes(marker));
+  assert.equal(newTurn?.model,pair.model);
+  assert.equal(newTurn?.effort,pair.effort);
+  assert.equal((await call(namedSession,'agent.session.get'))?.sessionId,firstSession.sessionId);
   assert.deepEqual(await call(namedSession,'agent.session.clear'),{accepted:true});
   for (let i=0;i<200 && await call(namedSession,'agent.session.get');i++)
     await new Promise(resolve=>setTimeout(resolve,25));
   assert.equal(await call(namedSession,'agent.session.get'),null);
+  assert.deepEqual(await call(namedSession,'agent.model.get'),pair);
   assert.deepEqual((await call(namedSession,'agent.getHistory')).messages,[]);
   const replacement=await call(namedSession,'agent.sendMessage',{input:'AFTER-SESSION-CLEAR'});
   for (let i=0;i<400 && !(await call(namedSession,'agent.getHistory')).messages.some(m=>m.role==='assistant');i++)

@@ -58,6 +58,60 @@ test('one request checks subjects together and nested requests revalidate the in
   assert.throws(()=>store.fileSnapshot(actor,nested),/Permission denied/);
 });
 
+test('checks without data follow ordered method rules and treat literal schemas as fixed matches',t=>{
+  const {store,user,team}=fixture(t);
+  const node=team('target',null);
+  const actor=user('actor',[
+    {methods:{'save.conditional':{type:'number'},'save.always':false,'save.never':true},deny:true},
+    {methods:{'save.*':true,'only.conditional':{type:'number'},'only.never':false}},
+    {methods:{'denied.conditional':{type:'number'}},deny:true},
+    {methods:'denied.*',deny:true},
+    {methods:'*'},
+    {methods:{shadowed:{type:'number'}},deny:true},
+  ]);
+  for (const [method,decision] of [
+    ['save.conditional','dependsOnData'],
+    ['save.always','allowed'],
+    ['save.never','denied'],
+    ['only.conditional','dependsOnData'],
+    ['only.never','denied'],
+    ['denied.conditional','denied'],
+    ['shadowed','allowed'],
+    ['missing.method','denied'],
+  ]) {
+    assert.deepEqual(store.checkPermissions(actor,{mode:'withoutData',action:{type:'call',node,method}}),{decision},method);
+  }
+  const action={type:'call',node,method:'save.conditional'};
+  assert.deepEqual(store.checkPermissions(actor,{action:{...action,data:1}}),{allowed:false});
+  assert.deepEqual(store.checkPermissions(actor,{action:{...action,data:'text'}}),{allowed:true});
+});
+
+test('checks without data combine membership paths with foreign subjects and inline rules',t=>{
+  const {store,user,team}=fixture(t);
+  const parent=team('parent',[]);
+  const membership=team('membership',[{node:'./**',events:{alarm:{type:'number'}}}]);
+  const node=team('source',null,membership);
+  const foreign=team('foreign',[{node,events:true}]);
+  const actor=store.setStatus(store.create(parent,'user',{
+    name:'receiver',email:'receiver@example.test',permissions:[{checkPermissions:true},{events:true}],
+  }).id,'working').id;
+  const action={type:'event',node,event:'alarm'};
+  const check=(ctx?:ReturnType<Store['restrict']>)=>store.checkPermissions(actor,{mode:'withoutData',action},ctx);
+  assert.deepEqual(check(),{decision:'denied'});
+  store.manage('~',membership,'$.team.members.add',{memberId:actor});
+  assert.deepEqual(check(),{decision:'dependsOnData'});
+  assert.deepEqual(store.checkPermissions(actor,{action:{...action,data:1}}),{allowed:true});
+  assert.deepEqual(store.checkPermissions(actor,{action:{...action,data:'text'}}),{allowed:false});
+  store.manage('~',parent,'$.permissions.set',{permissions:null});
+  assert.deepEqual(check(),{decision:'allowed'});
+  const ctx=store.restrict(actor,undefined,[foreign],[{node,events:{alarm:{type:'number'}}}]);
+  assert.deepEqual(check(ctx),{decision:'dependsOnData'});
+  assert.deepEqual(check(store.restrict(actor,ctx,[],[])),{decision:'denied'});
+  store.manage('~',foreign,'$.permissions.set',{permissions:[]});
+  assert.deepEqual(check(ctx),{decision:'denied'});
+  assert.deepEqual(store.checkPermissions(actor,{mode:'withoutData',subject:membership,action}),{decision:'dependsOnData'});
+});
+
 test('directories intersect direct discoveries before adding ancestors; inline selectors retain the caller',t=>{
   const {store,user,team}=fixture(t);
   const parent=team('parent',null);
@@ -92,6 +146,9 @@ test('TEAM callers, action data and strict workspace administrator checks match 
     const broad=store.restrict('~',undefined,[],[{methods:true}]);
     assert.equal(store.contextAllows('~',broad,'~','methods',method,{}),false);
     assert.equal(store.contextAllows('~',store.restrict('~',undefined,[target]),'~','methods',method,{}),true);
+    const request={mode:'withoutData',action:{type:'call',node:'~',method}};
+    assert.deepEqual(store.checkPermissions('~',request,broad),{decision:'denied'});
+    assert.deepEqual(store.checkPermissions('~',request,store.restrict('~',undefined,[target])),{decision:'allowed'});
   }
   const inspector=user('creator',[{node:'~',methods:{'$.children.createTeam':{type:'object',properties:{name:true},required:['name']}}}]);
   assert.equal(store.checkPermissions(inspector,{action:{type:'call',node:'~',method:'$.children.createTeam',data:{name:'new'}}}).allowed,true);

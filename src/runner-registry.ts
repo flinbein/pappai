@@ -142,7 +142,9 @@ export class RunnerRegistry extends EventEmitter {
     return this.entries().filter(entry=>this.available(entry.name)).flatMap(({name})=>{
       const contract=this.contracts.get(name);
       const schema=name==='process' ? processRunConfigurationSchema : contract?.runConfigurationSchema;
-      return schema ? [{name,schema,appMethods:Object.fromEntries(contract?.appMethods ?? []),persistentFeatures:contract?.persistentFeatures,conditionalPersistentFeatures:contract?.conditionalPersistentFeatures,kind:contract?.kind}] : [];
+      return schema ? [{name,schema,appMethods:Object.fromEntries(contract?.appMethods ?? []),
+        persistentAppMethods:Object.fromEntries(Array.from(contract?.persistentAppMethods ?? [],([key,{settingsKeys,...feature}])=>[key,feature])),
+        persistentFeatures:contract?.persistentFeatures,conditionalPersistentFeatures:contract?.conditionalPersistentFeatures,kind:contract?.kind}] : [];
     });
   }
   available(name:string) { return this.hosts.has(name) && !this.busy.has(name); }
@@ -160,6 +162,12 @@ export class RunnerRegistry extends EventEmitter {
       if(!owner || owner.host!==host || owner.app!==msg.appId) return;
       if(event==='exit') this.owners.delete(key);
       this.emit(event,msg);
+    });
+    host.on('appEvent',msg=>{
+      if (this.hosts.get(entry.name)!==host || !this.available(entry.name)) return;
+      const features=this.contracts.get(entry.name)?.persistentFeatures;
+      if (!features || typeof msg.event!=='string' || !Object.hasOwn(features,msg.event)) return;
+      this.emit('appEvent',entry.name,msg);
     });
     host.once('lost',(issue:string)=>{
       if(this.hosts.get(entry.name)!==host) return;
@@ -234,11 +242,16 @@ export class RunnerRegistry extends EventEmitter {
       for (const [method,feature] of contract.methods) methods.set('runners.'+name+'.'+method,feature);
     return methods;
   }
-  hasAppMethod(name:string,method:string) { return this.contracts.get(name)?.appMethods.has(method) ?? false; }
-  async appCall(name:string,appId:string,method:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number) {
+  hasAppMethod(name:string,method:string,persistent=false) {
+    const contract=this.contracts.get(name);
+    return !!(contract?.appMethods.has(method) || persistent && contract?.persistentAppMethods.has(method));
+  }
+  async appCall(name:string,appId:string,method:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number,
+    persistent=false,settings?: (keys:string[])=>Record<string,unknown>) {
     const host=this.hosts.get(name);
-    if (!host || !this.available(name) || !this.hasAppMethod(name,method)) throw Error('Runner APP method unavailable');
-    return host.adminCall('@app.call',{appId,method,data},signal,timeoutMs);
+    if (!host || !this.available(name) || !this.hasAppMethod(name,method,persistent)) throw Error('Runner APP method unavailable');
+    const keys=persistent ? this.contracts.get(name)?.persistentAppMethods.get(method)?.settingsKeys : undefined;
+    return host.adminCall('@app.call',{appId,method,data,...(keys && {settings:settings?.(keys)})},signal,timeoutMs);
   }
   async workspaceCall(actor:string,method:string,data:unknown,signal?:AbortSignal,timeoutMs=600_000) {
     if ((actor!=='~' && this.store.get(actor)?.type!=='user') || !this.store.isAdmin(actor) || !this.store.allows(actor,'~',method,data)) throw Error('Permission denied');
