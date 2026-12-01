@@ -143,9 +143,11 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     created:id=>controller.nodeCreated(id,'stopped'),
   });
   runner.on('restarted',name=>{ sources.restore(); controller.runnerRestarted(name); });
-  runner.on('configurationsChanged',()=>sources.restore());
+  runner.on('configurationsChanged',()=>{ sources.restore(); controller.runnerCatalogChanged(); });
+  runner.on('catalogChanged',()=>controller.runnerCatalogChanged());
   const initialized=runner.initialized.then(()=>{
     sources.restore();
+    controller.runnerCatalogChanged();
     for (const node of store.eventRecipients()) controller.emitSystem(node.id,'$.node.init',{},node.id);
   });
   const template=process.env.PAPPAI_APP_HOST_TEMPLATE;

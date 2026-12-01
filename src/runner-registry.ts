@@ -143,6 +143,7 @@ export class RunnerRegistry extends EventEmitter {
       const contract=this.contracts.get(name);
       const schema=name==='process' ? processRunConfigurationSchema : contract?.runConfigurationSchema;
       return schema ? [{name,schema,appMethods:Object.fromEntries(contract?.appMethods ?? []),
+        appDocuments:Object.fromEntries(contract?.appDocuments ?? []),
         persistentAppMethods:Object.fromEntries(Array.from(contract?.persistentAppMethods ?? [],([key,{settingsKeys,...feature}])=>[key,feature])),
         persistentFeatures:contract?.persistentFeatures,conditionalPersistentFeatures:contract?.conditionalPersistentFeatures,kind:contract?.kind}] : [];
     });
@@ -155,7 +156,12 @@ export class RunnerRegistry extends EventEmitter {
     if (entry.managed) checkedEntrypoint(this.root,entry.name,entry.entrypoint);
     const host=new ProcessRunner(entry.entrypoint ? pathToFileURL(entry.entrypoint) : undefined,String(row?.config ?? '{}'),entry.name,directory);
     this.hosts.set(entry.name,host);
-    if (entry.entrypoint) this.profiles.attach(entry.name,host);
+    if (entry.entrypoint) {
+      this.profiles.attach(entry.name,host);
+      host.once('profileMethods',()=>{
+        if (!this.busy.has(entry.name)) this.emit('catalogChanged');
+      });
+    }
     for(const event of ['request','started','written','steered','reply','stderr','exit']) host.on(event,msg=>{
       const key=msg?.workerId ?? msg?.id;
       const owner=this.owners.get(key);
@@ -174,7 +180,10 @@ export class RunnerRegistry extends EventEmitter {
       this.hosts.delete(entry.name);
       this.forget(host);
       this.contracts.delete(entry.name);
-      if (!this.busy.has(entry.name)) this.emit('lost',issue,entry.name);
+      if (!this.busy.has(entry.name)) {
+        this.emit('lost',issue,entry.name);
+        this.emit('catalogChanged');
+      }
       void this.closeHost(host);
     });
     if (!entry.managed) return;

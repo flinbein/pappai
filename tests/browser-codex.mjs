@@ -86,7 +86,10 @@ export async function exerciseRunnerInstaller(page, exec, detached, codex, captu
   exec('test','-f',entrypoint);
   const method = 'runners.'+name+'.'+(codex ? 'getVersion' : 'echo');
   if (codex) await page.getByRole('link',{name:'Check CLI status'}).click();
-  else await page.locator('[data-action="methods/'+method+'"]').click();
+  else {
+    await page.getByRole('button',{name:'Features',exact:true}).click();
+    await page.locator('[data-action="methods/'+method+'"]').click();
+  }
   await page.locator('#arguments').fill(JSON.stringify(codex ? {} : {value:'terminal release'}));
   await page.locator('#method-call [type="submit"]').click();
   await page.locator('#method-result').filter({hasText:codex ? 'configured' : 'terminal release'}).waitFor();
@@ -153,13 +156,32 @@ export async function exerciseCodexPanel(page, exec, detached) {
   await page.locator('.breadcrumbs').getByRole('button',{name:'Chat'}).click();
   await page.locator('#chat').getByText('panel reply',{exact:true}).waitFor();
   await page.setViewportSize({width:1280,height:800});
+  const featurePanel = page.getByRole('navigation', {name:'Features'});
+  await featurePanel.getByRole('button', {name:'Features',exact:true}).click();
+  await featurePanel.getByRole('button', {name:'Expand agent',exact:true}).click();
+  const contextFeature = featurePanel.locator('[data-action="methods/agent.context.get"]');
+  const contextBar = page.locator('.chat-context-bar');
+  assert.equal(await contextFeature.count(),0);
+  assert.equal(await contextBar.count(),0);
+  const rpc = (method,data) => JSON.parse(exec('pappai','call',app,method,JSON.stringify(data)));
+  const source = rpc('$.app.manifest.get',{});
+  const settings = Object.values(source.manifest.run)[0].settings;
+  for (const trackContext of [true,false]) {
+    settings.trackContext = trackContext;
+    rpc('$.app.manifest.set',{source});
+    rpc('$.app.restart',{});
+    const state = trackContext ? 'visible' : 'detached';
+    await contextFeature.waitFor({state});
+    await contextBar.waitFor({state});
+    assert.equal(new URL(page.url()).pathname,'/nodes/'+app+'/chat');
+  }
+  console.log('PASS: effective contracts update Features and chat in the same open tab');
   await page.locator('[data-action="methods/agent.sendMessage"]').click();
   await page.locator('#schema-block summary').click();
   assert.match(await page.locator('#feature-schema').textContent(),/"input"/);
   await fill('arguments','{invalid');
   await page.locator('#method-call button').click();
   await page.getByText(/Invalid JSON/).waitFor();
-  const featurePanel = page.getByRole('navigation', {name:'Documentation'});
   const lifecycle = featurePanel.getByRole('button', {name:'Expand $.lifecycle',exact:true});
   if (await lifecycle.isVisible()) await lifecycle.click();
   await featurePanel.locator('[data-action="methods/%24.lifecycle.statusChanged"]').click();

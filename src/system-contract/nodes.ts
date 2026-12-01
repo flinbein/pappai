@@ -7,6 +7,7 @@ export const node = {
   '$.node.get': method('Read the ID, type, name, parent ID and status.', 'Call with {}. The parentId identifies the structural parent. For a direct child of the workspace its value is "~". Memberships are available separately through $.memberships.list.', empty,
     object({id, type: {enum: ['workspace','team', 'app', 'user', 'profile', 'client']}, name: string, parentId: either(id,nil), status})),
   '$.node.created': event('This node was created.', 'The new node publishes its initial status after successful creation. Read its identity with $.node.get. A new TEAM starts working. A new CLIENT, USER, APP or PROFILE starts stopped.', object({status})),
+  '$.node.contractChanged': event('The node’s advertised features changed.', 'The controller publishes {} from the affected node after applying a change to the features returned by help. Refresh help with features, doc and schema set to true to read the current contract. A pending manifest does not change the contract until it is applied.', empty),
 };
 
 export const lifecycle = {

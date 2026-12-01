@@ -52,6 +52,8 @@ Use `persistentAppMethods` in the readiness payload for control methods on named
 
 Declare events that a persistent host publishes in `persistentFeatures`. A host can send `{type:"appEvent",payload:{appId,event,data}}` after committing a change. The controller checks the installed runner, APP configuration and event schema. Delivery observes the recipients' ordinary event permissions.
 
+Use `appDocuments` to advertise service documents for APPs that select the runner. Keys are feature names. Each value has a `version`, a `description`, and optional Markdown in `doc`. For example, an `agent` document groups features named `agent.*`. An APP feature with the same name takes precedence over the runner document.
+
 ## Interactive PROFILE features
 
 Add a `profileTerminalMethods` dictionary to the managed host's `runnerReady.payload`. Each local feature declares a description, optional version (defaults to `"1"`), optional `doc` and optional `schema.input`. The latter validates the launch input, e.g. `{"args":["report"],"env":{"FORMAT":"json"}}`. Unspecified fields are omitted. Expose distinct names for methods and CLI features. The ordinary method takes precedence in case of a collision.

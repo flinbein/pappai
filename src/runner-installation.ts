@@ -86,6 +86,16 @@ export function runnerContract(payload:any) {
     methods.set(name,{type:'method',version:method.version ?? '1',description:method.description,schema:method.schema});
   }
   const appMethods=checkedAppMethods(payload.appMethods);
+  const appDocuments=new Map<string,{type:'document';version:string;description:string;doc?:string}>();
+  if (payload.appDocuments!==undefined && !record(payload.appDocuments)) throw Error('Invalid APP runner documentation');
+  for (const [name,value] of Object.entries(payload.appDocuments ?? {})) {
+    if (appDocuments.size>=128 || !featureName.test(name) || !record(value) ||
+        typeof value.description!=='string' || value.description.length>255 ||
+        typeof value.version!=='string' || !value.version ||
+        (value.doc!==undefined && typeof value.doc!=='string'))
+      throw Error('Invalid APP runner document');
+    appDocuments.set(name,{type:'document',version:value.version,description:value.description,doc:value.doc});
+  }
   const persistentAppMethods=checkedAppMethods(payload.persistentAppMethods,true);
   for (const key of persistentAppMethods.keys())
     if (appMethods.has(key)) throw Error('Duplicate APP runner method: '+key);
@@ -117,7 +127,7 @@ export function runnerContract(payload:any) {
   const conditionalPersistentFeatures=payload.conditionalPersistentFeatures;
   if (conditionalPersistentFeatures!==undefined && (!record(conditionalPersistentFeatures) ||
       !Object.values(conditionalPersistentFeatures).every(record))) throw Error('Invalid conditional persistent features');
-  return {templates,methods,appMethods,persistentAppMethods,profileCli,runConfigurationSchema,conditionalPersistentFeatures,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
+  return {templates,methods,appMethods,appDocuments,persistentAppMethods,profileCli,runConfigurationSchema,conditionalPersistentFeatures,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
 }
 
 // Only files in this administrator-installed runner's directory may become private mounts.

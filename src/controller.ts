@@ -1,6 +1,7 @@
 import { callerFileView, type FileView } from './file-delegations.ts';
 import { checkAppDirectory, runAppShell } from './app-shell.ts';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { EventEmitter } from 'node:events';
 import { MethodStream,packet } from './method-stream.ts';
 import { prepare } from './manifest.ts';
@@ -26,6 +27,20 @@ type Worker = {
   idleTimeoutMs?:number|null; idle?:NodeJS.Timeout; first?:Work; maxRestarts:number;
 };
 type Config = ReturnType<typeof prepare>;
+type Feature = Config['features'] extends Map<string, infer T> ? T : never;
+type AdvertisedFeature = Pick<Feature,'type'|'version'|'description'|'terminal'|'pipe'|'doc'|'schema'>;
+function featureReference(entry:AdvertisedFeature,description=true,doc=true,schema=true) {
+  return {
+    type: entry.type, version: entry.version,
+    ...(entry.terminal && {terminal:true}), ...(entry.pipe && {pipe:true}),
+    ...(description && {description: entry.description}),
+    ...(doc && entry.doc !== undefined && {doc: entry.doc}),
+    ...(schema && entry.schema !== undefined && {schema: entry.schema}),
+  };
+}
+function appReferences(config:Config) {
+  return new Map(Array.from(config.features, ([name,feature])=>[name,featureReference(feature)]));
+}
 type Runner = Pick<EventEmitter,'on'> & Pick<ProcessRunner,'dispatch'|'stop'|'rejectReply'|'deliver'|'respond'|'notify'>;
 export type TerminalOrigin = 'browser'|'administrator'|'sandbox'|'executor'|'oauth';
 export type ControllerHooks = {
@@ -813,6 +828,27 @@ export class Controller {
     this.invalidatePermissions();
   }
   emitSystem(source:string,event:string,data:unknown,to?:string) { this.route(source,event,data,to); }
+  private runnerCatalogs = {workspace:new Map<string,AdvertisedFeature>(),profile:new Map<string,AdvertisedFeature>()};
+  runnerCatalogChanged() {
+    const workspace = this.hooks.workspaceFeatures?.() ?? new Map<string,AdvertisedFeature>();
+    const profile = this.profileCatalog();
+    const workspaceChanged = !isDeepStrictEqual(this.runnerCatalogs.workspace,workspace);
+    const profileChanged = !isDeepStrictEqual(this.runnerCatalogs.profile,profile);
+    this.runnerCatalogs = {workspace,profile};
+    if (workspaceChanged) this.emitSystem('~','$.node.contractChanged',{});
+    if (profileChanged) for (const node of this.store.visible('~')) {
+      if (node.type==='profile') this.emitSystem(node.id,'$.node.contractChanged',{});
+    }
+  }
+  private profileCatalog() {
+    const entries = new Map<string,AdvertisedFeature>();
+    for (const name of this.hooks.profileFeatures?.() ?? [])
+      entries.set(name,{type:'method',version:'1',description:'Configure the registered runner on this profile.'});
+    for (const [name, feature] of this.hooks.profileCliFeatures?.() ?? []) {
+      if (!entries.has(name)) entries.set(name,feature);
+    }
+    return entries;
+  }
   private route(from:string,event:string,data:unknown,to?:Rule['node'],report?:ReturnType<DeliveryReports['begin']>) {
     if (this.closing) return;
     if (event==='$.node.init' && to!==from) return;
@@ -862,6 +898,12 @@ export class Controller {
   }
   applyManifest(appId:string,manifest:any,save?:()=>void) {
     const config = prepare(manifest);
+    let active = this.configs.get(appId);
+    if (!active) {
+      try { active = this.config(appId); }
+      catch { /* A missing or unreadable previous manifest has no advertised features. */ }
+    }
+    const changed = !isDeepStrictEqual(active ? appReferences(active) : new Map(),appReferences(config));
     const rejected = new Map<string,string>();
     for (const [id,call] of this.pending) {
       if (call.appId !== appId) continue;
@@ -873,6 +915,7 @@ export class Controller {
     }
     if (save) save(); else this.store.setManifest(appId,manifest);
     this.configs.set(appId,config);
+    if (changed) queueMicrotask(() => this.emitSystem(appId,'$.node.contractChanged',{}));
     this.refreshStreams();
     for (const [id,issue] of rejected) this.finish(id,Error(issue));
     this.next(appId);
@@ -1013,13 +1056,7 @@ export class Controller {
       for (const [name,feature] of this.hooks.workspaceFeatures?.() ?? []) entries.set(name,feature);
     }
     for (const [name,feature] of systemContract(app.type)) entries.set(name,feature);
-    if (app.type==='profile') {
-      for (const name of this.hooks.profileFeatures?.() ?? [])
-        entries.set(name,{type:'method',version:'1',description:'Configure the registered runner on this profile.'});
-      for (const [name,feature] of this.hooks.profileCliFeatures?.() ?? []) {
-        if (!entries.has(name)) entries.set(name,feature);
-      }
-    }
+    if (app.type==='profile') for (const [name,feature] of this.profileCatalog()) entries.set(name,feature);
     const provides = new Map<string, Record<string, number>>();
     const nested = new Set<string>();
     for (const [name, entry] of entries) {
@@ -1038,11 +1075,7 @@ export class Controller {
     for (const [name, entry] of entries) {
       if (features === undefined ? nested.has(name) : !matchesName(features, name)) continue;
       result[name] = {
-        type: entry.type, version: entry.version,
-        ...(entry.terminal && {terminal:true}), ...(entry.pipe && {pipe:true}),
-        ...(description && {description: entry.description}),
-        ...(doc && entry.doc !== undefined && {doc: entry.doc}),
-        ...(schema && entry.schema !== undefined && {schema: entry.schema}),
+        ...featureReference(entry,description,doc,schema),
         ...(provides.has(name) && {provides: provides.get(name)}),
       };
     }

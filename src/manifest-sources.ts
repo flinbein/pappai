@@ -21,7 +21,7 @@ function unconfigured() {
 type Source = {manifest: any} | {file: string; override?: any};
 type CallerFileAccess = {allows:(name:string,actual:string)=>boolean; mounts?:ReadonlyMap<string,number>};
 type Hooks = {
-  configurations?(): {name:string;schema:unknown;appMethods?:Record<string,unknown>;persistentAppMethods?:Record<string,unknown>;
+  configurations?(): {name:string;schema:unknown;appMethods?:Record<string,unknown>;appDocuments?:Record<string,unknown>;persistentAppMethods?:Record<string,unknown>;
     persistentFeatures?:Record<string,unknown>;conditionalPersistentFeatures?:Record<string,Record<string,unknown>>;kind?:string}[];
   hasRunner(type: string): boolean;
   validateSettings?(type: string, settings: unknown): void;
@@ -271,6 +271,9 @@ export class ManifestSources {
     for (const [name, feature] of Object.entries(appMethods)) {
       if (Object.hasOwn(features,name)) throw Error('Configuration overrides a runner APP method: '+name);
       features[name]=feature;
+    }
+    for (const [name, feature] of Object.entries(contract?.appDocuments ?? {})) {
+      if (!Object.hasOwn(features,name)) features[name]=feature;
     }
     if (found.runner==='process') {
       if (settings.rpc) this.cwd(settings,source,settings.rpc);
