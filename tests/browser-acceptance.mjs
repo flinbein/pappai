@@ -154,11 +154,11 @@ async function accountAction(page, selector) {
   if (!await menu.evaluate(element => element.open)) await menu.locator('summary').click();
   await menu.locator(selector).click();
 }
-async function launchTerminal(page, commandLine) {
+async function launchTerminal(page, commandLine, administrator = false) {
   const launcher = page.locator('#new-terminal');
   if (await launcher.getAttribute('aria-selected') !== 'true') await launcher.click();
   if (commandLine !== undefined) await page.locator('#terminal-command').fill(commandLine);
-  await page.locator('#start-terminal').click();
+  await page.locator(administrator ? '#start-admin-terminal' : '#start-terminal').click();
   const selected = page.locator('.terminal-tab[data-terminal][aria-selected=true]');
   await selected.waitFor();
   const id = await selected.getAttribute('data-terminal');
@@ -223,13 +223,8 @@ async function terminal(page, {sandbox, canChooseSandbox}) {
   const launcher = page.locator('#new-terminal');
   if (await launcher.getAttribute('aria-selected') !== 'true') await launcher.click();
   assert.equal(await page.locator('#terminal-command').inputValue(), '/bin/sh -i');
-  const checkbox = page.locator('#terminal-sandbox');
-  assert.equal(await checkbox.isVisible(), canChooseSandbox);
-  if (canChooseSandbox) {
-    assert.equal(await checkbox.isChecked(), false);
-    await checkbox.setChecked(sandbox);
-  }
-  const {tab, close} = await launchTerminal(page);
+  assert.equal(await page.locator('#start-admin-terminal').isVisible(), canChooseSandbox);
+  const {tab, close} = await launchTerminal(page, undefined, !sandbox);
   await assertTerminalState(tab, 'online');
   assert.equal(await tab.locator('.terminal-tab-dot').getAttribute('title'), 'working');
   assert.equal(await page.locator('.terminal-statusbar').count(), 0);
@@ -864,7 +859,7 @@ acceptance: try {
   await directTab.locator('#new-terminal').click();
   await directTab.locator('#terminal-command').waitFor();
   assert.equal(sockets().length, 1);
-  const second = await launchTerminal(directTab, '/bin/sh -i');
+  const second = await launchTerminal(directTab, '/bin/sh -i', true);
   await assertTerminalState(second.tab, 'online');
   await sendTerminalLine(directTab, "test -z \"$PANEL_TEST\" && printf 'isolated%s\\n' environment; printf '\\033]2;Second shell\\007'");
   await second.tab.getByText('Second shell', {exact:true}).waitFor();

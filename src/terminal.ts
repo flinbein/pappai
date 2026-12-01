@@ -440,10 +440,10 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
   signal.throwIfAborted();
   if (!authorized()) throw Error('Terminal session expired');
   if (context.children.size >= 16) throw Error('Too many terminal processes');
-  const view: TerminalView = store.fileSnapshot(actor,context.permissions,context.mounted?.sandbox ?? undefined);
+  const view: TerminalView = store.fileSnapshot(actor,context.permissions,context.mounted?.sandbox ?? undefined,forceSandbox);
   if (run?.appCommand && !view.sandbox) throw Error('APP sandbox required');
-  if (!view.sandbox && (forceSandbox || action || (run && !run.appCommand))) {
-    view.sandbox = {read: [], write: [], network: !!(action || run) && !forceSandbox};
+  if (!view.sandbox && (action || (run && !run.appCommand))) {
+    view.sandbox = {read: [], write: [], network: true};
     view.allows = (path, write = false) => path === '/tmp' || path.startsWith('/tmp/') ||
       fileLevel([], path) >= (write ? 2 : 1);
   }

@@ -26,6 +26,7 @@ export type DirectoryEntry = Pick<NodeRecord,'id'|'parentId'|'type'|'name'> & {s
 type PolicyNode = Pick<NodeRecord,'id'|'parentId'|'type'|'name'|'status'|'permissions'>;
 type PermissionLayer = {readonly clientId?:string;readonly subjects: readonly string[]; readonly permissions?: Rule[]};
 export type PermissionContext = readonly PermissionLayer[];
+const appFileCeiling: Rule[] = [{write:'/workspace',network:true}];
 
 export function normalizeCreateTeamData(data: NodeSettings) {
   if (data.permissions !== undefined) return data;
@@ -302,8 +303,7 @@ export class Store {
     if (node.type!=='app') return policies;
     // An unrestricted APP can use all workspace files, while system directories
     // retain the ordinary read-only base. This level also bounds delegated I/O.
-    const ceiling:Rule[]=[{write:'/workspace',network:true}];
-    return policies.map(chain=>[...chain,ceiling]);
+    return policies.map(chain=>[...chain,appFileCeiling]);
   }
   sandbox(nodeId: string) {
     return filesystemProfile(this.principalFilePolicies(nodeId));
@@ -313,12 +313,13 @@ export class Store {
     return this.fileSnapshot(actorId).allows(path,write);
   }
 
-  fileSnapshot(actorId:string, ctx?:PermissionContext, ceiling?:ReturnType<typeof filesystemProfile>) {
+  fileSnapshot(actorId:string, ctx?:PermissionContext, ceiling?:ReturnType<typeof filesystemProfile>, forceAppSandbox=false) {
     this.validateContext(actorId,ctx);
-    return this.subjectFileSnapshot(actorId,actorId,ctx,ceiling);
+    return this.subjectFileSnapshot(actorId,actorId,ctx,ceiling,forceAppSandbox);
   }
 
-  private subjectFileSnapshot(actorId:string, subjectId:string, ctx?:PermissionContext, ceiling?:ReturnType<typeof filesystemProfile>) {
+  private subjectFileSnapshot(actorId:string, subjectId:string, ctx?:PermissionContext, ceiling?:ReturnType<typeof filesystemProfile>,
+    forceAppSandbox=false) {
     const subjects=[this.principalFilePolicies(subjectId)];
     const actor=this.get(actorId)!;
     const actorIds=this.chain(actor).map(n=>n.id);
@@ -332,7 +333,11 @@ export class Store {
       }
     }
     if (ceiling) subjects.push([[mountedPermissions(ceiling)]]);
-    const sandbox=filesystemProfile(...subjects);
+    let sandbox=filesystemProfile(...subjects);
+    if (forceAppSandbox && !sandbox) {
+      subjects.push([[appFileCeiling]]);
+      sandbox=filesystemProfile(...subjects);
+    }
     const allows=(path:string,write=false) => {
       if (typeof path !== 'string' || !path.startsWith('/') || path.includes('//') || path.includes('\0') || path.split('/').some(p=>p==='.' || p==='..')) return false;
       if (path==='/tmp' || path.startsWith('/tmp/')) return true;

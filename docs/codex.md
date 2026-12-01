@@ -18,7 +18,7 @@ pappai cli --terminal PROFILE_ID codex.authorize
 pappai call PROFILE_ID codex.status '{}'
 ```
 
-The USER needs method permissions for `codex.authorize`, `codex.setup` and `codex.status`, and network access for device login. Use your normal USER terminal when starting this command. If an administrator explicitly checks **Run in sandbox** on an ordinary terminal, that minimal sandbox disables networking for its nested commands. To import an existing file instead, use **Profile settings → Import Codex credentials**. For aliased installations, substitute the registered runner name for `codex`.
+The USER needs method permissions for `codex.authorize`, `codex.setup` and `codex.status`, and network access for device login. Start the command from a USER terminal with network access. For a USER with full permits, **Run** opens a sandboxed terminal with network access. To import an existing file instead, use **Profile settings → Import Codex credentials**. For aliased installations, substitute the registered runner name for `codex`.
 
 ## Open a Codex terminal
 

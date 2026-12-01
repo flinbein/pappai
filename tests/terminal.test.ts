@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocket } from 'ws';
@@ -111,6 +112,16 @@ test('terminal upgrade checks origin, host and session; Linux bridge provides a 
       assert.deepEqual(large.messages.at(-1), {exitCode: 0});
     }
     if (bwrap) {
+      const adminSandbox = await manual(
+        `/bin/sh -ec 'file=$(mktemp /workspace/terminal-test.XXXXXX); rm "$file"; file=$(mktemp /tmp/terminal-test.XXXXXX); rm "$file"; if file=$(mktemp /etc/terminal-test.XXXXXX 2>/dev/null); then rm "$file"; exit 1; fi; test ! -e /run/pappai/private; readlink /proc/self/ns/net'`,
+        'test=admin', true);
+      assert.deepEqual(adminSandbox.messages, [
+        {started:true,program:'/bin/sh',sandboxed:true},
+        readlinkSync('/proc/self/ns/net')+'\r\n',
+        {exitCode:0},
+      ]);
+      const restrictedWorkspace = await manual("/bin/sh -c 'test ! -e /workspace'",'test=session',true);
+      assert.deepEqual(restrictedWorkspace.messages.at(-1),{exitCode:0});
       const restricted = store.create('~', 'user', {name: 'masked interpreter', email: 'masked@example.test',
         permissions: [{read: '/usr', deny: true}]});
       sessions.set('test=masked', restricted.id);
