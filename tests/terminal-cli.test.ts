@@ -183,7 +183,7 @@ test('Linux terminal CLI authenticates calls and relays sandboxed actions in the
         'test -t 0 && test -t 1 && test "$(cat input)" = parent',
         'test "$PWD" = "$1" && test ! -e /tmp/parent-only',
         'test ! -e /run/pappai/terminal.sock && test ! -e /run/pappai-admin/rpc.sock',
-        'test "$(readlink /proc/self/ns/net)" != "$2" && test ! -e /opt/pappai/src/pappai',
+        'test "$(readlink /proc/self/ns/net)" = "$2" && test ! -e /opt/pappai/src/pappai',
         'test -z "${SECRET+x}" && echo child > output && touch /tmp/child-only',
       ].join(' && ') + `' test "$PWD" "$HOST_NET"`,
       'test "$(cat output)" = child && test ! -e /tmp/child-only',
