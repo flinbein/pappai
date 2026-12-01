@@ -107,11 +107,13 @@ For a token threshold, use `usedTokens` in place of `ratio` with a token count a
 
 ## Session size and reset
 
+Select the session size below the chat composer to see its size in bytes and the local start time. The summary shows a whole number in B, KiB, MiB or a larger binary unit. Use the shared refresh button if any visible model, session or context detail cannot receive every update automatically.
+
 Call `agent.session.get({})` to read the current session ID, start time, and logical size of its saved history file in bytes. Before the first saved turn, the result is `null`. The start time or size can be `null` if unavailable. The size excludes other runtime storage such as SQLite and generated images.
 
 Set **Maximum session size (bytes)** in the Persistent Agent template or add `settings.maxSessionBytes` to the manifest. The runner checks the size at turn boundaries and after compaction. When the measured size reaches the limit, the runner resets the session before processing more work. A long turn can grow the file past the limit before the check. For advance warning, set a personal or manifest subscription using the 10 MiB JSON Schema example in the `agent.session.updated` feature documentation. Use a threshold below the configured limit.
 
-Use **Clear session** in the chat or call `agent.session.clear({})` to request a reset. The request returns `{ "accepted": true }`. The current turn can finish, the saved history is deleted, and the pending queue continues with a fresh session. The successful reset emits `agent.session.cleared`. If deletion fails, `agent.session.get` reports `resetError` and the queue waits for a successful retry. A normal restart resumes the saved history.
+Use **Clear** in the session details and confirm, or call `agent.session.clear({})` to request a reset. The request returns `{ "accepted": true }`. The current turn can finish, the saved history is deleted, and the pending queue continues with a fresh session. The successful reset emits `agent.session.cleared`. If deletion fails, `agent.session.get` reports `resetError` and the queue waits for a successful retry. A normal restart resumes the saved history.
 
 ## Token usage
 
