@@ -628,7 +628,8 @@ acceptance: try {
   const background = (...args) => docker("exec","-d",runId,...args);
   const withCodex = !!process.env.PAPPAI_BROWSER_CODEX_DIST;
   const onlyProfileTerminal=process.argv.includes('--profile-terminal');
-  if (onlyProfileTerminal && !withCodex) throw Error('--profile-terminal requires the native Codex fixture paths');
+  const onlyFeatures=process.argv.includes('--node-features');
+  if ((onlyProfileTerminal || onlyFeatures) && !withCodex) throw Error('This scenario requires the native Codex fixture paths');
   await exerciseRunnerInstaller(admin,inContainer,background,withCodex,traffic.captureTerminalOutput);
   const call = (node,method,data)=>rpc(admin,"call",{node,method,data});
   if (withCodex) {
@@ -638,7 +639,8 @@ acceptance: try {
       ({id:profile}=await call('~','$.children.createProfile',{name:'Terminal profile'}));
       await call(profile,'codex.setup',{authFile:'/tmp/panel-auth.json'});
       await call(profile,'$.lifecycle.start',{});
-    } else profile=await exerciseCodexPanel(admin,inContainer,background);
+    } else profile=await exerciseCodexPanel(admin,inContainer,background,{featuresOnly:onlyFeatures});
+    if (onlyFeatures) break acceptance;
     await exerciseProfileTerminal(admin,profile,true);
     console.log('PASS: administrator received a model reply in the PROFILE terminal');
     const email = 'codex-terminal@example.test';

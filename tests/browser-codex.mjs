@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 // The model fixture runs inside the disposable controller container alongside the real CLI.
 async function serveModel() {
   const {createServer} = await import('node:http');
-  createServer(async (req,res) => {
+  const model = createServer(async (req,res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     if (req.url !== '/v1/responses' || req.headers.authorization !== 'Bearer panel-test-only') return res.writeHead(401).end();
@@ -22,7 +22,9 @@ async function serveModel() {
       {type:'response.completed',response:{...response,status:'completed',output:[item],usage:{input_tokens:1,output_tokens:1,total_tokens:2}}}];
     res.writeHead(200,{'content-type':'text/event-stream'});
     res.end(events.map(e => 'event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n').join(''));
-  }).listen(19871,'127.0.0.1');
+  });
+  model.on('upgrade', (_req,socket) => socket.end('HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\n\r\n'));
+  model.listen(19871,'127.0.0.1');
 }
 
 // A registry scoped to the test package serves a real tarball entirely inside the
@@ -107,7 +109,7 @@ export function startModelFixture(exec,detached) {
   detached('node','-e','('+serveModel.toString()+')()');
 }
 
-export async function exerciseCodexPanel(page, exec, detached) {
+export async function exerciseCodexPanel(page, exec, detached, {featuresOnly=false}={}) {
   startModelFixture(exec,detached);
   const click = id => page.locator('#'+id).click();
   const fill = (id,value) => page.locator('#'+id).fill(value);
@@ -120,7 +122,8 @@ export async function exerciseCodexPanel(page, exec, detached) {
     await page.waitForFunction(n => document.querySelector('#node-name').textContent === n,name);
     return page.locator('#node-id').textContent();
   }
-  await create('team','Panel team');
+  const team = await create('team','Panel team');
+  exec('pappai','call',team,'$.permissions.set','{"permissions":null}');
   const profile = await create('profile','Panel profile');
   await click('show-profile');
   await fill('auth-file','/tmp/panel-auth.json');
@@ -128,6 +131,7 @@ export async function exerciseCodexPanel(page, exec, detached) {
   await page.getByText('Codex credentials imported.',{exact:true}).waitFor();
   await chooseNode('Panel team');
   const app = await create('app','Panel agent');
+  exec('pappai','call',app,'$.permissions.set','{"permissions":[{"write":"/workspace","network":true}]}');
   await page.locator('#app-profile select').selectOption(profile);
   await page.locator('#app-profile button').click();
   await page.locator('#manifest-details summary').click();
@@ -145,20 +149,14 @@ export async function exerciseCodexPanel(page, exec, detached) {
   await chooseNode('Panel agent'); await click('app-start');
   await page.locator('#app-status').getByText('Running',{exact:true}).waitFor();
   await page.waitForURL('**/nodes/'+app+'/chat');
-  await fill('message','panel greeting');
-  await page.locator('#send-message [type=submit]').click();
-  await page.locator('#chat').getByText('panel reply',{exact:true}).waitFor({timeout:45000});
-  await page.setViewportSize({width:390,height:760});
-  await page.locator('.breadcrumbs').getByRole('button',{name:'Panel agent'}).click();
-  await page.reload();
-  await page.locator('#workspace[data-pane=node] #node-name').waitFor();
-  assert.equal(new URL(page.url()).pathname,'/nodes/'+app+'/chat');
-  await page.locator('.breadcrumbs').getByRole('button',{name:'Chat'}).click();
-  await page.locator('#chat').getByText('panel reply',{exact:true}).waitFor();
-  await page.setViewportSize({width:1280,height:800});
   const featurePanel = page.getByRole('navigation', {name:'Features'});
-  await featurePanel.getByRole('button', {name:'Features',exact:true}).click();
+  const disclosure = featurePanel.getByRole('button', {name:'Features',exact:true});
+  assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
+  await featurePanel.getByRole('button', {name:'Refresh features'}).click();
+  assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
+  await disclosure.click();
   await featurePanel.getByRole('button', {name:'Expand agent',exact:true}).click();
+  assert.equal(await featurePanel.locator('[data-action="methods/agent"] .feature-version').textContent(),'v1');
   const contextFeature = featurePanel.locator('[data-action="methods/agent.context.get"]');
   const contextBar = page.locator('.chat-context-bar');
   assert.equal(await contextFeature.count(),0);
@@ -171,11 +169,26 @@ export async function exerciseCodexPanel(page, exec, detached) {
     rpc('$.app.manifest.set',{source});
     rpc('$.app.restart',{});
     const state = trackContext ? 'visible' : 'detached';
+    if (trackContext) await featurePanel.getByRole('button',{name:'Expand agent.context',exact:true}).click();
     await contextFeature.waitFor({state});
     await contextBar.waitFor({state});
     assert.equal(new URL(page.url()).pathname,'/nodes/'+app+'/chat');
   }
   console.log('PASS: effective contracts update Features and chat in the same open tab');
+  if (featuresOnly) return profile;
+  await fill('message','panel greeting');
+  await page.locator('#send-message [type=submit]').click();
+  await page.locator('#chat').getByText('panel reply',{exact:true}).waitFor({timeout:45000});
+  await page.setViewportSize({width:390,height:760});
+  await page.locator('.breadcrumbs').getByRole('button',{name:'Panel agent'}).click();
+  await page.reload();
+  await page.locator('#workspace[data-pane=node] #node-name').waitFor();
+  assert.equal(new URL(page.url()).pathname,'/nodes/'+app+'/chat');
+  await page.locator('.breadcrumbs').getByRole('button',{name:'Chat'}).click();
+  await page.locator('#chat').getByText('panel reply',{exact:true}).waitFor();
+  await page.setViewportSize({width:1280,height:800});
+  await disclosure.click();
+  await featurePanel.getByRole('button', {name:'Expand agent',exact:true}).click();
   await page.locator('[data-action="methods/agent.sendMessage"]').click();
   await page.locator('#schema-block summary').click();
   assert.match(await page.locator('#feature-schema').textContent(),/"input"/);
