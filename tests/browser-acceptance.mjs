@@ -525,7 +525,12 @@ async function checkMethodLink(context, origin, app) {
   await page.setViewportSize({width:1280,height:800});
   const columns = await Promise.all(['.directory','#node-content','.action-column'].map(s => page.locator(s).boundingBox()));
   assert.ok(columns.every(Boolean) && columns[0].x < columns[1].x && columns[1].x < columns[2].x);
-  const catalog = page.getByRole('navigation', {name:'Documentation'});
+  const catalog = page.getByRole('navigation', {name:'Features'});
+  const features = catalog.getByRole('button', {name:'Features',exact:true});
+  assert.equal(await features.getAttribute('aria-expanded'), 'false');
+  await catalog.getByRole('button', {name:'Refresh features'}).click();
+  assert.equal(await features.getAttribute('aria-expanded'), 'false');
+  await features.click();
   await catalog.getByRole('button', {name:'Expand $.app',exact:true}).click();
   await catalog.getByRole('button', {name:'Expand $.app.manifest',exact:true}).click();
   await catalog.locator('[data-action="methods/%24.app.manifest"]').click();
@@ -538,6 +543,7 @@ async function checkMethodLink(context, origin, app) {
   assert.equal(await page.locator('#method-call').count(), 0);
   await catalog.locator('[data-action="methods/%24.app.manifest.getApplied"]').click();
   await page.locator('#method-call').waitFor();
+  assert.equal(await catalog.locator('[data-action="methods/%24.app.manifest.getApplied"] .feature-version').textContent(), 'v1');
   console.log('PASS: nested APP documentation, event payload schema and callable method');
   await page.locator('[data-node="~"]').click();
   await page.locator('[data-action="create/team"]').click();

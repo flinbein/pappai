@@ -66,6 +66,16 @@ export function runnerContract(payload:any) {
     for (const schema of Object.values(method.schema ?? {})) compilePolicySchema(schema);
     methods.set(name,{type:'method',version:method.version ?? '1',description:method.description,schema:method.schema});
   }
+  const appDocuments=new Map<string,{type:'document';version:string;description:string;doc?:string}>();
+  if (payload.appDocuments!==undefined && !record(payload.appDocuments)) throw Error('Invalid APP runner documentation');
+  for (const [name,value] of Object.entries(payload.appDocuments ?? {})) {
+    if (appDocuments.size>=128 || !featureName.test(name) || !record(value) ||
+        typeof value.description!=='string' || value.description.length>255 ||
+        typeof value.version!=='string' || !value.version ||
+        (value.doc!==undefined && typeof value.doc!=='string'))
+      throw Error('Invalid APP runner document');
+    appDocuments.set(name,{type:'document',version:value.version,description:value.description,doc:value.doc});
+  }
   const runConfigurationSchema=payload.runConfigurationSchema;
   if (!closedVariant(runConfigurationSchema))
     throw Error('Runner requires a strict runConfigurationSchema for a complete variant');
@@ -91,7 +101,7 @@ export function runnerContract(payload:any) {
       typeof t.template!=='string' || !['cli','form'].includes(t.type) || typeof t.description!=='string' || typeof t.name!=='string' ||
       (t.readManifest!==undefined && typeof t.readManifest!=='boolean')) || new Set(templates.map(t=>t.template)).size!==templates.length)
     throw Error('Invalid manifest template declaration');
-  return {templates,methods,profileCli,runConfigurationSchema,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
+  return {templates,methods,appDocuments,profileCli,runConfigurationSchema,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
 }
 
 // Only files in this administrator-installed runner's directory may become private mounts.

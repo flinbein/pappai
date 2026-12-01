@@ -10,6 +10,8 @@ Use `discover` to list visible nodes and `help` to inspect methods and events. T
 
 ### Browse a node's contract
 
+Open **Features** on a node to browse its documents, methods and events, with the version shown on each row. TTY and pipe-only methods have separate icons. The refresh button also works with the tree collapsed. The panel refreshes the contract automatically when it receives `$.node.contractChanged` from the open node.
+
 `help({node})` returns an object keyed by feature name. It shows entries with no registered ancestor. Each entry has a type (`method`, `event` or `document`), a version and a short description. A feature with descendants also has `provides`, counting descendants by type. Zero counts are omitted. Any feature may have children.
 
 System services appear as documents whose names begin with `$.`. Each node of a supported type implements the whole service. If an agent knows the name and version of a system service from one node, it can use that same interface on another node advertising the same pair. The caller still needs permission for the operation and its arguments.

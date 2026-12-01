@@ -57,6 +57,30 @@ test('help describes core operations and preserves the manifest author’s docum
   assert.equal(result['$.app.restart'].description, 'Restart execution and preserve queued work.');
   assert.equal(result[method].description, 'Trim a message.');
 });
+
+test('contractChanged observes applied features and ignores runtime-only changes', async () => {
+  const {controller, node} = fixture();
+  const help = () => controller.help('owner', {node: 'app', features:true, doc:true, schema:true});
+  const notices = [];
+  controller.emitSystem = (from, event, data) => notices.push({from, event, data, feature:help()[method]});
+  assert.equal(help()['$.node.contractChanged']?.type, 'event');
+  const next = structuredClone(manifest);
+  const apply = () => controller.applyManifest('app', next, () => { node.manifest = structuredClone(next); });
+  next.run.settings.args = ['different.mjs'];
+  apply();
+  await Promise.resolve();
+  assert.deepEqual(notices, []);
+  next.run.settings.features[method].doc = 'Updated documentation.';
+  apply();
+  await Promise.resolve();
+  assert.deepEqual(notices, [{from:'app', event:'$.node.contractChanged', data:{}, feature:help()[method]}]);
+  assert.equal(notices[0].feature.doc, 'Updated documentation.');
+  delete next.run.settings.features[method];
+  apply();
+  await Promise.resolve();
+  assert.equal(notices.length, 2);
+  assert.equal(notices[1].feature, undefined);
+});
 test('help counts registered descendants of any type independently of the selection', () => {
   const {controller, node} = fixture();
   node.manifest = structuredClone(manifest);
