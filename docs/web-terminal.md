@@ -1,6 +1,6 @@
 # Web terminal
 
-Sign in and open **Terminal** from the sidebar or visit `/terminal`. The **+** tab shows a launch form. Press Enter or select **Run** to start a sandboxed terminal. The default is `/bin/sh -i`. To start a different installed program, enter its name and arguments, for example `node` or `node "/workspace/my script.js"`. For a shell pipeline, explicitly invoke a shell, for example `/bin/sh -c 'ls /tmp | sort'`.
+Sign in and open **Terminal** from the sidebar or visit `/terminal`. The **+** tab shows a launch form. Press Enter or select **Run** to start a sandboxed terminal. The default command is the executable named by `SHELL` in the USER's saved environment. The form falls back to `/bin/sh` when the setting is empty, missing or unavailable to the signed-in USER. To start a different installed program, enter its name and arguments, for example `node` or `node "/workspace/my script.js"`. For a shell pipeline, explicitly invoke a shell, for example `/bin/sh -c 'ls /tmp | sort'`.
 
 Use **+** again to open another terminal. Each terminal has its own process, input and scrollback. Switching tabs or visiting another workspace pane keeps the terminals running. Reloading restores the selected tab, including its group. A removed tab or a new shared session opens **+**. The tab displays the program name or its current title. The status icon pulses when the process changes state. Hover over it to see the state or exit code. The icon remains still when reduced motion is enabled.
 
@@ -52,4 +52,4 @@ Call `$.user.env.list({})` on the USER to read terminal defaults. Call `$.user.e
 
 New ordinary terminals inherit these values. Explicit launch values take precedence. An accessible absolute HOME is used as the initial directory. APP executors and method terminals have their own environments. Names starting with `PAPPAI_` are reserved.
 
-User environment defaults apply only to sandboxed terminals. An unsandboxed administrator terminal uses the explicit environment supplied at launch.
+User environment defaults apply only to sandboxed terminals. **Run as administrator** uses `/bin/sh` unless you edit the command. It uses the explicit environment supplied at launch.

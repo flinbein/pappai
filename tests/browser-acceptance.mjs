@@ -222,7 +222,7 @@ async function terminal(page, {sandbox, canChooseSandbox}) {
   if (new URL(page.url()).pathname !== '/terminal') await page.locator('#nav-terminal').click();
   const launcher = page.locator('#new-terminal');
   if (await launcher.getAttribute('aria-selected') !== 'true') await launcher.click();
-  assert.equal(await page.locator('#terminal-command').inputValue(), '/bin/sh -i');
+  assert.equal(await page.locator('#terminal-command').inputValue(), '/bin/sh');
   assert.equal(await page.locator('#start-admin-terminal').isVisible(), canChooseSandbox);
   const {tab, close} = await launchTerminal(page, undefined, !sandbox);
   await assertTerminalState(tab, 'online');
