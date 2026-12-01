@@ -218,3 +218,22 @@ test('persistent chat steers only matching senders and serves controls while the
   assert.equal(deliveries.at(-1).id,legacy.messageId);
   controller.shutdown();
 });
+
+test('runner-owned APP calls enforce method permits and do not start an executor',async()=>{
+  const method='agent.usage.get';
+  const app={id:'app',type:'app',status:'stopped',manifest:{run:{type:'usage-runner',settings:{features:{
+    [method]:{type:'method',version:'1',description:'Read usage'},
+  }}},executors:{mode:'oneShot'}}};
+  const store={get:()=>app,allows:(actor:string)=>actor==='allowed'};
+  const runner=Object.assign(new EventEmitter(),{dispatch(){throw Error('Unexpected executor launch')}});
+  const controller=new Controller(store as never,runner as never,{
+    hasRunnerAppMethod:(name,key)=>name==='usage-runner' && key===method,
+    runnerAppCall:async(name,id,key,data)=>{
+      assert.deepEqual([name,id,key,data],['usage-runner','app',method,{}]);
+      return {total:12};
+    },
+  });
+  const call=(actor:string)=>controller.call(actor,{node:app.id,method,data:{}});
+  assert.deepEqual(await call('allowed'),{total:12});
+  await assert.rejects(call('denied'),/Permission denied/);
+});

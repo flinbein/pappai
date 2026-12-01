@@ -40,6 +40,8 @@ export type ControllerHooks = {
   manifestChanged?:(appId:string)=>boolean;
   beforeRestart?:(appId:string)=>void;
   diagnosticSecrets?:(id:string)=>string[];
+  hasRunnerAppMethod?:(runner:string,method:string)=>boolean;
+  runnerAppCall?:(runner:string,appId:string,method:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number)=>Promise<unknown>;
   launchSettings?:(id:string,name:string,parameters:{input:unknown;caller:string},method?:string)=>Assignment['settings'];
   executorStart?:(job:Assignment)=>void;
   executorProfileRevoked?:(workerId:string)=>void;
@@ -65,7 +67,7 @@ function inputIssue(config: Config, method: string, version: unknown, data: unkn
   if (feature.input && !feature.input(data)) return 'Input does not match schema';
 }
 
-const chatQueries = new Set(['agent.getHistory','agent.status.get','agent.context.get','agent.context.compact','agent.context.compaction.get']);
+const chatQueries = new Set(['agent.getHistory','agent.status.get','agent.context.get','agent.context.compact','agent.context.compaction.get','agent.session.get','agent.session.clear']);
 
 export class Controller {
   store:Store;
@@ -645,8 +647,10 @@ export class Controller {
       if (feature.input && !feature.input(data)) throw Error('Input does not match schema for ' + method);
       return (await this.system(actor,app,method,data,context,callerView ?? (worker && this.hooks.executorView?.(worker.id)))) ?? null;
     }
-    if (app.type !== 'app' || app.status !== 'working') throw Error('APP is not working');
+    if (app.type !== 'app') throw Error('APP is not working');
     const config = this.config(appId);
+    const runnerMethod=this.hooks.hasRunnerAppMethod?.(config.runnerType,method) && config.features.get(method)?.type==='method';
+    if (!runnerMethod && app.status !== 'working') throw Error('APP is not working');
     const issue = inputIssue(config,method,version,data);
     if (issue) throw Error(issue);
     if (Buffer.byteLength(JSON.stringify({method,data})) > 10 * 1024) throw Error('Input too large');
@@ -655,6 +659,11 @@ export class Controller {
     const timeout = params.timeoutMs ?? DAY;
     if (!Number.isInteger(timeout) || timeout < 1 || timeout > DAY) throw Error('Invalid timeout');
     if (signal?.aborted) throw Error('Call cancelled');
+    if (runnerMethod && this.hooks.runnerAppCall) {
+      const result=await this.hooks.runnerAppCall(config.runnerType,appId,method,data,signal,timeout);
+      if (streamFeature.output && !streamFeature.output(result)) throw Error('Result does not match schema');
+      return result;
+    }
     const persistentCodex=config.mode==='persistent' && (this.hooks.isCodex?.(config.runnerType) ?? config.runnerType==='codex');
     if (method === 'agent.sendMessage' && persistentCodex) {
       if (actor === appId) throw Error('An agent cannot send a message to itself');

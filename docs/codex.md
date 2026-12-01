@@ -98,3 +98,17 @@ The following rule sends the APP its own event when context crosses 50% upward. 
 For a token threshold, use `usedTokens` in place of `ratio` with a token count as the bound. For a personal subscription, give the rule an `id` and pass it in `{"subscriptions":[...]}` to `$.subscriptions.add`.
 
 `agent.context.compact({})` acknowledges a request immediately and runs it at a turn boundary. Read `lastCompactedAt` from `agent.context.compaction.get({})` for the last successful completion. Access to each method and event follows the normal APP permissions.
+
+## Session size and reset
+
+Call `agent.session.get({})` to read the current session ID, start time, and logical size of its saved history file in bytes. Before the first saved turn, the result is `null`. The start time or size can be `null` if unavailable. The size excludes other runtime storage such as SQLite and generated images.
+
+Set **Maximum session size (bytes)** in the Persistent Agent template or add `settings.maxSessionBytes` to the manifest. The runner checks the size at turn boundaries and after compaction. When the measured size reaches the limit, the runner resets the session before processing more work. A long turn can grow the file past the limit before the check. For advance warning, set a personal or manifest subscription using the 10 MiB JSON Schema example in the `agent.session.updated` feature documentation. Use a threshold below the configured limit.
+
+Use **Clear session** in the chat or call `agent.session.clear({})` to request a reset. The request returns `{ "accepted": true }`. The current turn can finish, the saved history is deleted, and the pending queue continues with a fresh session. The successful reset emits `agent.session.cleared`. If deletion fails, `agent.session.get` reports `resetError` and the queue waits for a successful retry. A normal restart resumes the saved history.
+
+## Token usage
+
+Call `agent.usage.get({})` on a configured Codex APP to read its accumulated token usage. Persistent and one-shot workers of the APP contribute to the same counters within the selected runner installation. The result contains `since` and `tokens`. Input includes cached input, output includes reasoning output, and total equals input plus output. Inspect the method schema for the detailed counters supported by this runner.
+
+Call `agent.usage.clear({})` to begin a new accounting period. It sets a baseline at the recorded total, and subsequent token usage updates count toward the new period. Permissions for reading and clearing are separate. A session reset and an APP restart preserve the counters. When tracking starts on an existing conversation, the runner uses its first cumulative report as a baseline for that thread.

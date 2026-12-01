@@ -231,6 +231,25 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.equal(replies?.messages[0]?.role,'assistant');
   const previous=await call(namedSession,'agent.getHistory',{before:replies.messages[0].id,limit:1});
   assert.equal(previous.messages[0]?.id,sent.messageId);
+  let firstSession=await call(namedSession,'agent.session.get');
+  for (let i=0;i<200 && !(firstSession?.sizeBytes>0);i++) {
+    await new Promise(resolve=>setTimeout(resolve,25));
+    firstSession=await call(namedSession,'agent.session.get');
+  }
+  assert.equal(typeof firstSession?.sessionId,'string');
+  assert.ok(firstSession.sizeBytes>0);
+  assert.ok(Date.parse(firstSession.startedAt)>0);
+  assert.deepEqual(await call(namedSession,'agent.session.clear'),{accepted:true});
+  for (let i=0;i<200 && await call(namedSession,'agent.session.get');i++)
+    await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal(await call(namedSession,'agent.session.get'),null);
+  assert.deepEqual((await call(namedSession,'agent.getHistory')).messages,[]);
+  const replacement=await call(namedSession,'agent.sendMessage',{input:'AFTER-SESSION-CLEAR'});
+  for (let i=0;i<400 && !(await call(namedSession,'agent.getHistory')).messages.some(m=>m.role==='assistant');i++)
+    await new Promise(resolve=>setTimeout(resolve,25));
+  const nextSession=await call(namedSession,'agent.session.get');
+  assert.notEqual(nextSession?.sessionId,firstSession.sessionId);
+  assert.ok((await call(namedSession,'agent.getHistory')).messages.some(m=>m.id===replacement.messageId));
   for (const [app,method,data] of [[namedSession,'agent.sendMessage',{input:'VERIFY-APP-SHELL'}],
     [namedShot,'classify','VERIFY-APP-SHELL']] as const) {
     workspaceResults.delete('shell-probe');
