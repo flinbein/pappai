@@ -10,7 +10,9 @@ import { matchesName, validNames, validNodes, type Rule } from './permits.ts';
 import { compileSubscriptions, changeSubscriptions } from './subscriptions.ts';
 import { systemContract } from './system-contract/index.ts';
 import { DeliveryReports, type DeliveryNotice } from './delivery-reports.ts';
-import { normalizeCallData, type PermissionContext, type Store } from './store.ts';
+import { isProcessApp, normalizeCallData, type EventGraph, type NodeRecord, type PermissionContext, type Store } from './store.ts';
+import { cloneNode } from './node-clone.ts';
+import { NodeStopUnconfirmed } from './node-rpc-errors.ts';
 import type { ProcessRunner, Assignment, InputRecord } from './runner.ts';
 
 const DAY = 86_400_000;
@@ -43,9 +45,18 @@ function appReferences(config:Config) {
 }
 type Runner = Pick<EventEmitter,'on'> & Pick<ProcessRunner,'dispatch'|'stop'|'rejectReply'|'deliver'|'respond'|'notify'>;
 export type TerminalOrigin = 'browser'|'administrator'|'sandbox'|'executor'|'oauth';
+type DeleteWarning = {code:'STOP_UNCONFIRMED';appIds:string[]} | {code:'CLEANUP_PENDING';runner:string};
+type UserEventSink = (item:InputRecord,selects?:Store['selects'])=>boolean;
+type StagedEvent = {from:string;event:string;data:unknown;view?:EventGraph};
+const nodeSnapshot = ({name,type,parentId,status}:NodeRecord)=>({name,type,parentId,status});
+
 export type ControllerHooks = {
   system?:(actor:string,node:NonNullable<ReturnType<Store['get']>>,method:string,data:any,context?:PermissionContext,callerView?:FileView)=>{handled:boolean;result?:any}|undefined;
   userStopped?:()=>void;
+  fileCloneManifest?:(node:NodeRecord)=>unknown;
+  beforeNodesRemoved?:(ids:string[])=>void;
+  nodesRemoved?:(ids:string[],retained:Set<string>)=>void;
+  cleanupNodes?:(apps:string[],profiles:string[],defer:boolean)=>Promise<string[]>;
   profileCall?:(actor:string,profileId:string,method:string,data:any,callerWorkerId?:string,signal?:AbortSignal,timeoutMs?:number,callerView?:FileView,context?:PermissionContext,authorize?:()=>void)=>Promise<unknown>;
   profileCliFeatures?:()=>Map<string,{type:'method';terminal:true;version:string;description:string;doc?:string;schema?:{input?:unknown}}>;
   profileFeatures?:()=>string[];
@@ -141,7 +152,10 @@ export class Controller {
   private personal = new Map<string,ReturnType<typeof compileSubscriptions>>();
   private unconfirmed = new Set<string>();
   private reports = new DeliveryReports();
-  private userSinks = new Map<string, Set<(item:InputRecord)=>boolean>>();
+  private userSinks = new Map<string, Set<UserEventSink>>();
+  private deleting = new Set<string>();
+  private deletingBranches = new Set<string>();
+  private executorChanges = new Map<string,()=>void>();
   private closing = false;
 
   constructor(store:Store,runner:Runner,hooks:ControllerHooks = {}) {
@@ -238,6 +252,7 @@ export class Controller {
       for (const app of store.workingApps()) if (!name || this.config(app.id).runnerType === name) ids.add(app.id);
       for (const worker of [...this.workers.values()]) if (!name || worker.runnerType === name) {
         ids.add(worker.appId);
+        if (this.executorChanges.has(worker.appId)) this.unconfirmed.add(worker.appId);
         this.release(worker,String(issue));
       }
       for (const id of ids) {
@@ -266,7 +281,7 @@ export class Controller {
     this.queues.clear();
     for (const worker of this.workers.values()) this.retire(worker,false);
   }
-  connectUser(id:string,receive:(item:InputRecord)=>boolean) {
+  connectUser(id:string,receive:UserEventSink) {
     const sinks = this.userSinks.get(id) ?? new Set();
     this.userSinks.set(id,sinks);
     sinks.add(receive);
@@ -374,11 +389,16 @@ export class Controller {
       catch (error) { this.exited({id:worker.id,appId:worker.appId,stopFailed:true,issue:(error as Error).message}); }
     }
   }
-  private revalidateProfiles(refresh=true) {
+  private revalidateProfiles(refresh=true,stopIneligible=false) {
     if (refresh) this.refreshStreams();
+    if (stopIneligible) for (const app of this.store.workingApps()) {
+      if (!app.profile || isProcessApp(app)) continue;
+      try { this.store.profileFor(app); }
+      catch { this.failApp(app.id,'Profile does not permit this APP'); }
+    }
     for (const worker of [...this.workers.values()]) {
       const app=this.store.get(worker.appId);
-      if (!app || (!app.profile && !worker.profileId)) continue;
+      if (!app || isProcessApp(app) || (!app.profile && !worker.profileId)) continue;
       const changed=(app.profile ?? undefined)!==worker.profileId;
       let denied=false;
       try {
@@ -397,6 +417,7 @@ export class Controller {
   private release(worker:Worker,issue:string) {
     for (const [stream,reader] of this.readers) if (reader.executor===worker.id) stream.finish(0);
     this.workers.delete(worker.id);
+    if (this.executorChanges.has(worker.appId)) queueMicrotask(()=>this.executorChanges.get(worker.appId)?.());
     // A disconnected worker may already have submitted this input to Codex.
     if (worker.steering) this.removeQueued(worker.appId,worker.steering);
     this.reports.finish(worker.writing,worker.first ? 'rejected' : 'unknown');
@@ -451,7 +472,7 @@ export class Controller {
     this.emitSystem(appId,'$.app.restarted',{});
     this.next(appId);
   }
-  private enqueue(appId:string,item:Work) {
+  private enqueue(appId:string,item:Work,dispatch=true) {
     const queue = this.queues.get(appId) ?? [];
     if (queue.length >= 100) {
       if (!item.canEvict) return false;
@@ -465,7 +486,7 @@ export class Controller {
     const offset = queue.findIndex(other=>other.priority < item.priority);
     queue.splice(offset < 0 ? queue.length : offset,0,item);
     this.queues.set(appId,queue);
-    this.next(appId);
+    if (dispatch) this.next(appId);
     return true;
   }
   private assignCall(id:string,worker:Worker) {
@@ -526,15 +547,16 @@ export class Controller {
     }
     if (!existing && current.length >= config.poolSize) return;
     const app=this.store.get(appId)!;
+    let profileId:string|undefined;
     if (app.profile) {
-      try { this.store.profileFor(app); }
+      try { profileId=this.store.profileFor(app)?.id; }
       catch (err) { this.failApp(appId,(err as Error).message); return; }
     }
     const item = queue.shift()!;
     if (!queue.length) this.queues.delete(appId);
     if (!this.admissible(item)) { this.next(appId); return; }
     const worker:Worker = existing ?? {
-      id:item.id,appId,profileId:app.profile ?? undefined,runnerType:config.runnerType,persistent:config.mode === 'persistent',started:false,
+      id:item.id,appId,profileId,runnerType:config.runnerType,persistent:config.mode === 'persistent',started:false,
       retiring:false,calls:new Set(),requests:0,abort:new AbortController(),idleTimeoutMs:config.idleTimeoutMs,
       maxRestarts:config.maxRestarts ?? 0,first:config.runnerType === 'process' || app.profile ? item : undefined,
     };
@@ -589,6 +611,7 @@ export class Controller {
   }
   streamFeature(actor:string,node:string,method:string,input:unknown,mode:'terminal'|'pipe',context?:PermissionContext,origin?:TerminalOrigin) {
     if (!this.store.contextAllows(actor,context,node,'methods',method,input)) throw Error('Permission denied');
+    if (this.deleting.has(node)) throw Error('Node is being deleted');
     const app=this.store.get(node);
     if (app?.type==='app' && ['$.app.manifest.template.setup','$.app.executors.stderr'].includes(method)) {
       const feature=systemContract('app').get(method)!;
@@ -655,9 +678,8 @@ export class Controller {
     authorize();
     if (app?.type==='client' && ['$.permissions.set','$.lifecycle.start'].includes(method) &&
         (actor!==app.parentId || !this.browserCalls.has(params))) throw Error('Client changes require the owner’s browser session');
-    if (method==='$.user.removeClient' && (actor!==appId || !this.browserCalls.has(params)))
-      throw Error('Removing a client requires the owner’s browser session');
     if (!app) throw Error('Node not found');
+    if (this.deleting.has(appId)) throw Error('Node is being deleted');
     if (app.type==='profile' && this.hooks.profileCliFeatures?.().has(method)) throw Error('Method requires a stream');
     if (app.type==='profile' && !method.startsWith('$.') && this.hooks.profileCall)
       return this.hooks.profileCall(actor,app.id,method,data,worker?.id,signal,params.timeoutMs,callerView,context,authorize);
@@ -822,8 +844,9 @@ export class Controller {
     for (const id of this.store.permissionSubjects?.(ownerId) ?? [])
       this.emitSystem(id,'$.effectivePermissions.invalidated',{});
   }
-  nodeCreated(id:string,status:string) {
-    this.emitSystem(id,'$.node.created',{status});
+  nodeCreated(id:string) {
+    const node=this.store.get(id);
+    if (node) this.emitSystem(id,'$.node.created',nodeSnapshot(node));
     // Target selectors inside permission schemas can expand when a node is added.
     this.invalidatePermissions();
   }
@@ -849,22 +872,25 @@ export class Controller {
     }
     return entries;
   }
-  private route(from:string,event:string,data:unknown,to?:Rule['node'],report?:ReturnType<DeliveryReports['begin']>) {
+  private route(from:string,event:string,data:unknown,to?:Rule['node'],report?:ReturnType<DeliveryReports['begin']>,view?:EventGraph,dispatch?:Set<string>) {
     if (this.closing) return;
     if (event==='$.node.init' && to!==from) return;
     const local = event==='$.node.init' ? this.store.get(from) : undefined;
-    const apps = local ? [local] : (this.store.eventRecipients?.() ?? this.store.workingApps()).filter(app=>to === undefined ||
-      app.id === to || this.store.selects?.(from,app.id,to));
+    const graph=view ?? this.store;
+    const apps = local ? [local] : (graph.eventRecipients?.() ?? this.store.workingApps()).filter(app=>
+      (to === undefined || app.id === to || graph.selects?.(from,app.id,to)) &&
+      (!view || this.store.get(app.id)?.status==='working'));
+
     const accepted = new Map<string,boolean>();
     const deliver = (appId:string):boolean => {
       if (accepted.has(appId)) return accepted.get(appId)!;
       // A dependency cycle treats the in-progress recipient as uncaught.
       accepted.set(appId,false);
       report?.set(appId,'rejected');
-      if (!this.store.allowsEvent?.(appId,from,event,data)) return false;
+      if (this.deleting.has(appId) && !event.startsWith('$.lifecycle.') || !graph.allowsEvent?.(appId,from,event,data)) return false;
       if (this.store.get(appId)?.type === 'user') {
         let received = false;
-        for (const receive of this.userSinks.get(appId) ?? []) if (receive({from,event,data})) received = true;
+        for (const receive of this.userSinks.get(appId) ?? []) if (receive({from,event,data},view?.selects)) received = true;
         accepted.set(appId,received);
         if (received) report?.set(appId,'delivered');
         return received;
@@ -875,9 +901,9 @@ export class Controller {
         this.personal.set(appId,personal);
       }
       for (const rule of [...this.config(appId).subscriptions,...personal]) {
-        if (!rule.enabled || !rule.matches(event,data) || !this.store.selects(appId,from,rule.node ?? true,rule.nodeType)) continue;
+        if (!rule.enabled || !rule.matches(event,data) || !graph.selects(appId,from,rule.node ?? true,rule.nodeType)) continue;
         if (rule.caughtBy !== undefined && !apps.some(other=>other.id !== appId &&
-            this.store.selects(appId,other.id,rule.caughtBy) && this.store.allowsDelivery(appId,other.id) && deliver(other.id))) continue;
+            graph.selects(appId,other.id,rule.caughtBy) && graph.allowsDelivery(appId,other.id) && deliver(other.id))) continue;
         if (rule.deny) break;
         if (event === '$.app.manifest.sourceChanged' && this.queues.get(appId)?.some(item=>item.event === event && item.from === from)) {
           accepted.set(appId,true);
@@ -885,7 +911,8 @@ export class Controller {
         }
         const id = randomUUID();
         report?.watch(appId,id);
-        if (this.enqueue(appId,{id,from,event,data,subscription:rule.id,priority:rule.priority,canEvict:rule.canEvict})) {
+        if (this.enqueue(appId,{id,from,event,data,subscription:rule.id,priority:rule.priority,canEvict:rule.canEvict},!dispatch)) {
+          dispatch?.add(appId);
           accepted.set(appId,true);
           return true;
         }
@@ -920,7 +947,183 @@ export class Controller {
     for (const [id,issue] of rejected) this.finish(id,Error(issue));
     this.next(appId);
   }
+  private branch(id:string):NodeRecord[] {
+    const rows=this.store.db.prepare(`
+      WITH RECURSIVE tree(id,depth) AS (
+        SELECT id,0 FROM nodes WHERE id=?
+        UNION ALL SELECT n.id,tree.depth+1 FROM nodes n JOIN tree ON n.parentId=tree.id
+      )
+      SELECT id FROM tree ORDER BY depth,id
+    `).all(id);
+    return rows.map(row=>this.store.get(String(row.id))!);
+  }
+
+  private structuralChange(node:NodeRecord,method:string,sourceId:string,targetId:string) {
+    const source=this.store.get(sourceId), target=this.store.get(targetId);
+    const clone=method==='$.children.clone';
+    if (!source || !target || !this.store.selects(node.id,sourceId,'./**') ||
+        (target.id!==node.id && !this.store.selects(node.id,target.id,'./**')))
+      throw Error('Source and target must belong to this structural branch');
+    if (target.type!=='team' && (clone || target.type!=='workspace'))
+      throw Error(clone ? 'Clone target must be a TEAM' : 'Move target must be a TEAM or WORKSPACE');
+    if (source.type==='client' || source.type==='workspace' || (clone && source.type==='user'))
+      throw Error('This node type does not support this operation');
+    const branch=this.branch(sourceId);
+    if (this.deleting.has(targetId) || branch.some(n=>this.deleting.has(n.id)))
+      throw Error('Node is being deleted');
+    if (clone) {
+      const result=cloneNode(this.store,sourceId,targetId,{fileManifest:this.hooks.fileCloneManifest,isCodexRunner:this.hooks.isCodex});
+      this.deliverNodeEvents(result.nodes.map(n=>({from:n.id,event:'$.node.created',data:{...nodeSnapshot(n),reason:'cloned'}})));
+      this.invalidatePermissions();
+      return {id:result.id};
+    }
+    if (branch.some(n=>n.id===targetId)) throw Error('Cannot move a node into itself or its descendants');
+    if (source.parentId===targetId) return {};
+    const before=this.store.eventSnapshot();
+    this.store.db.prepare('UPDATE nodes SET parentId=? WHERE id=?').run(targetId,sourceId);
+    this.deliverNodeEvents(branch.flatMap(n=>[
+      {from:n.id,event:'$.node.deleted',data:{...nodeSnapshot(n),reason:'moved'},view:before},
+      {from:n.id,event:'$.node.created',data:{...nodeSnapshot(n.id===sourceId?{...n,parentId:targetId}:n),reason:'moved'}},
+    ]));
+    this.revalidateProfiles(false,true);
+    this.invalidatePermissions();
+    return {};
+  }
+
+  private membershipEvents(teamId:string,memberId:string,action:'added'|'removed',view?:EventGraph,removed?:Set<string>):StagedEvent[] {
+    const events:StagedEvent[]=[];
+    if (!removed?.has(teamId)) events.push({from:teamId,event:'$.team.members.changed',data:{memberId,action},view});
+    if (!removed?.has(memberId)) events.push({from:memberId,event:'$.memberships.changed',data:{teamId,action},view});
+    return events;
+  }
+
+  private deliverNodeEvents(events:StagedEvent[]) {
+    const queues=new Set<string>();
+    for (const {from,event,data,view} of events)
+      this.route(from,event,data,undefined,undefined,view,queues);
+    for (const id of queues) this.next(id);
+  }
+
+  private async stopForDeletion(app:NodeRecord) {
+    const id=app.id;
+    this.restarting.delete(id);
+    this.clearQueue(id,'APP stopped for node deletion');
+    const workers=this.instances(id);
+    if (app.status==='working' || app.status==='stopping') this.status(id,workers.length?'stopping':'stopped');
+    if (workers.length) {
+      await new Promise<void>(resolve=>{
+        const finish=()=>{
+          clearTimeout(timer);
+          this.executorChanges.delete(id);
+          resolve();
+        };
+        const timeout=()=>{
+          this.unconfirmed.add(id);
+          this.failApp(id,'Executor exit could not be confirmed');
+          finish();
+        };
+        const timer=setTimeout(timeout,15_000);
+        this.executorChanges.set(id,()=>{if (!this.instances(id).length) finish();});
+        for (const worker of workers) this.retire(worker,true);
+      });
+    }
+    if (!this.unconfirmed.has(id) && this.store.get(id)?.status==='stopping') this.status(id,'stopped');
+    return this.unconfirmed.has(id);
+  }
+
+  private async deleteNode(root:NodeRecord,data:{empty?:boolean;force?:boolean}) {
+    if (root.type==='workspace') throw Error('WORKSPACE cannot be deleted');
+    if (data.empty!==undefined && root.type!=='team') throw Error('empty is available only for TEAM');
+    const branch=this.branch(root.id);
+    const ids=new Set(branch.map(n=>n.id));
+    if (branch.some(n=>this.deleting.has(n.id))) throw Error('Node is being deleted');
+    if (data.empty && (branch.length>1 || this.store.db.prepare('SELECT 1 FROM team_members WHERE team=?').get(root.id)))
+      throw Error('TEAM is not empty');
+    const profiles=branch.filter(n=>n.type==='profile').map(n=>n.id);
+    const profileIds=new Set(profiles);
+    const apps=this.store.eventRecipients().filter(n=>n.type==='app' &&
+      (ids.has(n.id) || (!isProcessApp(n) && !!n.profile && profileIds.has(n.profile))));
+    const locks=new Set([...ids,...apps.map(app=>app.id)]);
+    if ([...locks].some(id=>this.deleting.has(id))) throw Error('Node is being deleted');
+    for (const id of locks) this.deleting.add(id);
+    if (root.type==='team' || root.type==='user') for (const id of ids) this.deletingBranches.add(id);
+    try {
+      const incomplete=(await Promise.all(apps.map(async app=>await this.stopForDeletion(app)?app.id:null))).filter((id):id is string=>id!==null);
+      if (incomplete.length && !data.force) throw new NodeStopUnconfirmed(incomplete);
+
+      const before=this.store.eventSnapshot();
+      const snapshots=branch.map(n=>this.store.get(n.id)!);
+      const memberships=this.store.db.prepare('SELECT team,member FROM team_members').all()
+        .filter(row=>ids.has(String(row.team)) || ids.has(String(row.member)));
+      const db=this.store.db;
+      db.exec('SAVEPOINT delete_node_branch');
+      try {
+        this.hooks.beforeNodesRemoved?.(snapshots.filter(n=>n.type==='user').map(n=>n.id));
+        const unbind=db.prepare('UPDATE nodes SET profile=NULL WHERE profile=?');
+        for (const id of profiles) unbind.run(id);
+        const remove=db.prepare('DELETE FROM nodes WHERE id=?');
+        for (const node of [...branch].reverse()) remove.run(node.id);
+        if (incomplete.length && root.parentId)
+          db.prepare("UPDATE nodes SET lastIssue=? WHERE id=? AND type IN ('team','workspace')")
+            .run('Executor exit could not be confirmed: '+incomplete.join(', '),root.parentId);
+        db.exec('RELEASE delete_node_branch');
+      } catch(error) {
+        db.exec('ROLLBACK TO delete_node_branch; RELEASE delete_node_branch');
+        throw error;
+      }
+      for (const id of ids) {
+        this.stopStreams(id);
+        this.configs.delete(id);
+        this.personal.delete(id);
+        this.failures.delete(id);
+        this.unconfirmed.delete(id);
+      }
+      for (const id of locks) this.deleting.delete(id);
+      const retained=new Set(incomplete);
+      this.hooks.nodesRemoved?.([...ids],retained);
+      this.deliverNodeEvents([
+        ...snapshots.map(n=>({from:n.id,event:'$.node.deleted',data:nodeSnapshot(n),view:before})),
+        ...memberships.flatMap(row=>this.membershipEvents(String(row.team),String(row.member),'removed',before,ids)),
+      ]);
+      this.revalidateProfiles(false,true);
+      this.invalidatePermissions();
+      const warnings:DeleteWarning[]=[];
+      if (incomplete.length) warnings.push({code:'STOP_UNCONFIRMED',appIds:incomplete});
+      const removedApps=branch.filter(n=>n.type==='app').map(n=>n.id);
+      if (removedApps.length || profiles.length) {
+        const usedProfiles=new Set(apps.filter(app=>retained.has(app.id)).map(app=>app.profile));
+        const safeApps=removedApps.filter(id=>!retained.has(id));
+        const safeProfiles=profiles.filter(id=>!usedProfiles.has(id));
+        const deferred=safeApps.length!==removedApps.length || safeProfiles.length!==profiles.length;
+        for (const runner of await this.hooks.cleanupNodes?.(safeApps,safeProfiles,deferred) ?? [])
+          warnings.push({code:'CLEANUP_PENDING',runner});
+      }
+      return {warnings};
+    } finally {
+      for (const id of locks) this.deleting.delete(id);
+      for (const id of ids) this.deletingBranches.delete(id);
+    }
+  }
+
   private system(actor:string,node:NonNullable<ReturnType<Store['get']>>,method:string,data:any,context?:PermissionContext,callerView?:FileView):any {
+    if (method==='$.node.rename') {
+      if (node.type==='user') throw Error('USER cannot be renamed');
+      if (node.name!==data.name) {
+        this.store.db.prepare('UPDATE nodes SET name=? WHERE id=?').run(data.name,node.id);
+        this.emitSystem(node.id,'$.node.nameChanged',{name:data.name});
+      }
+      return {};
+    }
+    if (method==='$.children.move' || method==='$.children.clone')
+      return this.structuralChange(node,method,data.source,data.target);
+    if (method==='$.node.delete') return this.deleteNode(node,data);
+    if (method==='$.children.createUser' && data.name!==data.email)
+      throw Error('USER name and email must match');
+    const membership=method==='$.team.members.add' || method==='$.team.members.remove';
+    if ((membership && this.deletingBranches.has(data.memberId)) ||
+        (method==='$.app.profile.set' && this.deleting.has(data.profile)))
+      throw Error('Node is being deleted');
+    const before=method==='$.team.members.remove'?this.store.eventSnapshot():undefined;
     const external = this.hooks.system?.(actor,node,method,data,context,callerView);
     if (external?.handled) return external.result;
     const managed = this.store.manage?.(actor,node.id,method,data,context);
@@ -930,11 +1133,12 @@ export class Controller {
         if (method === '$.permissions.set') {
           this.emitSystem(node.id,'$.permissions.changed',{});
           this.invalidatePermissions(node.id);
-        } else if (method === '$.team.members.add' || method === '$.team.members.remove') {
+        } else if (membership) {
+          this.deliverNodeEvents(this.membershipEvents(node.id,data.memberId,before?'removed':'added',before));
           this.invalidatePermissions();
         }
       } else if (managed.changed === undefined && (method === '$.profile.scope.set' || method === '$.app.profile.set')) {
-        this.revalidateProfiles();
+        this.revalidateProfiles(true,method==='$.profile.scope.set');
       }
       return managed.result;
     }
@@ -953,22 +1157,20 @@ export class Controller {
     if (method==='$.user.removeClient') {
       const client=this.store.get(data.id);
       if (client?.type!=='client' || client.parentId!==node.id) throw Error('Unknown client');
-      this.store.db.prepare("DELETE FROM nodes WHERE id=? AND type='client'").run(client.id);
-      this.invalidatePermissions();
-      return {};
+      return this.deleteNode(client,{}).then(()=>({}));
     }
     const type = childTypes.get(method);
     if (type) {
       const created=this.store.create(node.id,type,{name:data.name,email:data.email,
         ...(type==='app' ? {manifest:{}} : {})});
-      this.nodeCreated(created.id,created.status);
+      this.nodeCreated(created.id);
       return {id:created.id};
     }
     if (method === '$.lifecycle.get') return {status:node.status};
     if (method === '$.lifecycle.stop' && node.type !== 'app') {
       if (node.status !== 'stopped') {
         this.status(node.id,'stopped');
-        if (node.type === 'profile') this.revalidateProfiles();
+        if (node.type === 'profile') this.revalidateProfiles(true,true);
         if (node.type === 'user') this.hooks.userStopped?.();
       }
       return {};

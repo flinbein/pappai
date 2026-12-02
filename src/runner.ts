@@ -20,10 +20,11 @@ export class ProcessRunner extends EventEmitter {
   #closing = false;
   #lost = false;
 
-  constructor(entrypoint = new URL('./runner-host.ts', import.meta.url), config = '{}', name = 'process', directory = '') {
+  constructor(entrypoint = new URL('./runner-host.ts', import.meta.url), config = '{}', name = 'process', directory = '', inventoryFile?:string) {
     super();
     this.#host = fork(entrypoint, [], {
       env:{...process.env,PAPPAI_RUNNER_CONFIG:config,PAPPAI_RUNNER_NAME:name,PAPPAI_RUNNER_DIR:directory,
+        PAPPAI_RUNNER_NODE_INVENTORY:undefined,PAPPAI_RUNNER_NODE_INVENTORY_FILE:inventoryFile,
         PAPPAI_EXEC_ENVIRONMENT_MODULE:new URL('./exec-environment.ts',import.meta.url).href},
       execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });

@@ -1,3 +1,4 @@
+import {rpcError} from './node-rpc-errors.ts';
 import type { IncomingMessage, Server } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { Controller } from './controller.ts';
@@ -49,9 +50,9 @@ export function attachEvents(server:Server, address:URL, store:Store, user:UserS
         try { ws.send(JSON.stringify(value)); return true; }
         catch { ws.terminate(); return false; }
       };
-      const disconnect=controller.connectUser(actor,item=>{
+      const disconnect=controller.connectUser(actor,(item,snapshotSelects)=>{
         if (!valid()) return false;
-        const matches=filters.filter(rule=>rule.enabled && store.selects(actor,item.from,rule.node ?? true) &&
+        const matches=filters.filter(rule=>rule.enabled && (snapshotSelects ?? store.selects.bind(store))(actor,item.from,rule.node ?? true) &&
           rule.matches(item.event!,item.data));
         if (!matches.length) return false;
         const routing = legacy ? {subscription:matches[0].id} : {subscriptionIds:matches.map(rule=>rule.id)};
@@ -129,7 +130,7 @@ export function attachEvents(server:Server, address:URL, store:Store, user:UserS
             default: throw Error('Unknown WebSocket method');
           }
           send({jsonrpc:'2.0',id,result:result ?? null});
-        } catch (error) { send({jsonrpc:'2.0',id,error:{code:-32000,message:(error as Error).message}}); }
+        } catch (error) { send({jsonrpc:'2.0',id,error:rpcError(error)}); }
         finally { if (control && id !== null) calls.delete(id); }
       });
     });

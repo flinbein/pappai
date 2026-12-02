@@ -163,9 +163,9 @@ test('TEAM defaults delegate creation on the team and node management below it',
   assert.equal(store.allows(user.id,user.id,'shell',{}),true);
   assert.equal(store.allowsEvent(user.id,user.id,'update'),true);
   assert.equal(store.canDiscover(user.id,user.id),true);
-  assert.equal(store.hasHttp(user.id),false);
+  assert.equal(store.hasHttp(user.id),true);
   assert.equal(store.allowsFile(user.id,'/private/report'),false);
-  assert.equal(store.sandbox(user.id)?.network,false);
+  assert.equal(store.sandbox(user.id)?.network,true);
   for (const permissions of [null,[],[{read:'/workspace/data'}]]) {
     assert.deepEqual(store.create('~','team',{name:'custom',permissions}).permissions,permissions);
   }

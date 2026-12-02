@@ -5,6 +5,7 @@ import { workspaceMcp } from './mcp-server.ts';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { once } from 'node:events';
 import { streamHttp } from './stream-http.ts';
+import {prepareStdioFiles,stdioPath,type OutputChoice} from './terminal-files.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync } from 'node:fs';
 import type { IncomingMessage, Server } from 'node:http';
@@ -216,6 +217,34 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number) 
     } finally {execution.abort();session?.close();}
   }
   setImmediate(()=>void start().catch(()=>stream.cancel()));
+  return stream;
+}
+
+function openCommandStream(context:TerminalContext,command:Command,cols:number,rows:number) {
+  const check=()=>{
+    context.signal.throwIfAborted();
+    if (!context.authorized()) throw Error('Terminal session expired');
+  };
+  const stream=new MethodStream('pipe',cols,rows,check);
+  const signal=AbortSignal.any([stream.life.signal,context.signal]);
+  setImmediate(async()=>{
+    try {
+      stream.check();
+      const {child,sandboxed}=launch({...context,signal},command,cols,rows,undefined,undefined,undefined,true);
+      stream.sandboxed=sandboxed;
+      let diagnostic='';
+      child.stderr!.on('data',bytes=>{diagnostic=(diagnostic+bytes.toString()).slice(-2048);});
+      child.once('error',error=>{diagnostic=error.message;});
+      try {await stream.bridge(child.stdout!,child.stdin!);}
+      catch (error) {throw diagnostic ? Error(diagnostic) : error;}
+    } catch (error) {
+      if (signal.aborted) return;
+      const message=(error as Error).message;
+      if (!stream.accepted) stream.emit('startFailed',message);
+      else {try {await writeBytes(stream.output,packet(2,Buffer.from(message)));} catch { /* The client disconnected. */ }}
+      stream.finish(1);
+    }
+  });
   return stream;
 }
 
@@ -434,7 +463,7 @@ function pinWorkingDirectory(actor:string, path:string, parent:TerminalView): nu
   }
 }
 
-function launch(context: TerminalContext, command: Command, cols: number, rows: number, action?: CliAction, run?:Run, codex?:CodexTerminal): TerminalProcess {
+function launch(context: TerminalContext, command: Command, cols: number, rows: number, action?: CliAction, run?:Run, codex?:CodexTerminal, pipe=false): TerminalProcess {
   const {store, actor, hooks, signal, authorized, forceSandbox} = context;
   if (process.platform !== 'linux') throw Error('The web terminal requires a pappai Linux container');
   signal.throwIfAborted();
@@ -531,6 +560,7 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
     const home=Object.hasOwn(childEnv,'HOME') ? (childEnv as Record<string,string>).HOME : undefined;
     const initialHome=!action && !run && home && posix.isAbsolute(home) && view.allows(home) ? home : undefined;
     const data = Buffer.from(JSON.stringify({...command, env: childEnv,...(initialHome && {cwd:initialHome}), ...(verifyMounts.length && {verifyMounts}),
+      ...(pipe && {tty:false,reportStdinClosed:true}),
       ...(codex && {cwd:codexCwd,strictCwd:true,cwdError:'Codex working directory is unavailable'}),
       ...(run && {tty:run.tty,strictCwd:run.appCommand,reportStdinClosed:run.reportStdinClosed,cwd:run.cwd==='/' || view.allows(run.cwd) ? run.cwd : '/tmp'})}));
     if (data.length > 65536) throw Error('Terminal command is too long');
@@ -721,14 +751,38 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
         life.abort();
         Promise.all(children).then(() => { terminals.delete(ws); finish(); });
       });
-      async function start(command: Command, cli?: any, cols = 80, rows = 24) {
+      async function start(command: Command, cli?: any, cols = 80, rows = 24, stdio?:any) {
         try {
-          if (cli!==undefined && hooks?.feature) {
-            const mode=cli.mode ?? 'terminal',stdin=cli.stdin ?? 'keyboard',stdout=cli.stdout ?? 'screen';
-            if (!['keyboard','file'].includes(stdin) || !['screen','download'].includes(stdout) ||
-                (mode!=='pipe' && (stdin==='file' || stdout==='download'))) throw Error('Invalid stream routing');
-            const stream=openStream(context,cli,cols,rows);
-            await http.relay(req,ws,stream,stdin,stdout);
+          if (stdio!==undefined || cli!==undefined && hooks?.feature) {
+            if (stdio!==undefined && (!stdio || typeof stdio!=='object' || Array.isArray(stdio) ||
+                Object.keys(stdio).some(key=>!['stdin','stdout','inputPath','outputPath'].includes(key)))) throw Error('Invalid stream routing');
+            const stdin=stdio?.stdin ?? cli?.stdin ?? 'keyboard', stdout=stdio?.stdout ?? cli?.stdout ?? 'screen';
+            const redirected=stdin!=='keyboard' || stdout!=='screen';
+            const mode=cli ? cli.mode ?? 'terminal' : 'pipe';
+            if (!['keyboard','file','server'].includes(stdin) || !['screen','download','server'].includes(stdout) ||
+                redirected && mode!=='pipe' || cli!==undefined && !hooks?.feature) throw Error('Invalid stream routing');
+            const inputPath=stdin==='server'?stdioPath(stdio?.inputPath):undefined;
+            const outputPath=stdout==='server'?stdioPath(stdio?.outputPath):undefined;
+            const authorize=()=>{
+              context.signal.throwIfAborted();
+              if (!valid()) throw Error('Terminal session expired');
+              if (cli) hooks!.feature!(context.actor,cli.node,cli.method,cli.input===undefined?{}:cli.input,mode,undefined,forceSandbox?'sandbox':'browser');
+            };
+            const choose=async(path:string):Promise<OutputChoice>=>{
+              ws.send(JSON.stringify({confirmOutput:path}));
+              const [raw,binary]=await once(ws,'message',{signal:life.signal});
+              const choice=!binary && JSON.parse(raw.toString()).outputChoice;
+              if (choice!=='replace' && choice!=='append') throw Error('Invalid output file choice');
+              return choice;
+            };
+            const files=inputPath || outputPath ? await prepareStdioFiles(store,context.actor,inputPath,outputPath,choose,authorize) : undefined;
+            let stream:MethodStream;
+            try {stream=cli ? openStream(context,cli,cols,rows) : openCommandStream(context,command,cols,rows);}
+            catch (error) {
+              for (const fd of [files?.input,files?.output]) if (fd!==undefined) closeSync(fd);
+              throw error;
+            }
+            await http.relay(req,ws,stream,stdin,stdout,files,redirected);
             return;
           }
           const action = cli === undefined ? undefined : await prepare(context, cli);
@@ -741,7 +795,7 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
           if (closing || user(req) !== actor) return ws.terminate();
           let request;
           try { if (!binary) request = JSON.parse(raw.toString()); } catch {}
-          const {command, argv, env, cli, cols, rows} = request ?? {};
+          const {command, argv, env, cli, cols, rows, stdio} = request ?? {};
           try {
             if (cli === undefined) checkCommand({command, argv, env});
             else if (command !== undefined || argv !== undefined || env !== undefined) throw Error('Invalid CLI action launch');
@@ -749,7 +803,7 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
           if ((cols !== undefined || rows !== undefined) && (!validDimension(cols) || !validDimension(rows))) {
             return rejectStart(ws, manual, 'Invalid terminal dimensions', 1008);
           }
-          void start({command, argv, env}, cli, cols, rows);
+          void start({command, argv, env}, cli, cols, rows, stdio);
         });
       } else {
         void start({argv: ['/bin/sh', '-i']});

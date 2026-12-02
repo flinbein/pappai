@@ -69,3 +69,7 @@ For a form with `readManifest:true`, the controller tries to read the APP manife
 CLI templates receive `@template.setup` with the node and template IDs and return a launch plan like a PROFILE terminal method. The setup terminal can read and apply the target manifest through its restricted pappai socket. These calls carry the workspace identity and the initiator's effective restrictions. A runner may store editor state in `run.<configuration>.templateData`, excluded from schema matching.
 
 A worker host can forward raw stderr bytes using `{type:"stderr",payload:{appId,id,data}}` with base64 data. A reader needs permission for the APP's `$.app.executors.stderr` method.
+
+## Deleted node data
+
+An external host can declare `nodeCleanup:true` in its ready payload. On startup, the controller supplies a private JSON file via `PAPPAI_RUNNER_NODE_INVENTORY_FILE`. Its complete `apps` and `profiles` arrays list existing IDs. Before readiness, reconcile managed state against that inventory. Preserve state when the inventory is unavailable or invalid. After committing a deletion, the controller can call `@node.cleanup` with `{apps,profiles}` containing the removed IDs safe to clean. Cleanup must be idempotent and confined to the host's own managed storage.

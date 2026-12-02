@@ -1,3 +1,4 @@
+import {rpcError} from './node-rpc-errors.ts';
 import { createServer, type IncomingMessage } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
@@ -5,7 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Store, type PermissionContext } from './store.ts';
 import { RunnerRegistry } from './runner-registry.ts';
-import { initTempRoot,sandboxPrivateTmp } from './sandbox.ts';
+import { initTempRoot,removePrivateTmp,sandboxPrivateTmp } from './sandbox.ts';
 import { AppHttpSockets, createAppHttpRouter } from './app-http.ts';
 import { ManifestSources } from './manifest-sources.ts';
 import { FileDelegations } from './file-delegations.ts';
@@ -86,6 +87,18 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     isCodex:name=>runner.isCodex(name),
     profileCall:(...args)=>runner.profileCall(...args),
     userStopped() { terminals.checkSessions(); events.checkSessions(); },
+    fileCloneManifest:node=>sources.cloneManifest(node),
+    beforeNodesRemoved:ids=>auth.forgetUsers(ids),
+    cleanupNodes:(...args)=>runner.cleanupNodes(...args),
+    nodesRemoved(ids,retained) {
+      for (const id of ids) {
+        sources.forget(id);
+        if (!retained.has(id)) try { removePrivateTmp(id); }
+        catch (error) { console.error('Node temporary data cleanup failed',id,(error as Error).message); }
+      }
+      terminals.checkSessions();
+      events.checkSessions();
+    },
     system(actor,node,method,data,context,callerView) {
       if (node.type==='app' && method.startsWith('$.app.manifest.template.')) {
         const templates=runner.templates();
@@ -140,7 +153,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     apply:(id,manifest)=>controller.applyManifest(id,manifest),
     failed:(id,issue)=>controller.manifestFailed(id,issue),
     changed:id=>controller.emitSystem(id,'$.app.manifest.sourceChanged',{},id),
-    created:id=>controller.nodeCreated(id,'stopped'),
+    created:id=>controller.nodeCreated(id),
   });
   runner.on('restarted',name=>{ sources.restore(); controller.runnerRestarted(name); });
   runner.on('configurationsChanged',()=>{ sources.restore(); controller.runnerCatalogChanged(); });
@@ -249,7 +262,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
           JSON.stringify({
             jsonrpc: '2.0',
             id,
-            error: { code: -32000, message: (error as Error).message },
+            error: rpcError(error),
           }),
         );
     }

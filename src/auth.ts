@@ -308,5 +308,16 @@ export function createAuth(db: DatabaseSync, publicOrigin: string, sendMail = se
     }
     return true;
   }
-  return { handle, user, browserIdentity, requestMail, close:()=>Promise.allSettled([...deliveries]) };
+  function forgetUsers(ids:string[]) {
+    for (const id of ids) {
+      // Remove grants before their principal so they cannot be treated as admin-issued tokens.
+      db.prepare('DELETE FROM enrollment_grants WHERE hash IN (SELECT hash FROM recovery_principals WHERE actor=?)').run(id);
+      db.prepare('DELETE FROM email_tokens WHERE hash IN (SELECT hash FROM recovery_principals WHERE actor=?)').run(id);
+      db.prepare(`DELETE FROM recovery_principals WHERE actor=? OR
+        hash IN (SELECT hash FROM enrollment_grants WHERE user_id=?) OR
+        hash IN (SELECT hash FROM email_tokens WHERE user_id=?)`).run(id,id,id);
+      db.prepare('DELETE FROM recovery_requests WHERE user_id=?').run(id);
+    }
+  }
+  return { handle, user, browserIdentity, requestMail, forgetUsers, close:()=>Promise.allSettled([...deliveries]) };
 }

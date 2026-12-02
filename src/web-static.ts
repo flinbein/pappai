@@ -33,7 +33,7 @@ export function isWebPage(path: string) {
 
 export async function serveWeb(path: string, res: ServerResponse, releaseRoot?: string) {
   const page = isWebPage(path);
-  const sharedWorker = path === '/api/web-worker-v1.js';
+  const sharedWorker = path === '/api/web-worker-v1.js' || path === '/api/web-worker-v2.js';
   if (!page && !sharedWorker && !path.startsWith('/_web/')) return false;
   try {
     if (page || sharedWorker) {

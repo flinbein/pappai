@@ -7,7 +7,7 @@ import test from 'node:test';
 import { Store } from '../src/store.ts';
 import { createService } from '../src/server.ts';
 
-test('profile membership gates launch while ordinary capabilities and files use the APP permits', async t=>{
+test('a process APP can start outside profile scope and uses its own ordinary and file permits', async t=>{
   const db=new DatabaseSync(':memory:');
   const service=createService({db,origin:'http://localhost'});
   t.after(async ()=>{await service.close();db.close();});
@@ -22,8 +22,8 @@ test('profile membership gates launch while ordinary capabilities and files use 
   assert.equal((await call(admin.id,app,'$.app.get')).profile,profile);
   await call(admin.id,profile,'$.lifecycle.start');
   await call(admin.id,app,'$.lifecycle.start');
-  await assert.rejects(call(admin.id,app,'echo'),/profile/i);
-  assert.equal(store.get(app).status,'error');
+  assert.equal(store.profileFor(store.get(app)!),undefined);
+  assert.equal(store.get(app)?.status,'working');
   await call(admin.id,profile,'$.profile.scope.set',{scope:[app]});
   await call(admin.id,app,'$.lifecycle.start');
   assert.equal(store.allows(app,app,'echo'),true);

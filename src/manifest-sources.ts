@@ -147,7 +147,8 @@ export class ManifestSources {
   private authorizedPair(id:string,pair:RunPair,legacy=false) {
     const row=this.store.db.prepare('SELECT authority FROM app_run_choices WHERE appId=?').get(id);
     if (!row?.authority) return legacy;
-    const {actor,context,explicit}=JSON.parse(String(row.authority));
+    const {actor,context,explicit,clone}=JSON.parse(String(row.authority));
+    if (clone) return clone.configuration===pair.configuration && clone.runner===pair.runner;
     if (legacy && !explicit) return true;
     return this.store.contextAllows(actor,context,id,'methods','$.app.runnerConfiguration.set',pair);
   }
@@ -416,6 +417,12 @@ export class ManifestSources {
     }
     if (changed && notify) this.hooks.changed(node.id);
   }
+  cloneManifest(node:NodeRecord) { return this.raw(node).raw; }
+  forget(id:string) {
+    this.pending.delete(id);
+    this.watch(id);
+  }
+
   applyPending(id: string) {
     if (this.hooks.isPersistentRunning(id) || !(this.pending.has(id) || this.watched.has(id))) return;
     // Recheck file access and the current source before applying a deferred change.

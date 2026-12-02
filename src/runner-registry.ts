@@ -1,8 +1,9 @@
+import {tmpdir} from 'node:os';
 import {processTemplates,processTemplateForm,generateProcessTemplate} from './process-templates.ts';
 import { processRunConfigurationSchema } from './manifest.ts';
 import type { FileView } from './file-delegations.ts';
 import { EventEmitter } from 'node:events';
-import { existsSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve, sep } from 'node:path';
 import { checkedEntrypoint, cliLaunchPlan, codexTerminalPlan, installationDirectory, preparedRelease, runnerContract, type ProfileCli, type RunnerMethod } from './runner-installation.ts';
@@ -154,7 +155,29 @@ export class RunnerRegistry extends EventEmitter {
     const row=this.store.db.prepare('SELECT config FROM runner_host_configs WHERE name=?').get(entry.name);
     const directory=entry.managed ? installationDirectory(this.root,entry.name) : '';
     if (entry.managed) checkedEntrypoint(this.root,entry.name,entry.entrypoint);
-    const host=new ProcessRunner(entry.entrypoint ? pathToFileURL(entry.entrypoint) : undefined,String(row?.config ?? '{}'),entry.name,directory);
+    const inventory=entry.entrypoint ? mkdtempSync(join(tmpdir(),'pappai-node-inventory-')) : undefined;
+    const discard=()=>{ if (inventory) rmSync(inventory,{recursive:true,force:true}); };
+    let host:ProcessRunner;
+    try {
+      const file=inventory && join(inventory,'nodes.json');
+      if (file) {
+        const ids=this.store.db.prepare("SELECT id,type FROM nodes WHERE type IN ('app','profile')").all();
+        writeFileSync(file,JSON.stringify({
+          apps:ids.filter(row=>row.type==='app').map(row=>row.id),
+          profiles:ids.filter(row=>row.type==='profile').map(row=>row.id),
+        }),{mode:0o600});
+      }
+      host=new ProcessRunner(entry.entrypoint ? pathToFileURL(entry.entrypoint) : undefined,String(row?.config ?? '{}'),entry.name,directory,file);
+    } catch (error) {
+      discard();
+      throw error;
+    }
+    const discardTimer=inventory && setTimeout(discard,30_000);
+    if (discardTimer) discardTimer.unref();
+    const discardInventory=()=>{ if (discardTimer) clearTimeout(discardTimer); discard(); };
+    host.once('runnerReady',discardInventory);
+    host.once('lost',discardInventory);
+    host.once('closing',discardInventory);
     this.hosts.set(entry.name,host);
     if (entry.entrypoint) {
       this.profiles.attach(entry.name,host);
@@ -186,7 +209,13 @@ export class RunnerRegistry extends EventEmitter {
       }
       void this.closeHost(host);
     });
-    if (!entry.managed) return;
+    if (!entry.managed) {
+      host.once('runnerReady',payload=>{
+        try { this.contracts.set(entry.name,runnerContract(payload)); }
+        catch { /* Older runners need no readiness contract. */ }
+      });
+      return;
+    }
     await new Promise<void>((accept,reject)=>{
       const finish=(error?:Error)=>{
         clearTimeout(timer);
@@ -255,6 +284,22 @@ export class RunnerRegistry extends EventEmitter {
     const contract=this.contracts.get(name);
     return !!(contract?.appMethods.has(method) || persistent && contract?.persistentAppMethods.has(method));
   }
+  async cleanupNodes(apps:string[],profiles:string[],defer:boolean):Promise<string[]> {
+    const pending=await Promise.all(this.entries().filter(entry=>entry.entrypoint).map(async entry=>{
+      const host=this.hosts.get(entry.name);
+      if (!host || !this.available(entry.name) || !this.contracts.get(entry.name)?.nodeCleanup)
+        return entry.name;
+      if (!apps.length && !profiles.length) return defer ? entry.name : undefined;
+      try {
+        await host.adminCall('@node.cleanup',{apps,profiles},undefined,10_000);
+        return defer ? entry.name : undefined;
+      } catch {
+        return entry.name;
+      }
+    }));
+    return pending.filter((name):name is string=>name!==undefined);
+  }
+
   async appCall(name:string,appId:string,method:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number,
     persistent=false,settings?: (keys:string[])=>Record<string,unknown>) {
     const host=this.hosts.get(name);

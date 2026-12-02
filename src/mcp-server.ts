@@ -1,3 +1,4 @@
+import {NodeStopUnconfirmed} from './node-rpc-errors.ts';
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {CallToolRequestSchema,ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
 import {compilePolicySchema} from './policy-schema.ts';
@@ -27,7 +28,12 @@ export function workspaceMcp(store:Store,actor:string,check:()=>void,
       } else result=await invoke(method,params,signal);
       check();
       return {content:[{type:'text',text:JSON.stringify(result ?? null)}]};
-    } catch(error) {return {isError:true,content:[{type:'text',text:(error as Error).message}]};}
+    } catch(error) {
+      const text=error instanceof NodeStopUnconfirmed
+        ? JSON.stringify({code:'STOP_UNCONFIRMED',appIds:error.appIds,message:error.message})
+        : (error as Error).message;
+      return {isError:true,content:[{type:'text',text}]};
+    }
   });
   return server;
 }

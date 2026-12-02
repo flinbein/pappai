@@ -644,7 +644,7 @@ acceptance: try {
     await exerciseProfileTerminal(admin,profile,true);
     console.log('PASS: administrator received a model reply in the PROFILE terminal');
     const email = 'codex-terminal@example.test';
-    const {id:user} = await call('~','$.children.createUser',{name:'Terminal user',email});
+    const {id:user} = await call('~','$.children.createUser',{name:email,email});
     const home = '/workspace/terminal-user';
     inContainer('mkdir','-p',home);
     await call(user,'$.permissions.set',{permissions:[{node:profile,discover:true,methods:'codex.terminal'},{write:home}]});
@@ -697,7 +697,7 @@ acceptance: try {
   await call(team,"$.permissions.set",{permissions:null});
   await observer.page.locator(`[data-node="${team}"]`).waitFor();
   const userEmail = "limited@example.test";
-  const {id:user} = await call(team,"$.children.createUser",{name:"Limited",email:userEmail});
+  const {id:user} = await call(team,"$.children.createUser",{name:userEmail,email:userEmail});
   const {id:app} = await configuredApp(call,team,{
     name:"Extract",permissions:[{read:"/opt/pappai/examples/extract-text"}],source:{manifest},
   });

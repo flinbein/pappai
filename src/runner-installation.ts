@@ -127,7 +127,7 @@ export function runnerContract(payload:any) {
   const conditionalPersistentFeatures=payload.conditionalPersistentFeatures;
   if (conditionalPersistentFeatures!==undefined && (!record(conditionalPersistentFeatures) ||
       !Object.values(conditionalPersistentFeatures).every(record))) throw Error('Invalid conditional persistent features');
-  return {templates,methods,appMethods,appDocuments,persistentAppMethods,profileCli,runConfigurationSchema,conditionalPersistentFeatures,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined};
+  return {templates,methods,appMethods,appDocuments,persistentAppMethods,profileCli,runConfigurationSchema,conditionalPersistentFeatures,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined,nodeCleanup:payload.nodeCleanup===true};
 }
 
 // Only files in this administrator-installed runner's directory may become private mounts.

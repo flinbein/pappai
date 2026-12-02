@@ -16,7 +16,7 @@ For example, `["!support-agents/**", "support/**"]` allows descendants of the TE
 
 You can save `APP.profile` before adding the APP to `scope`. Before each launch, the controller verifies that the selected profile exists, is enabled and includes the APP in scope. A runner that needs credentials also checks its connection. Failure puts the APP in `error` without automatic retries or fallback to a host account.
 
-The built-in `process` runner accepts an empty or omitted `profile`. With an explicit PROFILE, the same admission and revocation rules apply even though the runner needs no account to start a process.
+The built-in `process` runner accepts an empty or omitted `profile`. An unavailable or out-of-scope PROFILE does not stop or prevent launches on the built-in process runner.
 
 ## Worker permissions
 
@@ -40,7 +40,7 @@ An accepted assignment can finish during graceful shutdown. If the worker exits 
 
 Changing PROFILE permissions can change which shared HTTP MCP servers are available while the APP remains in scope. If the combined network decision changes, the controller retires workers that selected profile MCP servers so their next launch gets the new server list. A worker that uses only APP-defined servers can continue under its APP permissions.
 
-Disabling a PROFILE revokes access to all its connections under the same rules. Enabling it restores access according to the current `scope`. Use the normal `start` command for an APP in `error`. To retire a profile, disable it, remove runner-specific credentials and unbind its APPs. Deleting the node and cleaning up all installed runners is planned.
+Disabling a PROFILE revokes access to all its connections under the same rules. Enabling it restores access according to the current `scope`. Use the normal `start` command for an APP in `error`. Deleting a PROFILE clears surviving APP bindings and retires APPs that require it. Runner cleanup is attempted immediately when available and reconciled at runner startup.
 
 ## Setup through an installed runner
 

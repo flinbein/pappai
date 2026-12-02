@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, readlinkSync } from 'node:fs';
+import { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, readlinkSync, rmSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { spawn } from 'node:child_process';
 import type { Writable } from 'node:stream';
@@ -19,6 +19,12 @@ export function sandboxPrivateTmp(id:string) {
   checkPath(path);
   if (!lstatSync(path).isDirectory()) throw Error('Invalid private temporary directory');
   return path;
+}
+export function removePrivateTmp(id:string) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) throw Error('Invalid temporary directory owner');
+  const root=initTempRoot();
+  checkPath(root);
+  rmSync(join(root,id),{recursive:true,force:true});
 }
 function checkPath(path: string) {
   if (typeof path !== 'string' || !isAbsolute(path) || normalize(path) !== path ||

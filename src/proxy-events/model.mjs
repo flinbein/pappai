@@ -57,10 +57,14 @@ function routeProgram(rules) {
     'def one(f): [limit(2;f)] | if length==1 then .[0] else error("Expected exactly one jq value") end; ' + chain + ';\n';
 }
 
+export function proxyProgram(rules) {
+  return routeProgram(rules) + 'input | route | {id:"forward",method:"call",params:del(.rule)} | ' +
+    '(., (input | if .id=="forward" and has("result") then empty else error(.error // "Invalid call reply") end))';
+}
+
 export function manifestFor(rules) {
   checkRules(rules);
-  const program = routeProgram(rules) + 'input | route | {id:"forward",method:"call",params:del(.rule)} | ' +
-    '(., (input | if .id=="forward" and has("result") then empty else error(.error // "Invalid call reply") end))';
+  const program = proxyProgram(rules);
   jq(program); // Compile the complete program without an input record.
   return {run: {proxyEvents: {settings: {rpc: {command: 'jq', cwd: '/', args: ['-nc', '--unbuffered', program]}, features: {}},
     templateData: {template: 'proxyEvents', version: 1, rules: structuredClone(rules)}, executors: {mode: 'oneShot', poolSize: 1}}}};

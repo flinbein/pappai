@@ -49,3 +49,11 @@ The common `$.node.get({})` summary includes `id`, `type`, `name`, `parentId` an
 Use absolute container paths in `read` and `write`. On Linux the controller checks each existing component when saving permissions. A symbolic link, including a dangling link, rejects the whole change. You can specify a missing name in advance. Create the files and directories needed for mounts before launching the executor. The runner checks mount points again at launch.
 
 Keep the names and locations of hidden objects and individually mounted files or directories stable while the executor runs. A writable file can be modified in place. Inside an allowed directory the sandbox resolves ordinary symbolic links. [Process mounts and limits](dev/runners/process.md) · [File browser](user-files.md)
+
+## Organize the workspace
+
+Open a node's context menu with the secondary mouse button or the adjacent menu button. Actions are available according to the node type and your permits. You can rename a node, move or clone a branch, or add an APP, USER or PROFILE as an explicit TEAM member. Drag a node over a destination to preview the action. Hold Ctrl to clone, or Ctrl+Shift to add a member. Dropping on a valid destination performs the action. Deleting a node requires confirmation.
+
+Moving retains the node ID and its relationships. A clone receives new IDs and retains the copied settings. APPs and PROFILEs in a clone start stopped. Cloning skips USERs, CLIENTs, credentials, secret values, and external memberships. A cloned APP keeps a binding to an external PROFILE, subject to that profile's scope. Deleting a TEAM removes its structural descendants and their links to members. Members outside that branch remain in the workspace.
+
+For automation, call `$.node.rename` or `$.node.delete` on the node. Call `$.children.move` or `$.children.clone` on the nearest common structural ancestor. The tree refreshes on `$.node.nameChanged`, `$.node.deleted` and `$.node.created`. A move emits deletion and creation snapshots using the respective old and new branches.

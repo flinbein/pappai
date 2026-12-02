@@ -9,11 +9,11 @@ export type FileMode = 'read' | 'write' | 'create';
 const O_PATH = 0x200000;
 const fdPath = (fd: number) => '/proc/self/fd/' + fd;
 
-function openExisting(path: string, mode: FileMode): number {
+function openExisting(path: string, mode: FileMode, append: boolean): number {
   const object = openSync(path, O_PATH | F.O_NOFOLLOW);
   try {
     if (!fstatSync(object).isFile()) throw Error('Expected an ordinary file');
-    return openSync(fdPath(object), mode === 'read' ? F.O_RDONLY : F.O_WRONLY);
+    return openSync(fdPath(object), mode === 'read' ? F.O_RDONLY : F.O_WRONLY | (append ? F.O_APPEND : 0));
   } finally { closeSync(object); }
 }
 
@@ -67,7 +67,7 @@ export function openMountedFile(path:string, mode:FileMode, canCreate:boolean, s
   } finally { closeSync(current); }
 }
 
-export function openRegularFile(path: string, mode: FileMode, canCreate = false, base?:number): number {
+export function openRegularFile(path: string, mode: FileMode, canCreate = false, base?:number, append=false): number {
   if (process.platform !== 'linux') throw Error('Delegated files require Linux');
   if (!isAbsolute(path) || normalize(path) !== path || path.endsWith('/') || path.includes('\0'))
     throw Error('Invalid file path');
@@ -83,7 +83,7 @@ export function openRegularFile(path: string, mode: FileMode, canCreate = false,
         if (mode === 'create' || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       }
     }
-    return openExisting(name, mode);
+    return openExisting(name, mode, append);
   } finally { closeSync(parent); }
 }
 

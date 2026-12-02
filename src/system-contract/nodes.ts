@@ -1,12 +1,22 @@
 import {document, event, method} from './feature.ts';
-import {array, either, empty, id, nil, nodeName, object, permissions as rules, scope, status, string} from './schema.ts';
+import {array, boolean, either, empty, id, nil, nodeName, nodeType, object, permissions as rules, scope, status, string} from './schema.ts';
+
+const structuralSnapshot={name:string,type:nodeType,parentId:either(id,nil),status};
+const warning=either(
+  object({code:{const:'STOP_UNCONFIRMED'},appIds:array(id)}),
+  object({code:{const:'CLEANUP_PENDING'},runner:string}),
+);
 
 export const node = {
   '$.node.init': event('Local event: workspace initialization completed.', 'Only this node can receive this event. The controller sends it from the node to itself after runners initialize and manifest sources are restored.', empty),
   '$.node': document('Read node identity and observe creation.', 'Use $.node.get to identify the node and its structural parent. Subscribe to $.node.created to observe new children. On CLIENT, APP, USER and PROFILE the summary includes the same status returned by $.lifecycle.get.', '2'),
   '$.node.get': method('Read the ID, type, name, parent ID and status.', 'Call with {}. The parentId identifies the structural parent. For a direct child of the workspace its value is "~". Memberships are available separately through $.memberships.list.', empty,
     object({id, type: {enum: ['workspace','team', 'app', 'user', 'profile', 'client']}, name: string, parentId: either(id,nil), status})),
-  '$.node.created': event('This node was created.', 'The new node publishes its initial status after successful creation. Read its identity with $.node.get. A new TEAM starts working. A new CLIENT, USER, APP or PROFILE starts stopped.', object({status})),
+  '$.node.rename': method('Rename this node.', 'The ID and structural parent stay the same. USER names cannot be changed here.',object({name:nodeName}),empty),
+  '$.node.delete': method('Delete this node and its structural descendants.', 'This permanently removes the node, its structural descendants and their managed data. WORKSPACE cannot be deleted. For TEAM, empty:true requires no children or explicit members. Use force:true to proceed after an unconfirmed executor stop. Inspect warnings for unconfirmed stops and deferred runner cleanup.',object({force:boolean,empty:boolean},[]),object({warnings:array(warning)})),
+  '$.node.nameChanged': event('The node was renamed.', 'Returns the new display name.',object({name:nodeName})),
+  '$.node.created': event('This node was created or moved into a branch.', 'The payload describes the node at publication. A moved or cloned node includes its reason.',object({...structuralSnapshot,reason:{enum:['moved','cloned']}},Object.keys(structuralSnapshot)),'2'),
+  '$.node.deleted': event('This node was removed from its old branch.', 'The controller checks delivery using the tree before the deletion or move. A moved node includes reason moved.',object({...structuralSnapshot,reason:{const:'moved'}},Object.keys(structuralSnapshot))),
   '$.node.contractChanged': event('The node’s advertised features changed.', 'The controller publishes {} from the affected node after applying a change to the features returned by help. Refresh help with features, doc and schema set to true to read the current contract. A pending manifest does not change the contract until it is applied.', empty),
 };
 
@@ -38,14 +48,16 @@ export const team = {
   '$.team.members.list': method('List direct member IDs.', 'Call with {} to obtain an array of APP, USER and PROFILE IDs in ID order. Structural children are included only if explicitly added as members.', empty, array(id)),
   '$.team.members.add': method('Add an APP, USER or PROFILE to the team.', 'Supply {"memberId":"NODE_ID"} on the receiving TEAM. The caller needs the method permit for these arguments. Repeating an existing membership succeeds. Membership can change access through other nodes’ selectors.', member, empty, '2'),
   '$.team.members.remove': method('Remove an explicit member from the team.', 'Supply {"memberId":"NODE_ID"} on the receiving TEAM. Removing an absent membership for an existing eligible node succeeds. The node and its structural parent are preserved.', member, empty),
+  '$.team.members.changed': event('Direct membership changed.', 'Reports an explicit member that was added or removed.',object({memberId:id,action:{enum:['added','removed']}})),
 };
 export const memberships = {
   '$.memberships': document('Inspect the teams this node explicitly belongs to.', 'Memberships are separate from the structural parent in $.node.get. To change membership, call $.team.members.add or $.team.members.remove on the receiving TEAM with this node’s memberId.'),
   '$.memberships.list': method('List IDs of teams this node explicitly belongs to.', 'Call with {}. The result is an array of team IDs in ID order. A new node without explicit memberships returns [].', empty, array(id)),
+  '$.memberships.changed': event('This node’s explicit membership changed.', 'Reports the team and whether this node was added or removed.',object({teamId:id,action:{enum:['added','removed']}})),
 };
 
 export const user = {
-  '$.user.removeClient': method('Permanently revoke and delete a client.', 'Requires confirmation from the owning user’s browser session.',object({id}),empty),
+  '$.user.removeClient': method('Permanently revoke and delete a client.', 'Call on the USER that owns this CLIENT. The caller needs the method permit.',object({id}),empty),
   '$.user.createClient': method('Create a stopped client for this user.', 'Supply a name, then configure permissions and start the client. Issuing credentials requires separate browser consent.',object({name:nodeName}),object({id})),
   '$.user.env': document('Configure the default environment for web terminals.', 'Changes apply to new ordinary terminals launched by this USER.'),
   '$.user.env.list': method('Read the terminal environment defaults.', 'Returns saved overrides, including empty strings.',empty,object({env:{type:'object',additionalProperties:string}})),

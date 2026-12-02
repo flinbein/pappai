@@ -22,8 +22,8 @@ A new TEAM receives these two rules. Selectors refer to the new TEAM after creat
 
 ```json
 [
-  {"node":"./**","methods":true,"events":true,"delivery":true,"discover":true},
-  {"node":".","methods":["$.children.createTeam","$.children.createUser","$.children.createApp","$.children.createProfile"]}
+  {"node":"./**","methods":true,"events":true,"delivery":true,"discover":true,"network":true,"http":true,"checkPermissions":true},
+  {"node":".","methods":"$.children.**"}
 ]
 ```
 

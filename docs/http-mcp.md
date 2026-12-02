@@ -13,6 +13,6 @@ Sign in to pappai with a passkey and review the client name and permissions in t
 
 Use `pappai_me` to identify the user, `pappai_discover` and `pappai_help` to find methods, and `pappai_call` for JSON methods. For interactive or pipe methods, use `pappai_stream_open`, exchange base64 chunks with `pappai_stream_read` and `pappai_stream_write`, and read until exit. Close pipe input with `pappai_stream_close_input`. Resize a terminal with `pappai_stream_resize` or cancel either mode with `pappai_stream_cancel`.
 
-Each authorized installation has its own CLIENT and streams. Stop the CLIENT to suspend access and cancel live streams. Starting it again allows valid tokens to work. Call `$.user.removeClient({id})` on its owner in the panel to revoke and delete it permanently. Local clients use a loopback callback and PKCE. The public MCP endpoint requires HTTPS (localhost supports HTTP).
+Each authorized installation has its own CLIENT and streams. Stop the CLIENT to suspend access and cancel live streams. Starting it again allows valid tokens to work. Use `$.node.delete({})` on the CLIENT or `$.user.removeClient({id})` on its USER to revoke and delete it permanently. Authorized MCP clients can also call these methods. Local clients use a loopback callback and PKCE. The public MCP endpoint requires HTTPS (localhost supports HTTP).
 
 USER nodes currently declare no application events. Publishing as a USER is rejected on every transport. System events are emitted by the controller.

@@ -24,6 +24,16 @@ type NodeSettings = {name: string; email?: string; permissions?: unknown; manife
 type SqlNode = Omit<NodeRecord,'permissions'|'manifest'|'scope'> & {permissions: string; manifest: string | null; scope?: string | null};
 export type DirectoryEntry = Pick<NodeRecord,'id'|'parentId'|'type'|'name'> & {status?: NodeStatus};
 type PolicyNode = Pick<NodeRecord,'id'|'parentId'|'type'|'name'|'status'|'permissions'>;
+type Graph = {
+  get(id:string): NodeRecord | undefined;
+  ids(): string[];
+  teams(id:string): string[];
+  member(team:string,id:string): boolean;
+};
+export type EventGraph = Pick<Store,'selects'|'eventRecipients'|'allowsEvent'|'allowsDelivery'>;
+export function isProcessApp(node:NodeRecord) {
+  return node.type==='app' && (node.manifest as {run?:{type?:string}} | null)?.run?.type==='process';
+}
 type PermissionLayer = {readonly clientId?:string;readonly subjects: readonly string[]; readonly permissions?: Rule[]};
 export type PermissionContext = readonly PermissionLayer[];
 const appFileCeiling: Rule[] = [{write:'/workspace',network:true}];
@@ -31,8 +41,8 @@ const appFileCeiling: Rule[] = [{write:'/workspace',network:true}];
 export function normalizeCreateTeamData(data: NodeSettings) {
   if (data.permissions !== undefined) return data;
   return {...data, permissions: [
-    {node:'./**', methods:true, events:true, delivery:true, discover:true},
-    {node:'.', methods:['$.children.createTeam','$.children.createUser','$.children.createApp','$.children.createProfile']},
+    {node:'./**', methods:true, events:true, delivery:true, discover:true, network:true, http:true, checkPermissions:true},
+    {node:'.', methods:'$.children.**'},
   ]};
 }
 
@@ -238,37 +248,70 @@ export class Store {
     return this.db.prepare("SELECT * FROM nodes WHERE type='app' AND status='working'").all().map(row => decode(row as SqlNode));
   }
 
-  private chain(node: NodeRecord) {
-    return lineage(node, id => this.get(id));
+  private liveGraph:Graph = {
+    get:id=>this.get(id),
+    ids:()=>this.db.prepare('SELECT id FROM nodes ORDER BY id').all().map(row=>String(row.id)),
+    teams:id=>this.db.prepare('SELECT team FROM team_members WHERE member=?').all(id).map(row=>String(row.team)),
+    member:(team,id)=>!!this.db.prepare('SELECT 1 FROM team_members WHERE team=? AND member=?').get(team,id),
+  };
+
+  private member = this.liveGraph.member;
+
+  private chain(node:NodeRecord,graph=this.liveGraph) {
+    return lineage(node,graph.get);
   }
 
-  private paths(actor: NodeRecord) {
-    const teams = this.db.prepare('SELECT team FROM team_members WHERE member=?').all(actor.id);
-    return [this.chain(actor), ...teams.map(row => [actor, ...this.chain(this.get(String(row.team))!)])];
+  private paths(actor:NodeRecord,graph=this.liveGraph) {
+    return [this.chain(actor,graph), ...graph.teams(actor.id).map(team=>[actor,...this.chain(graph.get(team)!,graph)])];
   }
 
-  private member = (team: string, id: string) => !!this.db.prepare(
-    'SELECT 1 FROM team_members WHERE team=? AND member=?').get(team,id);
-
-  selects(ownerId: string, targetId: string, selector: Rule['node'] = true, types?: Rule['nodeType'], caller = ownerId) {
-    const owner = this.get(ownerId), target = this.get(targetId);
+  private selected(graph:Graph,ownerId:string,targetId:string,selector:NonNullable<Rule['node']>,types?:Rule['nodeType'],caller=ownerId) {
+    const owner=graph.get(ownerId), target=graph.get(targetId);
     if (!owner || !target || !validNodes(selector)) return false;
-    return selectsNode({node:selector,nodeType:types},this.chain(owner).map(n=>n.id),
-      this.chain(target).map(n=>n.id),target.type,caller,this.member);
+    return selectsNode({node:selector,nodeType:types},this.chain(owner,graph).map(n=>n.id),
+      this.chain(target,graph).map(n=>n.id),target.type,caller,graph.member);
   }
 
-  resolveNodes(owner: string, selector: Rule['node'], types?: Rule['nodeType']) {
+  selects(ownerId:string,targetId:string,selector:Rule['node']=true,types?:Rule['nodeType'],caller=ownerId) {
+    return this.selected(this.liveGraph,ownerId,targetId,selector,types,caller);
+  }
+
+  resolveNodes(owner:string,selector:Rule['node'],types?:Rule['nodeType'],graph=this.liveGraph) {
     validateSchemaSelector(selector,types);
-    return this.db.prepare('SELECT id FROM nodes ORDER BY id').all().map(r=>String(r.id))
-      .filter(id=>this.selects(owner,id,selector,types));
+    return graph.ids().filter(id=>this.selected(graph,owner,id,selector ?? true,types));
   }
 
-  profileFor(app: NodeRecord) {
+  eventSnapshot():EventGraph {
+    const rows=this.db.prepare("SELECT id,parentId,type,name,status,permissions,profile,scope,json_extract(manifest,'$.run.type') AS runner FROM nodes ORDER BY rowid").all();
+    const nodes=new Map(rows.map(row=>{
+      const node=decode({...row,email:null,lastIssue:null,manifest:JSON.stringify({run:{type:row.runner}})} as SqlNode);
+      return [node.id,node];
+    }));
+    const teams=new Map<string,Set<string>>();
+    for (const {team,member} of this.db.prepare('SELECT team,member FROM team_members').all()) {
+      const id=String(member), list=teams.get(id) ?? new Set<string>();
+      list.add(String(team));
+      teams.set(id,list);
+    }
+    const ids=[...nodes.keys()].sort();
+    const recipients=[...nodes.values()].filter(node=>node.type==='app'||node.type==='user');
+    const graph:Graph={get:id=>nodes.get(id),ids:()=>ids,teams:id=>[...(teams.get(id) ?? [])],
+      member:(team,id)=>teams.get(id)?.has(team) ?? false};
+    return {
+      selects:(owner,id,selector=true,types,caller=owner)=>this.selected(graph,owner,id,selector,types,caller),
+      eventRecipients:()=>recipients,
+      allowsEvent:(receiver,source,event,data)=>this.permitted(receiver,source,'events',event,data,false,false,undefined,graph),
+      allowsDelivery:(actor,target)=>actor===target || this.permitted(actor,target,'delivery',undefined,undefined,false,false,undefined,graph),
+    };
+  }
+
+  profileFor(app:NodeRecord,graph=this.liveGraph) {
     if (!app.profile) return undefined;
-    const profile = this.get(app.profile);
-    if (profile?.type !== 'profile' || profile.status !== 'working' ||
-        !this.selects(profile.id,app.id,profile.scope ?? [],'app')) throw Error('Profile does not permit this APP');
-    return profile;
+    const profile=graph.get(app.profile);
+    if (profile?.type === 'profile' && profile.status === 'working' &&
+        this.selected(graph,profile.id,app.id,profile.scope ?? [],'app')) return profile;
+    if (isProcessApp(app)) return undefined;
+    throw Error('Profile does not permit this APP');
   }
 
   isAdmin(actorId: string): boolean {
@@ -349,18 +392,18 @@ export class Store {
   }
 
   private permitted(actorId: string,targetId: string,capability: Capability,method?:string,data?:unknown,recovery = false, live = false,
-    bound?:PermissionBound) {
-    const actor = this.get(actorId), target = this.get(targetId);
+    bound?:PermissionBound,graph=this.liveGraph) {
+    const actor=graph.get(actorId),target=graph.get(targetId);
     if (!actor || (!(live && actor.type==='app') && !(recovery && actor.type==='user' && actorId===targetId) && !activeCaller(actor)) || !target) return false;
-    const targets = this.chain(target).map(n=>n.id);
+    const targets = this.chain(target,graph).map(n=>n.id);
     try {
-      this.profileFor(actor);
+      this.profileFor(actor,graph);
       const profileMethod=target.type==='profile' && capability==='methods' && method && this.profileTerminal(method);
-      return this.paths(actor).some(chain=>chain.every(owner=>{
+      return this.paths(actor,graph).some(chain=>chain.every(owner=>{
         const snapshot=profileMethod && this.db.prepare('SELECT rules FROM migrated_profile_methods WHERE node=?').get(owner.id);
         const rules=snapshot ? JSON.parse(String(snapshot.rules)) : owner.permissions;
-        return allowsAtLevel(rules,this.chain(owner).map(n=>n.id),targets,target.type,actorId,method,capability,data,
-          (selector,types)=>this.resolveNodes(owner.id,selector,types),this.member,bound);
+        return allowsAtLevel(rules,this.chain(owner,graph).map(n=>n.id),targets,target.type,actorId,method,capability,data,
+          (selector,types)=>this.resolveNodes(owner.id,selector,types,graph),graph.member,bound);
       }));
     } catch { return false; }
   }

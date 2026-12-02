@@ -22,6 +22,6 @@ export function method(description: string, doc: string, input: Schema, output: 
     input: compilePolicySchema(input), output: compilePolicySchema(output)};
 }
 
-export function event(description: string, doc: string, data: Schema): Feature {
-  return {type: 'event', version: '1', description, doc, schema: {data}, data: compilePolicySchema(data)};
+export function event(description: string, doc: string, data: Schema, version = '1'): Feature {
+  return {type: 'event', version, description, doc, schema: {data}, data: compilePolicySchema(data)};
 }
