@@ -16,3 +16,5 @@ Use `pappai_me` to identify the user, `pappai_discover` and `pappai_help` to fin
 Each authorized installation has its own CLIENT and streams. Stop the CLIENT to suspend access and cancel live streams. Starting it again allows valid tokens to work. Use `$.node.delete({})` on the CLIENT or `$.user.removeClient({id})` on its USER to revoke and delete it permanently. Authorized MCP clients can also call these methods. Local clients use a loopback callback and PKCE. The public MCP endpoint requires HTTPS (localhost supports HTTP).
 
 USER nodes currently declare no application events. Publishing as a USER is rejected on every transport. System events are emitted by the controller.
+
+When a process APP call fails after the controller allocates it, `pappai_call` returns `structuredContent.callId`. This value matches the worker’s call ID. Errors before allocation may omit it.

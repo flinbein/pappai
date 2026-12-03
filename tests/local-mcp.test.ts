@@ -27,7 +27,7 @@ test('local MCP inherits socket permissions, mounted files and connection-owned 
       const job=JSON.parse((await lines.next()).value);
       send({id:'copy',method:'files.copy',params:{callId:job.id,from:{caller:'/tmp/mcp-source'},to:{self:'/tmp/mcp-result'}}});
       const reply=JSON.parse((await lines.next()).value);
-      if(reply.error) send({id:job.id,error:reply.error});
+      if(reply.error) send({id:job.id,error:{message:reply.error.message+' (record id '+job.id+')'}});
       else send({id:job.id,result:require('node:fs').readFileSync('/tmp/mcp-result','utf8')});
       process.exit(0);
     })();`;
@@ -61,7 +61,13 @@ test('local MCP inherits socket permissions, mounted files and connection-owned 
   assert.equal((await call(nested,'me')).id,user);
   await assert.rejects(call(nested,'call',{node:'~',method:'$.runners.list'}),/Permission denied/);
   assert.equal(await call(nested,'call',{node:app,method:'read',read:['/tmp/mcp-source']}),'private');
-  await assert.rejects(call(nested,'call',{node:app,method:'read'}),/denied/i);
+  const denied=await nested.callTool({name:'pappai_call',arguments:{node:app,method:'read'}});
+  const deniedText=(denied.content as {text:string}[])[0].text;
+  assert.equal(denied.isError,true);
+  assert.match(deniedText,/denied/i);
+  const receivedId=/\(record id ([^)]+)\)$/.exec(deniedText)?.[1];
+  assert.ok(receivedId);
+  assert.deepEqual(denied.structuredContent,{callId:receivedId,message:deniedText});
   const streams=(client:Client)=>call(client,'stream_open',{node:app,method:'$.app.executors.stderr',mode:'pipe'});
   const handle=await streams(first);
   await assert.rejects(call(second,'stream_read',handle),/Unknown stream/);

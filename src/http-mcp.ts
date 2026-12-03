@@ -8,7 +8,7 @@ import type {Controller} from './controller.ts';
 
 export function createHttpMcp(site:URL,store:Store,controller:Controller,
   identity:(req:IncomingMessage)=>{user:string;browserSession:string}|null,
-  invoke:(actor:string,method:string,params:any,signal:AbortSignal,context:PermissionContext)=>Promise<any>,
+  invoke:(actor:string,method:string,params:any,signal:AbortSignal,context:PermissionContext,onCallAllocated?:(callId:string)=>void)=>Promise<any>,
   streams:(owner:string,actor:string,method:string,params:any,valid:()=>boolean,context:PermissionContext,signal:AbortSignal)=>Promise<any>) {
   const {app,active,token}=mcpOAuth(site,store,identity,async(user,name,permissions)=>{
     const signal=AbortSignal.timeout(10000);
@@ -33,9 +33,9 @@ export function createHttpMcp(site:URL,store:Store,controller:Controller,
     const server=workspaceMcp(store,actor,()=>{
       if (!current()) throw Error('Inactive MCP client');
       store.validateContext(actor,context);
-    },async(method,params,signal)=>{
+    },async(method,params,signal,onCallAllocated)=>{
       if (method.startsWith('stream.')) return streams('client:'+client,actor,method,params,current,context,signal);
-      return invoke(actor,method,params,signal,context);
+      return invoke(actor,method,params,signal,context,onCallAllocated);
     });
     const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
     res.once('close',()=>{void server.close();});

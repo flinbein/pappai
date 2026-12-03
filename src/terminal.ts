@@ -40,7 +40,8 @@ export type TerminalHooks = {
   response?(worker:string,id:string):{stream:MethodStream;complete:(result:unknown,error?:Error)=>void};
   prepareCli(actor: string, node: string, method: string, input: any, signal: AbortSignal): Promise<CliAction>;
   prepareCodexTerminal?(user:string,node:string,method:string,admin:boolean,signal:AbortSignal):Promise<CodexTerminal>;
-  rpc(actor: string, method: string, params: any, view: TerminalView, signal: AbortSignal, ctx?:PermissionContext): Promise<any>;
+  rpc(actor: string, method: string, params: any, view: TerminalView, signal: AbortSignal, ctx?:PermissionContext,
+    onCallAllocated?:(callId:string)=>void): Promise<any>;
 };
 type Command = {command?: string; argv?: string[]; env?: Record<string,string>};
 type Run = {argv:string[]; cwd:string; withRpc:boolean; tty:boolean; appCommand?:boolean; caller?:string; reportStdinClosed?:boolean; env?:Record<string,string>};
@@ -381,7 +382,8 @@ function checkScope(scope:TerminalContext['scope'],method:string,params:any) {
   throw Error('Operation outside the CLI launch permissions');
 }
 
-async function terminalRpc(context:TerminalContext,method:string,params:any,view:TerminalView,signal:AbortSignal) {
+async function terminalRpc(context:TerminalContext,method:string,params:any,view:TerminalView,signal:AbortSignal,
+  onCallAllocated?:(callId:string)=>void) {
   const {actor,store,scope,permissions}=context;
   let caller=actor, bounds=permissions;
   if (scope?.template && method==='call') {
@@ -389,7 +391,7 @@ async function terminalRpc(context:TerminalContext,method:string,params:any,view
     caller='~';
     if (actor!=='~') bounds=[...(store.restrict('~',undefined,[actor]) ?? []),...(permissions ?? [])];
   }
-  return context.hooks!.rpc(caller,method,params,view,signal,bounds);
+  return context.hooks!.rpc(caller,method,params,view,signal,bounds,onCallAllocated);
 }
 
 async function localMcp(context:TerminalContext,socket:Socket,view:TerminalView) {
@@ -403,7 +405,7 @@ async function localMcp(context:TerminalContext,socket:Socket,view:TerminalView)
   // This registry exists only for the lifetime of this connection.
   const handles=streamHandles();
   const owner=randomUUID();
-  const server=workspaceMcp(store,actor,check,async(method,params,requestSignal)=>{
+  const server=workspaceMcp(store,actor,check,async(method,params,requestSignal,onCallAllocated)=>{
     checkScope(context.scope,method,params);
     const operation=AbortSignal.any([signal,requestSignal]);
     operation.throwIfAborted();
@@ -411,7 +413,7 @@ async function localMcp(context:TerminalContext,socket:Socket,view:TerminalView)
       return handles.request(owner,method,params,()=>openStream(context,params,params.cols ?? 80,params.rows ?? 24),
         15*60_000,hooks?.watchStream,operation);
     }
-    return terminalRpc(context,method,params,view,operation);
+    return terminalRpc(context,method,params,view,operation,onCallAllocated);
   });
   const close=()=>socket.destroy();
   const unwatch=hooks?.watchStream?.(()=>{try {check();} catch {close();}});
