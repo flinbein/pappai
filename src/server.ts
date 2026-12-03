@@ -170,13 +170,14 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     if(app.status!=='working') return null;
     return store.hasHttp(app.id) ? sockets.socket(app.id) : undefined;
   });
-  function rpc(actor:string,method:string,params:any,signal:AbortSignal,view?:FileView,context?:PermissionContext) {
+  function rpc(actor:string,method:string,params:any,signal:AbortSignal,view?:FileView,context?:PermissionContext,
+    onCallAllocated?:(callId:string)=>void) {
     if (context) store.validateContext(actor,context);
     switch (method) {
       case 'discover': return controller.discover(actor,params,context);
       case 'help': return controller.help(actor,params,context);
       case 'checkPermissions': return controller.checkPermissions(actor,params,context,view);
-      case 'call': return controller.call(actor,params,signal,view,context);
+      case 'call': return controller.call(actor,params,signal,view,context,onCallAllocated);
       case 'publish': return controller.publish(actor,params,undefined,signal,context);
       default: throw Error('Unknown RPC method');
     }
@@ -209,7 +210,8 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       const apiPath = path.startsWith('/api/') ? path.slice('/api'.length) : path;
       if (mcpPath(path)) {
         if (address.protocol!=='https:' && !['localhost','127.0.0.1'].includes(address.hostname)) {res.writeHead(404).end();return;}
-        mcp ??=createHttpMcp(address,store,controller,auth.browserIdentity,async(actor,method,params,signal,ctx)=>rpc(actor,method,params,signal,undefined,ctx),terminals.agentRequest);
+        mcp ??=createHttpMcp(address,store,controller,auth.browserIdentity,
+          async(actor,method,params,signal,ctx,onCallAllocated)=>rpc(actor,method,params,signal,undefined,ctx,onCallAllocated),terminals.agentRequest);
         mcp(req,res);
         return;
       }
@@ -282,7 +284,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     command:(node,method,parameters)=>sources.streamCommand(node,method,parameters),
     queue:controller.queueStream.bind(controller),
     response:controller.responseStream.bind(controller),
-    rpc:async (actor,method,params,view,signal,context)=>{
+    rpc:async (actor,method,params,view,signal,context,onCallAllocated)=>{
       if (method==='me') {
         if (context) store.validateContext(actor,context);
         const node=store.get(actor);
@@ -290,7 +292,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
         const {id,parentId,type,name}=node;
         return {id,parentId,type,name};
       }
-      return rpc(actor,method,params,signal,view,context);
+      return rpc(actor,method,params,signal,view,context,onCallAllocated);
     },
   });
   const events = attachEvents(server,address,store,auth.user,controller);

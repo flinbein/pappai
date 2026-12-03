@@ -613,8 +613,9 @@ export class Controller {
     }
     if (!worker.persistent && queue.length && this.store.get(appId)?.status === 'working') this.next(appId);
   }
-  async call(actor:string,params:any,signal?:AbortSignal,callerView?:FileView,context?:PermissionContext):Promise<any> {
-    return this.invoke(actor,params,signal,undefined,callerView,context);
+  async call(actor:string,params:any,signal?:AbortSignal,callerView?:FileView,context?:PermissionContext,
+    onCallAllocated?:(callId:string)=>void):Promise<any> {
+    return this.invoke(actor,params,signal,undefined,callerView,context,undefined,onCallAllocated);
   }
   streamFeature(actor:string,node:string,method:string,input:unknown,mode:'terminal'|'pipe',context?:PermissionContext,origin?:TerminalOrigin) {
     if (!this.store.contextAllows(actor,context,node,'methods',method,input)) throw Error('Permission denied');
@@ -669,7 +670,8 @@ export class Controller {
     if (!inherited && params?.restrictPermissions===undefined && params?.permissions===undefined) return undefined;
     return this.store.restrict(actor,inherited,params?.restrictPermissions,params?.permissions);
   }
-  private async invoke(actor:string,params:any,signal?:AbortSignal,worker?:Worker,callerView?:FileView,inherited?:PermissionContext,stream?:MethodStream):Promise<any> {
+  private async invoke(actor:string,params:any,signal?:AbortSignal,worker?:Worker,callerView?:FileView,inherited?:PermissionContext,stream?:MethodStream,
+    onCallAllocated?:(callId:string)=>void):Promise<any> {
     if (this.closing) throw Error('Controller shutting down');
     const {node:appId,method,version} = params;
     if (typeof appId !== 'string' || typeof method !== 'string') throw Error('Expected node and method');
@@ -744,6 +746,7 @@ export class Controller {
       if (control && control.calls.size>=100) throw Error('Too many pending calls');
     }
     const id = randomUUID();
+    if (config.runnerType==='process') onCallAllocated?.(id);
     const feature = config.features.get(method)!;
     const item = {id,from:actor,method,data,...(stream && {streamMode:stream.mode}),...(feature.schema?.output !== undefined && {outputSchema:feature.schema.output}),priority:feature.priority ?? 0,canEvict:feature.canEvict ?? false};
     const cancel = (issue:string) => {

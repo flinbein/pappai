@@ -6,6 +6,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {createServer} from 'node:net';
 import {createService} from '../src/server.ts';
+import type {InputRecord} from '../src/runner.ts';
 
 test('authorize a local MCP client and enforce changes to its grant',async t=>{
   const portServer=createServer();
@@ -73,6 +74,55 @@ test('authorize a local MCP client and enforce changes to its grant',async t=>{
   };
   assert.equal(JSON.parse((await tool('pappai_me')).content[0].text).id,user.id);
   const admin=(method,data={})=>service.controller.browserCall(user.id,{node,method,data},AbortSignal.timeout(1000));
+  await t.test('process call errors report the worker record ID',async t=>{
+    const app=service.store.create('~','app',{name:'MCP call test',permissions:[],manifest:{
+      run:{type:'process',settings:{command:'node',cwd:'/tmp',features:{
+        invoke:{type:'method',version:'1',description:'Return a test result.'},
+      }}},executors:{mode:'oneShot'}}}).id;
+    service.store.setStatus(app,'working');
+    const runner=service.controller.runner;
+    const ids=new Map<string,string>();
+    const failure={ok:false,error:'Application declined',details:{reason:'fixture'},callId:'app-provided value'};
+    const dispatch=t.mock.method(runner,'dispatch',job=>{
+      queueMicrotask(()=>runner.emit('started',{id:job.id,appId:app}));
+    });
+    t.mock.method(runner,'deliver',(workerId:string,record:InputRecord)=>{
+      const {id,data}=record;
+      assert.ok(id);
+      ids.set(String(data),id);
+      if (data==='timeout') return;
+      const outcome=data==='worker error' ? {error:{message:'Executor failed'}} :
+        data==='application error' ? {result:failure} : {result:{ok:true}};
+      queueMicrotask(()=>{
+        runner.emit('reply',{id,workerId,appId:app,...outcome});
+        runner.emit('exit',{id:workerId,appId:app});
+      });
+    });
+    const call=(data:string)=>tool('pappai_call',{node:app,method:'invoke',data,timeoutMs:100});
+    const success=await call('success');
+    const application=await call('application error');
+    const executor=await call('worker error');
+    const timeout=await call('timeout');
+    runner.emit('exit',{id:ids.get('timeout'),appId:app});
+    const invalid=await tool('pappai_call',{node:app,method:'missing'});
+
+    assert.deepEqual(JSON.parse(success.content[0].text),{ok:true});
+    assert.equal(success.structuredContent,undefined);
+    assert.equal(application.isError,true);
+    assert.deepEqual(JSON.parse(application.content[0].text),failure);
+    assert.deepEqual(application.structuredContent,{...failure,callId:ids.get('application error')});
+    assert.equal(executor.isError,true);
+    assert.equal(executor.content[0].text,'Executor failed');
+    assert.deepEqual(executor.structuredContent,{callId:ids.get('worker error'),message:'Executor failed'});
+    assert.equal(timeout.isError,true);
+    assert.equal(timeout.content[0].text,'Call timed out');
+    assert.deepEqual(timeout.structuredContent,{callId:ids.get('timeout'),message:'Call timed out'});
+    assert.equal(invalid.isError,true);
+    assert.equal(invalid.structuredContent,undefined);
+    assert.equal(dispatch.mock.callCount(),4);
+    assert.equal(new Set(ids.values()).size,4);
+    assert.deepEqual(await service.controller.call(user.id,{node:app,method:'invoke',data:'application error'}),failure);
+  });
   if(process.env.PAPPAI_TEST_BWRAP==='1') {
     const descriptor={type:'method',version:'1',description:'Echo'};
     const app=service.store.create('~','app',{name:'MCP stream test',permissions:[],manifest:{
