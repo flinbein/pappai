@@ -170,9 +170,10 @@ test('authorize a local MCP client and enforce changes to its grant',async t=>{
   assert.equal((await tool('pappai_stream_read',{id:stream},otherSecret)).isError,true);
   const pendingRead=tool('pappai_stream_read',{id:stream});
   const team=service.store.create('~','team',{name:'Membership source'}).id;
-  await service.controller.call(user.id,{node:team,method:'$.team.members.add',data:{memberId:user.id}});
+  const {id:link}=await service.controller.call(user.id,{node:team,method:'$.children.createMembership',data:{target:user.id}});
+  await service.controller.call(user.id,{node:link,method:'$.lifecycle.start',data:{}});
   assert.ok(service.store.permissionSubjects(team).includes(node));
-  await assert.rejects(service.controller.call(user.id,{node:team,method:'$.team.members.add',data:{memberId:node}}));
+  await assert.rejects(service.controller.call(user.id,{node:team,method:'$.children.createMembership',data:{target:node}}));
   const escalation=await tool('pappai_call',{node,method:'$.permissions.set',data:{permissions:null}});
   assert.equal(escalation.isError,true);
   await admin('$.permissions.set',{permissions:[{node:'.',discover:true}]});

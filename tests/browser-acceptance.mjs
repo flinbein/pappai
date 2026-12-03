@@ -237,13 +237,17 @@ async function terminal(page, {sandbox, canChooseSandbox}) {
 async function rpc(page, operation, params, expectedError) {
   if (new URL(page.url()).pathname !== '/rpc') await accountAction(page, '#nav-rpc');
   await page.locator("#operation").selectOption(operation);
-  await page.locator("#params").fill(JSON.stringify(params));
-  await page.locator("#invoke button").click();
+  const input = page.locator('#params');
+  const jsonMode = page.getByRole('group', {name:'Parameters editing mode'}).getByRole('button', {name:'JSON'});
+  await input.or(jsonMode).first().waitFor();
+  if (!await input.isVisible()) await jsonMode.click();
+  await input.fill(JSON.stringify(params));
+  await page.locator("#invoke button[type=submit]").click();
   if (expectedError) {
     await page.locator('#notice').filter({hasText:expectedError}).waitFor();
     return;
   }
-  await page.waitForFunction(() => !document.querySelector('#invoke button').disabled &&
+  await page.waitForFunction(() => !document.querySelector('#invoke button[type=submit]').disabled &&
     (document.querySelector('#output').textContent || document.querySelector('#notice').textContent));
   assert.equal(await page.locator('#notice').textContent(), '');
   return JSON.parse(await page.locator('#output').textContent());

@@ -120,13 +120,15 @@ test('subscriptions apply in frame order and overlapping matches produce one eve
   const invalidated=messages[2];
   assert.equal(invalidated.params.event,'$.effectivePermissions.invalidated');
   assert.deepEqual(invalidated.params.subscriptionIds,['all','except-root']);
-  assert.deepEqual(messages,[subscribed,event,invalidated,created]);
+  const teamInvalidated={jsonrpc:'2.0',method:'event',params:{from:created.result.id,event:'$.effectivePermissions.invalidated',
+    data:{},subscriptionIds:['all','except-root']}};
+  assert.deepEqual(messages,[subscribed,event,invalidated,teamInvalidated,created]);
   assert.equal(touches(),2);
   const passive=once(ws,'message');
   controller.emitSystem(created.result.id,'$.node.created',event.params.data);
   await passive;
   assert.equal(touches(),2,'delivery does not extend session idle expiry');
-  assert.deepEqual(received,[event,invalidated,event]);
+  assert.deepEqual(received,[event,invalidated,teamInvalidated,event]);
   const permissions=[{events:Array(5000).fill('long.message.name')}];
   assert.deepEqual((await rpc('call',{node:created.result.id,method:'$.permissions.set',data:{permissions}})).result,{});
   assert.deepEqual((await rpc('call',{node:created.result.id,method:'$.permissions.get'})).result,{permissions});

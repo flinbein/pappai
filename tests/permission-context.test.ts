@@ -88,17 +88,18 @@ test('checks without data follow ordered method rules and treat literal schemas 
 
 test('checks without data combine membership paths with foreign subjects and inline rules',t=>{
   const {store,user,team}=fixture(t);
-  const parent=team('parent',[]);
-  const membership=team('membership',[{node:'./**',events:{alarm:{type:'number'}}}]);
+  const parent=team('parent',[{membership:true}]);
+  const membership=team('membership',[{node:'./**',events:{alarm:{type:'number'}}},{checkPermissions:true}]);
   const node=team('source',null,membership);
   const foreign=team('foreign',[{node,events:true}]);
   const actor=store.setStatus(store.create(parent,'user',{
-    name:'receiver',email:'receiver@example.test',permissions:[{checkPermissions:true},{events:true}],
+    name:'receiver',email:'receiver@example.test',permissions:[{checkPermissions:true},{events:true},{membership:true}],
   }).id,'working').id;
   const action={type:'event',node,event:'alarm'};
   const check=(ctx?:ReturnType<Store['restrict']>)=>store.checkPermissions(actor,{mode:'withoutData',action},ctx);
   assert.deepEqual(check(),{decision:'denied'});
-  store.manage('~',membership,'$.team.members.add',{memberId:actor});
+  const link=store.create(membership,'membership',{target:actor,permissions:null});
+  store.setStatus(link.id,'working');
   assert.deepEqual(check(),{decision:'dependsOnData'});
   assert.deepEqual(store.checkPermissions(actor,{action:{...action,data:1}}),{allowed:true});
   assert.deepEqual(store.checkPermissions(actor,{action:{...action,data:'text'}}),{allowed:false});
