@@ -140,9 +140,8 @@ async function panel(browser, origin, options = {}) {
   await page.goto(origin);
   return page;
 }
-async function register(page, email, code) {
+async function register(page, code) {
   await page.locator("details").filter({has:page.locator("#activate")}).locator("summary").click();
-  await page.locator("#activate").getByLabel("Email",{exact:true}).fill(email);
   await page.getByLabel("One-time code").fill(code);
   await page.locator("#activate button").click();
   await page.locator("#workspace").waitFor({state:"visible"});
@@ -582,6 +581,54 @@ async function observePanel(context, origin) {
   };
 }
 
+async function checkMemberships(browser, admin, origin, inContainer, call) {
+  const {id: accounts} = await call('~', '$.children.createTeam', {name:'Accounts'});
+  const {id: receiving} = await call('~', '$.children.createTeam', {name:'Receiving team'});
+  await call(accounts, '$.permissions.set', {permissions:null});
+  await call(receiving, '$.permissions.set', {permissions:null});
+
+  const {id: user} = await call(accounts, '$.children.createUser', {name:'Operator without email'});
+  assert.deepEqual(await call(user, '$.user.recovery.email.get', {}), {email:null});
+  const name = 'Operator delegation';
+  const {id: membership} = await call(receiving, '$.children.createMembership', {target:user, name});
+  const entry = {id:membership, parentId:receiving, name, type:'membership', status:'working'};
+  assert.deepEqual(await call(membership, '$.membership.get', {}), {targetId:user});
+  assert.deepEqual(await call(user, '$.memberships.list', {}), []);
+  await call(user, '$.permissions.set', {permissions:[{node:membership, membership:true}]});
+  await call(membership, '$.permissions.set', {permissions:[
+    {node:user, discover:true, methods:'$.memberships.list'},
+  ]});
+  await call(membership, '$.lifecycle.start', {});
+  await call(user, '$.lifecycle.start', {});
+  assert.deepEqual(await call(user, '$.memberships.list', {}), [entry]);
+
+  const membershipRow = admin.locator('.tree-row').filter({has:admin.locator(`[data-node="${membership}"]`)});
+  await membershipRow.locator('[data-node]').click();
+  await admin.locator('#node-type').filter({hasText:'MEMBERSHIP'}).waitFor();
+  const accountsRow = admin.locator('.tree-row').filter({has:admin.locator(`[data-node="${accounts}"]`)});
+  await accountsRow.getByRole('button', {name:'Collapse Accounts'}).click();
+  const targetRow = admin.locator(`[data-node="${user}"]`);
+  await targetRow.waitFor({state:'detached'});
+  const target = admin.getByRole('link', {name:'Open target Operator without email'});
+  if (!await target.isVisible()) await membershipRow.getByRole('button', {name:'Expand ' + name}).click();
+  await target.click();
+  await admin.waitForURL(origin + '/nodes/' + encodeURIComponent(user));
+  await admin.locator(`[data-node="${user}"][aria-current=true]`).waitFor();
+
+  const operator = await panel(browser, origin);
+  try {
+    await register(operator, inContainer('node', 'src/admin.ts', 'otp', '--user-id', user));
+    await accountAction(operator, '#logout');
+    await operator.locator('#login').click();
+    await operator.locator('#workspace').waitFor();
+    assert.equal((await (await operator.request.get(origin + '/api/session')).json()).user, user);
+    assert.deepEqual(await rpc(operator, 'call', {node:user, method:'$.memberships.list', data:{}}), [entry]);
+  } finally {
+    await operator.context().close();
+  }
+  console.log('PASS: email-less OTP registration, passkey sign-in, membership tree navigation and delegated membership listing');
+}
+
 const controllerPort = await freePort();
 const traffic = await observeTraffic(controllerPort);
 const origin = "http://localhost:"+traffic.port;
@@ -620,18 +667,22 @@ acceptance: try {
   browser = await chromium.launch({executablePath,headless:true});
   const admin = await panel(browser,origin);
   const adminEmail = "admin@example.test";
-  await register(admin,adminEmail,docker("exec",runId,"node","src/admin.ts","admin",adminEmail));
+  await register(admin,docker("exec",runId,"node","src/admin.ts","admin",adminEmail));
   await accountAction(admin, '#logout');
   await admin.locator("#login").click();
   await admin.locator("#workspace").waitFor({state:"visible"});
   const inContainer = (...args) => docker("exec",runId,...args);
   const background = (...args) => docker("exec","-d",runId,...args);
+  const call = (node,method,data)=>rpc(admin,"call",{node,method,data});
+  if (process.argv.includes('--memberships')) {
+    await checkMemberships(browser, admin, origin, inContainer, call);
+    break acceptance;
+  }
   const withCodex = !!process.env.PAPPAI_BROWSER_CODEX_DIST;
   const onlyProfileTerminal=process.argv.includes('--profile-terminal');
   const onlyFeatures=process.argv.includes('--node-features');
   if ((onlyProfileTerminal || onlyFeatures) && !withCodex) throw Error('This scenario requires the native Codex fixture paths');
   await exerciseRunnerInstaller(admin,inContainer,background,withCodex,traffic.captureTerminalOutput);
-  const call = (node,method,data)=>rpc(admin,"call",{node,method,data});
   if (withCodex) {
     let profile;
     if (onlyProfileTerminal) {
@@ -654,7 +705,7 @@ acceptance: try {
     await call(user,'$.lifecycle.start',{});
     const operator = await panel(browser,origin);
     try {
-      await register(operator,email,inContainer('node','src/admin.ts','otp',email));
+      await register(operator,inContainer('node','src/admin.ts','otp','--user-id',user));
       await exerciseProfileTerminal(operator,profile);
     } finally { await operator.context().close(); }
     console.log('PASS: both USER and administrator started a PROFILE terminal in the browser and received a model reply');
@@ -731,7 +782,7 @@ acceptance: try {
   assert.equal(await call(app,"message.extractText",{text:"  Привет  "}),"Привет");
   await checkMethodLink(admin.context(), origin, app);
   const limited = await panel(browser,origin,{hasTouch:true});
-  await register(limited,userEmail,docker("exec",runId,"node","src/admin.ts","otp",userEmail));
+  await register(limited,docker("exec",runId,"node","src/admin.ts","otp","--user-id",user));
   await rpc(limited,"call",{node:app,method:"message.extractText",data:{text:"  Привет  "}},/Permission denied/);
   await rpc(limited,"call",{node:app,method:"$.app.manifest.get"},/Permission denied/);
   await admin.getByRole('button',{name:'Extract',exact:true}).click({timeout:3000});

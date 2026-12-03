@@ -1,6 +1,7 @@
 // These schemas describe the JSON values exchanged by system calls and events.
 // Settings specific to a runner are checked against its registered settings schema.
 import { namedManifestSchema } from '../manifest-options.ts';
+import { nodePathPattern } from '../permits.ts';
 export type Schema = Record<string, unknown> | boolean;
 export const string = {type: 'string'};
 export const boolean = {type: 'boolean'};
@@ -11,7 +12,7 @@ export const count = {type: 'integer', minimum: 0};
 export const runnerName = {type: 'string', pattern: '^[a-z][a-z0-9_-]{0,63}$'};
 export const httpName = {type: 'string', pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'};
 export const status = {enum: ['working', 'stopped', 'stopping', 'error']};
-export const nodeType = {enum: ['workspace', 'team', 'user', 'app', 'profile', 'client']};
+export const nodeType = {enum: ['workspace', 'team', 'user', 'app', 'profile', 'client', 'membership']};
 
 export function object(properties: Record<string, Schema>, required = Object.keys(properties)) {
   return {type: 'object', properties, required, additionalProperties: false};
@@ -22,7 +23,7 @@ export function either(...anyOf: Schema[]) { return {anyOf}; }
 export const empty = object({});
 export const schemaValue = either(boolean, {type: 'object'});
 
-const selector = either(boolean, {type: 'string', pattern: '^!?(?:@|(?:~|[A-Za-z0-9_-]+|\\.|\\.\\.(?:/\\.\\.)*)(?:/(?:\\*{1,2}|&))?)$'});
+const selector = either(boolean, {type: 'string', pattern: '^!?' + nodePathPattern.source.slice(1)});
 export const scope = array(selector);
 const nodes = either(selector, scope);
 const types = either(nodeType, array(nodeType));
@@ -35,7 +36,7 @@ const absolutePath = {type: 'string', pattern: '^/'};
 const paths = either(boolean, absolutePath, array(absolutePath));
 const rule = object({
   node: nodes, nodeType: types, methods: messages, events: messages,
-  discover: boolean, delivery: boolean, checkPermissions: boolean, network: boolean, http: boolean, deny: boolean,
+  discover: boolean, delivery: boolean, checkPermissions: boolean, network: boolean, http: boolean, membership: boolean, deny: boolean,
   read: paths, write: paths,
 }, []);
 export const permissions = either(nil, array(rule));

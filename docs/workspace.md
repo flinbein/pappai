@@ -1,6 +1,6 @@
 # Workspace and APPs
 
-The workspace is the root of the tree. TEAM nodes group nodes and define access boundaries. USER represents an account. A PROFILE holds runner connections for the APPs in its scope. An APP has an address, permissions and subscriptions. For example, a Telegram bot integration and its chat agent can be separate APPs. The agent can receive permission to send messages while the integration retains the bot token.
+The workspace is the root of the tree. TEAM nodes group nodes and define access boundaries. USER represents an account. A MEMBERSHIP is a separate node under a TEAM that links to a target for permission delegation. A PROFILE holds runner connections for the APPs in its scope. An APP has an address, permissions and subscriptions. For example, a Telegram bot integration and its chat agent can be separate APPs. The agent can receive permission to send messages while the integration retains the bot token.
 
 - **Runner and mode.** Choose `process` for a script or `codex` for a Codex agent. A persistent executor suits a bot that holds an open connection. A one-shot executor handles an incoming event or call and then exits.
 - **Permissions and subscriptions.** Permissions determine which operations are available. Subscriptions select events within those permissions. A subscription to incoming messages does not grant the right to send a reply.
@@ -19,7 +19,8 @@ System services appear as documents whose names begin with `$.`. Each node of a 
 | Target | System services shown in HELP | Additional features |
 |---|---|---|
 | WORKSPACE (`~`) | `$.node`, `$.workspace`, `$.children`, `$.runners` | Installed runners can publish administrative methods under `runners.<name>` |
-| TEAM | `$.node`, `$.permissions`, `$.children`, `$.team` | |
+| TEAM | `$.node`, `$.permissions`, `$.effectivePermissions`, `$.children`, `$.memberships` | |
+| MEMBERSHIP | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.membership` | |
 | USER | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.memberships`, `$.user` | |
 | APP | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.memberships`, `$.subscriptions`, `$.app` | Methods, events and documents in the applied manifest |
 | PROFILE | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.memberships`, `$.profile` | Installed runners can publish connection methods and interactive CLI features |
@@ -34,15 +35,22 @@ Method schemas use `input` and `output`, event schemas use `data`. Read a docume
 
 ## Start and stop nodes
 
-Call `$.lifecycle.get({})` on an APP, USER or PROFILE for its current status. Use `$.lifecycle.start({})` and `$.lifecycle.stop({})` on that same node. A successful command returns `{}`. The node publishes `$.lifecycle.statusChanged` with `previousStatus` and `status` when it changes state.
+Call `$.lifecycle.get({})` on an APP, USER, PROFILE or MEMBERSHIP for its current status. Use `$.lifecycle.start({})` and `$.lifecycle.stop({})` on that same node. A successful command returns `{}`. The node publishes `$.lifecycle.statusChanged` with `previousStatus` and `status` when it changes state.
 
 | Target | Stop | Start |
 |---|---|---|
 | APP | Clear pending work and retire executors. Status can remain `stopping` until the last process exits. | Accept new work. A stopping APP must finish its transition first. Runner or manifest errors can prevent startup. |
 | USER | Revoke web sessions and close terminals, including shared tabs and CLI sessions. Registered passkeys survive. | Allow a new sign-in. The user opens a new session and new terminals. |
 | PROFILE | Revoke the use of credentials by executors and retain the saved connection. | Allow new executors from APPs matching the current scope. |
+| MEMBERSHIP | Disable permission delegation through this link. | Enable delegation if the target and its structural ancestors accept the link. |
 
-The common `$.node.get({})` summary includes `id`, `type`, `name`, `parentId` and `status`. The newly created child publishes `$.node.created` with its initial status. TEAM starts in `working`. APP, USER and PROFILE start in `stopped`. See [APP restart and recovery](manage-app.md).
+The common `$.node.get({})` summary includes `id`, `type`, `name`, `parentId` and `status`. The newly created child publishes `$.node.created` with its initial status. TEAM starts in `working`. APP, USER, PROFILE and MEMBERSHIP start in `stopped`. See [APP restart and recovery](manage-app.md).
+
+## USER recovery
+
+Create a USER by name. Open **Recovery email** on that USER to set or remove its optional address. Several USERs can share an address, and each keeps its own passkeys and sessions.
+
+Read or change the address through `$.user.recovery.email.get({})` and `$.user.recovery.email.set({email})`. Pass `null` to clear it. Reading and writing require separate permits. When the saved address changes, `$.user.recovery.email.changed({configured})` reports whether there is an address. See [sign-in and account recovery](passkeys.md).
 
 ## File permissions
 
@@ -52,8 +60,10 @@ Keep the names and locations of hidden objects and individually mounted files or
 
 ## Organize the workspace
 
-Open a node's context menu with the secondary mouse button or the adjacent menu button. Actions are available according to the node type and your permits. You can rename a node, move or clone a branch, or add an APP, USER or PROFILE as an explicit TEAM member. Drag a node over a destination to preview the action. Hold Ctrl to clone, or Ctrl+Shift to add a member. Dropping on a valid destination performs the action. Deleting a node requires confirmation.
+Open a node's context menu with the secondary mouse button or the adjacent menu button. Actions are available according to its type and your permits. Drag a row over a destination to preview the action. Hold Ctrl to clone, or Ctrl+Shift to create a stopped MEMBERSHIP in the receiving TEAM. Its tree row opens the link's own settings. Expand the row to reveal the link to a visible target. Selecting that link reveals and selects the target in its actual location. See [membership and permissions](permissions.md#manage-membership).
 
-Moving retains the node ID and its relationships. A clone receives new IDs and retains the copied settings. APPs and PROFILEs in a clone start stopped. Cloning skips USERs, CLIENTs, credentials, secret values, and external memberships. A cloned APP keeps a binding to an external PROFILE, subject to that profile's scope. Deleting a TEAM removes its structural descendants and their links to members. Members outside that branch remain in the workspace.
+A move retains the node ID. A MEMBERSHIP moves between TEAMs with its target intact, and the controller reevaluates whether the target accepts it in the new location. Deleting a node requires confirmation. When you delete a node or branch, the controller also deletes memberships that point to any deleted node, even when those links are stopped or stored elsewhere. Deleting a MEMBERSHIP alone leaves its target in place.
+
+A clone gets new node IDs, starts nodes with lifecycles in `stopped` and retains copied settings. A TEAM clone includes its USER and MEMBERSHIP nodes. Copied links follow copied targets within the same operation and preserve references to external targets. A USER copy keeps its recovery email and starts with its own account identity. Register a passkey for it separately. The copy excludes CLIENTs, credentials, secret values, sessions and recovery codes. A cloned APP keeps a binding to an external PROFILE, subject to that profile's scope.
 
 For automation, call `$.node.rename` or `$.node.delete` on the node. Call `$.children.move` or `$.children.clone` on the nearest common structural ancestor. The tree refreshes on `$.node.nameChanged`, `$.node.deleted` and `$.node.created`. A move emits deletion and creation snapshots using the respective old and new branches.

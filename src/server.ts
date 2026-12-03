@@ -183,14 +183,19 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
   }
   let mcp:ReturnType<typeof createHttpMcp>|undefined;
   const server = createServer(async (req, res) => {
-    const path = (req.url ?? '/').split('?')[0];
+    const requestUrl = req.url ?? '/';
+    const queryStart = requestUrl.indexOf('?');
+    const path = queryStart === -1 ? requestUrl : requestUrl.slice(0, queryStart);
     if (req.headers.host !== address.host) {
       if (routeApp) routeApp(req,res);
       else res.writeHead(404).end();
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
-    if (path==='/connect/mcp') res.setHeader('Referrer-Policy','no-referrer');
+    if (path === '/connect/mcp' || (path === '/' && queryStart !== -1 &&
+      new URLSearchParams(requestUrl.slice(queryStart + 1)).has('otp'))) {
+      res.setHeader('Referrer-Policy', 'no-referrer');
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     // The embedded terminal creates style elements in whichever page opened the workspace.
     const terminalStyles = req.method === 'GET' && isWebPage(path) ? "; style-src 'self' 'unsafe-inline'" : '';

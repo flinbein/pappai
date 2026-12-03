@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
+import { migrateAuth } from '../src/auth.ts';
 import { ManifestSources } from '../src/manifest-sources.ts';
 import { cloneNode } from '../src/node-clone.ts';
 import { proxyProgram } from '../src/proxy-events/model.mjs';
@@ -37,23 +38,29 @@ test('clones configuration and remaps internal policy, profile and membership re
   const second = store.create(source.id, 'app', {name:'Second APP', profile:external.id, manifest:legacy()});
   const user = store.create(child.id, 'user', {name:'u@example.test', email:'u@example.test'});
   const client = store.create(user.id, 'client', {name:'Client'});
+  const memberApp = store.create(source.id, 'membership', {name:'App member', target:app.id, permissions:null});
+  const memberProfile = store.create(child.id, 'membership', {name:'Profile member', target:profile.id});
+  const memberExternal = store.create(source.id, 'membership', {name:'External member', target:external.id});
+  const memberUser = store.create(source.id, 'membership', {name:'User member', target:user.id});
+  store.create(target.id, 'membership', {name:'Outside link', target:profile.id});
+  store.setStatus(memberApp.id, 'working');
+  store.setStatus(user.id, 'working');
   store.manage('~', profile.id, '$.profile.scope.set', {scope:[app.id, external.id]});
   store.manage('~', source.id, '$.permissions.set', {permissions:[{
-    node:['!' + app.id, child.id + '/&', user.id, true],
+    node:['!' + app.id, child.id + '/*/&', memberUser.id + '/&/..', user.id, true],
     methods:{call:{type:'object', properties:{node:{node:profile.id}, literal:{const:{node:profile.id}}}}},
   }]});
   db.prepare('INSERT INTO migrated_profile_methods VALUES(?,?)').run(source.id, JSON.stringify([{node:profile.id, methods:'connect'}]));
-  for (const [team, member] of [[source.id, app.id], [child.id, profile.id], [source.id, external.id],
-    [source.id, user.id], [target.id, profile.id]]) db.prepare('INSERT INTO team_members VALUES(?,?)').run(team, member);
   store.setSubscriptions(app.id, [{id:'manual', node:child.id, caughtBy:second.id, events:'event', description:second.id}]);
   store.setStatus(app.id, 'error', 'Source issue');
   store.setStatus(profile.id, 'working');
   store.setHttpName(app.id, 'unique-name');
 
   const {id, nodes} = cloneNode(store, source.id, target.id);
-  assert.equal(nodes.length, 5);
-  const [copy, childCopy, profileCopy, appCopy, secondCopy] =
-    ['Source', 'Child', 'Internal profile', 'Bound APP', 'Second APP'].map(name => nodes.find(item => item.name === name)!);
+  assert.equal(nodes.length, 10);
+  const named = (name: string) => nodes.find(item => item.name === name)!;
+  const [copy, childCopy, profileCopy, appCopy, secondCopy, userCopy] =
+    ['Source', 'Child', 'Internal profile', 'Bound APP', 'Second APP', user.name].map(named);
   assert.equal(copy.id, id);
   assert.equal(copy.parentId, target.id);
   assert.equal(copy.status, 'working');
@@ -68,7 +75,7 @@ test('clones configuration and remaps internal policy, profile and membership re
   assert.equal(store.getByHttpName('unique-name')?.id, app.id);
   assert.deepEqual(profileCopy.scope, [appCopy.id, external.id]);
   assert.deepEqual(copy.permissions, [{
-    node:['!' + appCopy.id, childCopy.id + '/&', user.id, true],
+    node:['!' + appCopy.id, childCopy.id + '/*/&', named(memberUser.name).id + '/&/..', userCopy.id, true],
     methods:{call:{type:'object', properties:{node:{node:profileCopy.id}, literal:{const:{node:profile.id}}}}},
   }]);
   assert.deepEqual(store.manage('~', copy.id, '$.permissions.get', {}).result.migratedProfileMethods,
@@ -76,9 +83,18 @@ test('clones configuration and remaps internal policy, profile and membership re
   assert.deepEqual(store.getSubscriptions(appCopy.id),
     [{id:'manual', node:childCopy.id, caughtBy:secondCopy.id, events:'event', description:second.id}]);
   assert.deepEqual((appCopy.manifest as any).subscriptions, [{node:profileCopy.id, caughtBy:copy.id + '/**', events:'ready'}]);
-  assert.deepEqual(store.manage('~', copy.id, '$.team.members.list', {}).result, [appCopy.id]);
-  assert.deepEqual(store.manage('~', childCopy.id, '$.team.members.list', {}).result, [profileCopy.id]);
-  assert.deepEqual(store.manage('~', profileCopy.id, '$.memberships.list', {}).result, [childCopy.id]);
+  assert.equal(named(memberApp.name).targetId, appCopy.id);
+  assert.equal(named(memberApp.name).parentId, copy.id);
+  assert.equal(named(memberApp.name).status, 'stopped');
+  assert.equal(named(memberApp.name).permissions, null);
+  assert.equal(named(memberProfile.name).targetId, profileCopy.id);
+  assert.equal(named(memberProfile.name).parentId, childCopy.id);
+  assert.equal(named(memberExternal.name).targetId, external.id);
+  assert.equal(named(memberUser.name).targetId, userCopy.id);
+  assert.equal(userCopy.email, user.email);
+  assert.equal(userCopy.status, 'stopped');
+  assert.equal(userCopy.parentId, childCopy.id);
+  assert.equal(nodes.some(node => node.type === 'client'), false);
   assert.equal(store.get(client.id)?.parentId, user.id);
 });
 
@@ -145,15 +161,64 @@ test('named file snapshots keep all recipes and remove secret options even when 
 test('rejects invalid endpoints and rolls back an entire branch on a copy failure', t => {
   const {db, store, source, target} = fixture(t);
   const user = store.create(source.id, 'user', {name:'u@example.test', email:'u@example.test'});
+  const client = store.create(user.id, 'client', {name:'Client'});
   const app = store.create(source.id, 'app', {name:'Unavailable file',
     manifest:{configuration:'first', run:{type:'process', settings:{features:{}}}, executors:{mode:'oneShot'}}});
   db.prepare('INSERT INTO manifest_sources VALUES(?,?,?)').run(app.id, JSON.stringify({file:'/workspace/unavailable.json'}), 0);
   assert.throws(() => cloneNode(store, '~', target.id), /source/i);
-  assert.throws(() => cloneNode(store, user.id, target.id), /source/i);
+  assert.throws(() => cloneNode(store, client.id, target.id), /source/i);
   assert.throws(() => cloneNode(store, app.id, '~'), /target/i);
   assert.throws(() => cloneNode(store, source.id, target.id), /file manifest/i);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM nodes WHERE parentId=?').get(target.id)?.count, 0);
   assert.equal(store.get(app.id)?.parentId, source.id);
+});
+
+test('clones a standalone USER with its email and permissions and without CLIENT children', t => {
+  const {db, store, source, target} = fixture(t);
+  migrateAuth(db);
+  const user = store.create(source.id, 'user', {name:'User', email:'user@example.test'});
+  store.manage('~', user.id, '$.permissions.set', {permissions:[{node:user.id, discover:true}]});
+  store.create(user.id, 'client', {name:'Client'});
+  store.setStatus(user.id, 'working');
+  const expires = Date.now() + 60_000;
+  db.prepare('INSERT INTO passkeys VALUES(?,?,?,?)').run('passkey-id', user.id, Buffer.alloc(16), 0);
+  db.prepare('INSERT INTO web_sessions VALUES(?,?,?,?)').run('session-hash', 'passkey-id', expires, expires);
+  db.prepare('INSERT INTO email_tokens VALUES(?,?,?)').run(user.id, 'email-token-hash', expires);
+
+  const {nodes:[copy], id} = cloneNode(store, user.id, target.id);
+  assert.notEqual(id, user.id);
+  assert.equal(copy.id, id);
+  assert.equal(copy.parentId, target.id);
+  assert.equal(copy.name, user.name);
+  assert.equal(copy.email, user.email);
+  assert.equal(copy.status, 'stopped');
+  assert.deepEqual(copy.permissions, [{node:id, discover:true}]);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM nodes WHERE parentId=?').get(id)?.count, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM passkeys WHERE user_id=?').get(id)?.count, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM email_tokens WHERE user_id=?').get(id)?.count, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM web_sessions').get()?.count, 1);
+
+  const noEmail = store.create(source.id, 'user', {name:'No email'});
+  assert.equal(cloneNode(store, noEmail.id, target.id).nodes[0].email, null);
+});
+
+test('clones a standalone MEMBERSHIP and enforces placement and uniqueness', t => {
+  const {db, store, source, target} = fixture(t);
+  const nested = store.create(target.id, 'team', {name:'Nested'});
+  const membership = store.create(source.id, 'membership', {name:'Link', target:target.id,
+    permissions:[{node:target.id, discover:true}]});
+  const other = store.create('~', 'team', {name:'Other'});
+  store.setStatus(membership.id, 'working');
+
+  const {nodes:[copy]} = cloneNode(store, membership.id, other.id);
+  assert.equal(copy.targetId, target.id);
+  assert.deepEqual(copy.permissions, membership.permissions);
+  assert.equal(copy.status, 'stopped');
+  assert.throws(() => cloneNode(store, membership.id, other.id), /duplicate|unique|already/i);
+  assert.throws(() => cloneNode(store, membership.id, target.id), /target|ancestor/i);
+  assert.throws(() => cloneNode(store, membership.id, nested.id), /target|ancestor/i);
+  assert.throws(() => cloneNode(store, source.id, nested.id), /target|ancestor/i);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM nodes WHERE parentId=?').get(nested.id)?.count, 0);
 });
 
 test('remaps generated proxy recipe targets and retains literals and custom commands', t => {

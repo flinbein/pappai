@@ -1,6 +1,6 @@
 # Permissions and membership
 
-Each node stores its permissions. `null` leaves that level unrestricted. An empty array leaves the base sandbox filesystem and the node's private temporary directory. Each level on a path from the APP or USER to the workspace must permit an operation. Team membership adds another path. The APP's or USER's own permissions apply on every path. A fully trusted USER can open an unsandboxed web terminal. APP executors and their terminal or pipe handlers always use a sandbox. Their writable filesystem is limited to permitted paths under /workspace and their private /tmp. Base system files are read-only. APPs cannot install or replace workspace runner code.
+Each node stores its permissions. `null` leaves that level unrestricted. An empty array grants no additional capabilities. Every level of a permission path must permit an operation. Any successful path is sufficient. The structural path is always available, and active MEMBERSHIP nodes can add paths. Workspace administrator status and eligibility for an unsandboxed web terminal depend on the subject's structural path. APP executors and their terminal or pipe handlers always use a sandbox. Their writable filesystem is limited to permitted paths under /workspace and their private /tmp. Base system files are read-only. APPs cannot install or replace workspace runner code.
 
 Read and replace rules with `$.permissions.get` and `$.permissions.set({permissions})`. Management methods and their arguments also undergo permission checks. Permission to manage another node's rules or membership can grant additional authority.
 
@@ -12,7 +12,21 @@ Read and replace rules with `$.permissions.get` and `$.permissions.set({permissi
 ]
 ```
 
-`.` selects the rule owner, `@` the initiator of the check and `~` the workspace. `teamId/*`, `teamId/**` and `teamId/&` select direct children, all descendants and direct team members respectively. The first matching selector in a list wins, as in `["!archive",true]`. The `events` and `methods` fields support name patterns and JSON Schema validation. The `node` keyword in a schema validates a matching node ID.
+## Node selectors
+
+A selector evaluates its slash-separated steps from left to right. An initial node ID selects that node. An initial `@` selects the initiator of the permission check. A selector starting with an operation starts at the rule owner.
+
+| Step | Result |
+| --- | --- |
+| `.` | The current nodes |
+| `..` | Their structural parents |
+| `*` | Their direct structural children |
+| `**` | Their structural descendants |
+| `&` | The target of each MEMBERSHIP in the current set |
+
+`~` is the workspace ID. For example, `TEAM_ID/*/&` follows a TEAM's saved membership links and `MEMBERSHIP_ID/&` follows one link. Dereferencing a saved link works independently of its lifecycle, membership acceptance and RPC permissions.
+
+A selector array is ordered. The first matching entry decides, so `["!archive",true]` excludes `archive` and matches all other nodes. Permission rules are also ordered. The `events` and `methods` fields support name patterns and JSON Schema validation. The `node` keyword in a schema validates a matching node ID.
 
 ## Delegate a team branch
 
@@ -63,7 +77,7 @@ Pass `restrictPermissions` with exact node IDs to limit an operation. For exampl
 {"node":"TELEGRAM_APP","method":"telegram.sendMessage","data":{"chatId":42,"text":"Ready"},"restrictPermissions":["IVAN_USER"]}
 ```
 
-The recipient sees the scheduler as the caller. The scheduler and Ivan must both be allowed to make the call, including its data and any required administrator access. USERs, APPs and TEAMs can act as permission subjects. A TEAM contributes its own rules and its structural ancestors. Relative selectors retain their ordinary meaning for each subject. The optional `permissions` field adds an inline list of ordinary rules relative to the caller. An empty `restrictPermissions: []` adds no subjects and preserves all inherited limits. An inline `permissions: []` contributes an empty permit list.
+The recipient sees the scheduler as the caller. The scheduler and Ivan must both be allowed to make the call, including its data and any required administrator access. USERs, APPs and TEAMs can act as permission subjects. A TEAM contributes its own effective permission paths. Relative selectors retain their ordinary meaning for each subject. The optional `permissions` field adds an inline list of ordinary rules relative to the caller. An empty `restrictPermissions: []` adds no subjects and preserves all inherited limits. An inline `permissions: []` contributes an empty permit list.
 
 Restricted discovery first finds nodes visible to every participant, then adds the structural ancestors of those nodes. Help describes a directly discoverable node's features. Use `checkPermissions` to check whether a specific invocation of a documented feature is allowed.
 
@@ -71,13 +85,29 @@ A queued method call is checked again before delivery. Once accepted, the receiv
 
 ## Manage membership
 
-On the receiving TEAM, call `$.team.members.add({"memberId":"NODE_ID"})` or `$.team.members.remove({"memberId":"NODE_ID"})` for an APP, USER or PROFILE. Both require permission for the operation and member ID. Grant a constrained argument schema if a moderator should manage only certain members. Adding an existing member or removing an eligible node that is already absent succeeds. The structural parent stays the same.
+Call `$.children.createMembership({"target":"NODE_ID"})` on the receiving TEAM. The target can be an APP, USER, PROFILE or TEAM. A TEAM cannot be added to itself or to one of its structural descendants. Each receiving TEAM and target pair can have one saved link. The optional `name` defaults to the target's current name.
 
-`$.team.members.list({})` returns the team's explicit member IDs. On an APP, USER or PROFILE, `$.memberships.list({})` returns the IDs of its teams. Removing membership can affect its own permission paths and grants elsewhere that select `TEAM_ID/&`.
+Creation delegates the ability to offer the receiving TEAM's permissions through the new link. Scope the creation permit to eligible targets when delegating it. Broad method patterns such as `$.children.**` can include this method. The new node starts stopped with `permissions: []`. Set its ordinary permission rules, then start it with `$.lifecycle.start({})`. Stop or delete the link on that MEMBERSHIP node.
+
+Use `discover()` to find visible saved MEMBERSHIP nodes. Call `$.membership.get({})` on a link to read its fixed `targetId`. On the target, `$.memberships.list({})` returns the working, accepted links that point directly to it. Entries use the discover format and their `parentId` identifies the receiving TEAM.
+
+### Accept a membership
+
+A working link can delegate only when the target and each of its structural ancestors accepts that MEMBERSHIP. At each level, `null` accepts all links. An ordered rule list uses the first matching rule with `membership: true`. If that rule also has `deny: true`, or no rule matches, the level rejects the link. Match the link using, for example, `{"node":"MEMBERSHIP_ID","membership":true}` or `{"node":"TEAM_ID/*","membership":true}` to accept links directly under the receiving TEAM.
+
+### How delegation changes the path
+
+A delegated path replaces the linked target and its structural ancestors with the MEMBERSHIP and its parent chain. Levels below the linked target stay on the path. For example, a link directly to a USER offers the path `MEMBERSHIP → receiving TEAM → workspace`. The USER's own rules still participate in acceptance of that link. Accepting a link trusts the receiving TEAM's current and future ordinary permissions, including its memberships.
+
+For successive links, the controller tests each link's acceptance on its own target's structural path. It visits each MEMBERSHIP at most once per candidate path, so cyclic team links can coexist. Once candidate paths are built, the controller drops unrestricted levels, merges paths with the same remaining levels and discards a path if another requires only a subset of its levels.
 
 ## Observe changes
 
-Subscribe to `$.permissions.changed` on the node whose stored rules you monitor. It sends `{}` after a change, including a change of rule order. A repeated write of the same rules is silent. An APP, USER or PROFILE can also publish `$.effectivePermissions.invalidated` with `{}` when a previous decision needs rechecking. Another permission path may still allow the operation. Refresh the relevant view or repeat the check. After reconnecting, fetch current state.
+Subscribe to `$.permissions.changed` on the node whose stored rules you monitor. It sends `{}` after a change, including a change of rule order. A repeated write of the same rules is silent.
+
+The target publishes `$.memberships.changed({membershipId, action})` when a link enters or leaves its effective direct membership list. The action is `added` or `removed`. To observe a move, follow the structural node events or `$.effectivePermissions.invalidated`.
+
+`$.effectivePermissions.invalidated` sends `{}` from the affected node when a structural or delegated path may have changed, including a membership move or a change to acceptance. Refresh the relevant view or repeat the permission check. After reconnecting, fetch current state.
 
 ## Files, network and CLI
 

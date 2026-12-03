@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmdirSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "../src/store.ts";
 import { createAuth, issueCode } from "../src/auth.ts";
@@ -55,7 +60,9 @@ test("register with offline OTP, login without email, logout and admin reset", a
   }
   try {
     let emailed;
-    auth = createAuth(db, origin,async (_to,code)=>{emailed=code;});
+    auth = createAuth(db, origin, async (_to, accounts) => {
+      emailed = new URL(accounts[0].url).searchParams.get('otp');
+    });
     const subject=store.create('~','team',{name:'recovery operator',permissions:[{
       node:saved.id,methods:['$.user.recovery.send','$.user.passkeys.create']
     }]}).id;
@@ -70,12 +77,15 @@ test("register with offline OTP, login without email, logout and admin reset", a
     assert.equal(code.length,43);
     assert.equal((await post("/auth/register/options",{email:"invalid",code})).status,401);
     assert.equal((await post("/auth/register/options", {email,code},"https://other.example")).status,403);
-    const options = await post("/auth/register/options",{email,code});
+    const options = await post("/auth/register/options",{code});
     assert.equal(options.status,200);
     assert.equal(options.data.authenticatorSelection.userVerification,"required");
     assert.equal(options.data.authenticatorSelection.residentKey,"required");
+    db.prepare("UPDATE nodes SET email=NULL WHERE id=?").run(saved.id);
+    const resumed = await post("/auth/register/options");
+    assert.deepEqual(resumed.data.user, options.data.user);
     const key = authenticator(origin, options.data.user.id);
-    const reg = key(options.data.challenge,true);
+    const reg = key(resumed.data.challenge,true);
     assert.equal((await post("/auth/register/verify",reg)).status,200);
     assert.equal((await post("/auth/register/options",{email,code})).status,401);
     assert.equal((await post("/auth/logout")).status,200);
@@ -98,5 +108,38 @@ test("register with offline OTP, login without email, logout and admin reset", a
     server.closeAllConnections();
     await new Promise(resolve=>server.close(resolve));
     db.close();
+  }
+});
+
+test('container OTP selects an email-free USER by ID and rejects an ambiguous email', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pappai-auth-'));
+  const database = join(directory, 'workspace.sqlite');
+  const db = new DatabaseSync(database);
+  const store = new Store(db);
+  const admin = fileURLToPath(new URL('../src/admin.ts', import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [admin, ...args], {
+    env: { ...process.env, PAPPAI_DB:database }, encoding:'utf-8',
+  });
+  try {
+    const user = store.create('~', 'user', {name:'Without email'});
+    const result = run('otp', '--user-id', user.id);
+    assert.equal(result.status, 0, result.stderr);
+    const codeHash = createHash('sha256').update(result.stdout.trim()).digest('hex');
+    assert.equal(db.prepare('SELECT user_id FROM enrollment_tokens WHERE hash=?').get(codeHash)?.user_id, user.id);
+
+    const email = 'shared@example.test';
+    const first = store.create('~', 'user', {name:'First',email});
+    assert.equal(run('otp', email).status, 0);
+    store.create('~', 'user', {name:'Second',email});
+    const ambiguous = run('otp', email);
+    assert.equal(ambiguous.status, 1);
+    assert.equal(ambiguous.stdout, '');
+    assert.match(ambiguous.stderr, /Multiple accounts/);
+    assert.equal(run('admin', email).status, 1);
+    assert.equal(store.get(first.id)?.status, 'stopped');
+  } finally {
+    db.close();
+    unlinkSync(database);
+    rmdirSync(directory);
   }
 });

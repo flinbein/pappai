@@ -44,25 +44,96 @@ test('team deletion blocks nonempty deletion, preserves outside members, and rev
   const team=store.create('~','team',{name:'Delete'});
   const user=store.create(team.id,'user',{name:'person@example.test',email:'person@example.test'});
   const client=store.create(user.id,'client',{name:'Client'});
-  const outside=store.create('~','profile',{name:'Outside'});
-  await call(team.id,'$.team.members.add',{memberId:outside.id});
+  const outside=store.create('~','profile',{name:'Outside',permissions:null});
+  const {id:outbound}=await call(team.id,'$.children.createMembership',{target:outside.id});
+  const other=store.create('~','team',{name:'Other'});
+  const {id:inbound}=await call(other.id,'$.children.createMembership',{target:user.id});
+  await call(outbound,'$.lifecycle.start');
+  assert.equal((await call(outside.id,'$.memberships.list'))[0]?.id,outbound);
   await assert.rejects(call(team.id,'$.node.delete',{empty:true}),/not empty/i);
   await assert.rejects(call('~','$.node.delete'),/workspace/i);
   assert.deepEqual(await call(team.id,'$.node.delete'),{warnings:[]});
-  for (const id of [team.id,user.id,client.id]) assert.equal(store.get(id),undefined);
+  for (const id of [team.id,user.id,client.id,outbound,inbound]) assert.equal(store.get(id),undefined);
   assert.ok(store.get(outside.id));
+  assert.ok(store.get(other.id));
   assert.deepEqual(await call(outside.id,'$.memberships.list'),[]);
 });
 
-test('new teams grant child management and creation rejects inconsistent user identity',async t=>{
+test('new teams grant child management and accept display names and optional shared email for users',async t=>{
   const {store,call}=await fixture(t);
   const {id}=await call('~','$.children.createTeam',{name:'Tools'});
   assert.deepEqual(store.get(id)?.permissions,[{node:'./**',methods:true,events:true,delivery:true,discover:true,network:true,http:true,checkPermissions:true},{node:'.',methods:'$.children.**'}]);
-  await assert.rejects(call(id,'$.children.createUser',{name:'Other',email:'alice@example.test'}),/name.*email/i);
-  const {id:user}=await call(id,'$.children.createUser',{name:'alice@example.test',email:'alice@example.test'});
+  const {id:user}=await call(id,'$.children.createUser',{name:'Alice',email:'alice@example.test'});
+  const {id:second}=await call(id,'$.children.createUser',{name:'Second account',email:'alice@example.test'});
+  const {id:noEmail}=await call(id,'$.children.createUser',{name:'No address'});
+  assert.equal(store.get(user)?.name,'Alice');
+  assert.equal(store.get(second)?.email,store.get(user)?.email);
+  assert.equal(store.get(noEmail)?.email,null);
   await assert.rejects(call(user,'$.node.rename',{name:'Other'}),/USER/);
 });
 
+test('membership cycles delegate through nested teams, and direct links report their own lifecycle',async t=>{
+  const {store,controller,owner,call}=await fixture(t);
+  const target=store.create('~','profile',{name:'Resource'});
+  const team=(parent:string,name:string)=>store.create(parent,'team',{name,permissions:null});
+  const team1=team('~','TEAM_1'),team2=team(team1.id,'TEAM_2');
+  const team3=team('~','TEAM_3'),team4=team(team3.id,'TEAM_4');
+  const home=store.create('~','team',{name:'TEAM_5',permissions:[{membership:true}]});
+  const user=store.create(home.id,'user',{name:'Visitor',permissions:[{
+    membership:true,node:team4.id+'/*',
+  }]});
+  await call(user.id,'$.lifecycle.start');
+  const link=async(parent:string,target:string)=>{
+    const {id}=await call(parent,'$.children.createMembership',{target});
+    await call(id,'$.permissions.set',{permissions:null});
+    return id;
+  };
+  const link1=await link(team2.id,team3.id),link2=await link(team3.id,team4.id);
+  const link3=await link(team4.id,user.id),link4=await link(team4.id,team2.id);
+  await call(team3.id,'$.permissions.set',{permissions:[{membership:true}]});
+  await call(team4.id,'$.permissions.set',{permissions:[{membership:true}]});
+  assert.equal(store.selects(team4.id,user.id,link3+'/&'),true);
+  assert.equal(store.selects(team2.id,user.id,link1+'/&/**/*/&'),true);
+  assert.equal(store.selects(team2.id,home.id,link1+'/&/**/*/&/..'),true);
+  assert.equal(store.selects(team4.id,home.id,'@/..',undefined,user.id),true);
+  assert.equal(store.selects(team4.id,user.id,['!'+link3+'/&',true]),false);
+  assert.equal(store.selects(team4.id,user.id,user.id+'/&'),false);
+  assert.deepEqual(await call(user.id,'$.memberships.list'),[]);
+  assert.deepEqual(await call(link3,'$.membership.get'),{targetId:user.id});
+
+  const events:{from:string; event:string; data:unknown}[]=[];
+  controller.connectUser(owner.id,item=>{ events.push(item); return true; });
+  for (const id of [link1,link2,link3,link4]) await call(id,'$.lifecycle.start');
+  const direct=()=>call(user.id,'$.memberships.list');
+  assert.deepEqual(await direct(),[{id:link3,parentId:team4.id,type:'membership',name:'Visitor',status:'working'}]);
+  const userEvents=(event:string)=>events.filter(item=>item.from===user.id && item.event===event).map(item=>item.data);
+  assert.deepEqual(userEvents('$.memberships.changed'),[{membershipId:link3,action:'added'}]);
+  const read=()=>controller.call(user.id,{node:target.id,method:'$.node.get'});
+  assert.equal((await read()).id,target.id);
+  assert.equal(store.isAdmin(user.id),false);
+
+  events.length=0;
+  await call(home.id,'$.permissions.set',{permissions:[{membership:true,deny:true},{membership:true}]});
+  assert.deepEqual(await direct(),[]);
+  assert.deepEqual(userEvents('$.memberships.changed'),[{membershipId:link3,action:'removed'}]);
+  assert.equal(store.get(link3)?.status,'working');
+  await call(home.id,'$.permissions.set',{permissions:[{membership:true}]});
+  assert.equal((await direct())[0]?.id,link3);
+
+  events.length=0;
+  await call(team2.id,'$.permissions.set',{permissions:[{membership:true}]});
+  await assert.rejects(read(),/permission denied/i);
+  assert.ok(userEvents('$.effectivePermissions.invalidated').length);
+  assert.equal((await direct())[0]?.id,link3);
+  assert.deepEqual(userEvents('$.memberships.changed'),[]);
+
+  events.length=0;
+  await call('~','$.children.move',{source:link3,target:team2.id});
+  assert.equal(store.get(link3)?.parentId,team2.id);
+  assert.deepEqual(await direct(),[]);
+  assert.ok(userEvents('$.effectivePermissions.invalidated').length);
+  assert.deepEqual(userEvents('$.memberships.changed'),[]);
+});
 
 test('an unconfirmed stop preserves the branch unless explicitly forced',async t=>{
   const db=new DatabaseSync(':memory:');

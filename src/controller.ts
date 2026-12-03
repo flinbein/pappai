@@ -80,7 +80,8 @@ export type ControllerHooks = {
   unfinished?:(id:string)=>boolean;
   executorRequest?:(workerId:string,appId:string,method:string,params:any,signal:AbortSignal)=>any;
 };
-const childTypes = new Map<string, 'app' | 'team' | 'user' | 'profile' | 'client'>([
+const childTypes = new Map<string, 'app' | 'team' | 'user' | 'profile' | 'client' | 'membership'>([
+  ['$.children.createMembership','membership'],
   ['$.user.createClient','client'],
   ['$.children.createTeam', 'team'], ['$.children.createUser', 'user'],
   ['$.children.createProfile', 'profile'], ['$.children.createApp', 'app'],
@@ -347,6 +348,7 @@ export class Controller {
   private status(id:string,status:'working'|'stopping'|'stopped'|'error',issue?:string) {
     const previous = this.store.get(id);
     const previousStatus = previous?.status;
+    const membership = previous?.type==='membership' && status!==previousStatus ? this.membershipState() : undefined;
     if (status!=='working') {
       for (const [stream,reader] of this.readers) {
         if (reader.node===id && (!reader.executor || status!=='stopping')) stream.finish(0);
@@ -357,6 +359,11 @@ export class Controller {
     this.refreshStreams();
     if (previousStatus !== status) this.emitSystem(id,'$.lifecycle.statusChanged',{previousStatus,status});
     if (issue && issue !== previous?.lastIssue) this.emitSystem(id,'$.app.lastIssueChanged',{});
+    if (membership) {
+      this.emitMembershipChanges(membership);
+      this.revalidateProfiles(false,true);
+      this.invalidatePermissions(previous!.targetId!);
+    }
   }
   private failApp(id:string,issue:string) {
     this.restarting.delete(id);
@@ -847,7 +854,8 @@ export class Controller {
   nodeCreated(id:string) {
     const node=this.store.get(id);
     if (node) this.emitSystem(id,'$.node.created',nodeSnapshot(node));
-    // Target selectors inside permission schemas can expand when a node is added.
+    // New structural nodes can also change the result of profile scope selectors.
+    this.revalidateProfiles(false,true);
     this.invalidatePermissions();
   }
   emitSystem(source:string,event:string,data:unknown,to?:string) { this.route(source,event,data,to); }
@@ -966,35 +974,67 @@ export class Controller {
       throw Error('Source and target must belong to this structural branch');
     if (target.type!=='team' && (clone || target.type!=='workspace'))
       throw Error(clone ? 'Clone target must be a TEAM' : 'Move target must be a TEAM or WORKSPACE');
-    if (source.type==='client' || source.type==='workspace' || (clone && source.type==='user'))
+    if (source.type==='client' || source.type==='workspace')
       throw Error('This node type does not support this operation');
+    if (source.type==='membership' && target.type!=='team') throw Error('A membership belongs to a TEAM');
     const branch=this.branch(sourceId);
-    if (this.deleting.has(targetId) || branch.some(n=>this.deleting.has(n.id)))
+    if (this.deleting.has(targetId) || branch.some(n=>this.deleting.has(n.id) || (!!n.targetId && this.deleting.has(n.targetId))))
       throw Error('Node is being deleted');
     if (clone) {
+      const membership=this.membershipState();
       const result=cloneNode(this.store,sourceId,targetId,{fileManifest:this.hooks.fileCloneManifest,isCodexRunner:this.hooks.isCodex});
       this.deliverNodeEvents(result.nodes.map(n=>({from:n.id,event:'$.node.created',data:{...nodeSnapshot(n),reason:'cloned'}})));
+      this.emitMembershipChanges(membership);
+      this.revalidateProfiles(false,true);
       this.invalidatePermissions();
       return {id:result.id};
     }
     if (branch.some(n=>n.id===targetId)) throw Error('Cannot move a node into itself or its descendants');
     if (source.parentId===targetId) return {};
     const before=this.store.eventSnapshot();
-    this.store.db.prepare('UPDATE nodes SET parentId=? WHERE id=?').run(targetId,sourceId);
+    const membership={active:this.store.membershipSnapshot(),view:before};
+    const db=this.store.db;
+    if (source.targetId && db.prepare('SELECT 1 FROM nodes WHERE parentId=? AND targetId=?').get(targetId,source.targetId))
+      throw Error('Membership already exists');
+    db.exec('SAVEPOINT move_node');
+    try {
+      db.prepare('UPDATE nodes SET parentId=? WHERE id=?').run(targetId,sourceId);
+      const invalid=db.prepare(`WITH RECURSIVE ancestors(targetId,ancestor) AS (
+        SELECT targetId,parentId FROM nodes WHERE type='membership'
+        UNION SELECT a.targetId,n.parentId FROM ancestors a JOIN nodes n ON n.id=a.ancestor WHERE n.parentId IS NOT NULL
+      ) SELECT 1 FROM ancestors WHERE targetId=ancestor LIMIT 1`).get();
+      if (invalid) throw Error('Move would place a membership inside its target');
+      db.exec('RELEASE move_node');
+    } catch (error) {
+      db.exec('ROLLBACK TO move_node; RELEASE move_node');
+      throw error;
+    }
+    this.store.clearPermissionPaths();
     this.deliverNodeEvents(branch.flatMap(n=>[
       {from:n.id,event:'$.node.deleted',data:{...nodeSnapshot(n),reason:'moved'},view:before},
       {from:n.id,event:'$.node.created',data:{...nodeSnapshot(n.id===sourceId?{...n,parentId:targetId}:n),reason:'moved'}},
     ]));
+    this.emitMembershipChanges(membership,new Set(source.type==='membership'?[source.id]:[]));
     this.revalidateProfiles(false,true);
     this.invalidatePermissions();
     return {};
   }
 
-  private membershipEvents(teamId:string,memberId:string,action:'added'|'removed',view?:EventGraph,removed?:Set<string>):StagedEvent[] {
+  private membershipState() {
+    const active=this.store.membershipSnapshot();
+    return {active,view:active.size?this.store.eventSnapshot():undefined};
+  }
+
+  private emitMembershipChanges(before:ReturnType<Controller['membershipState']>,ignored=new Set<string>()) {
+    const current=this.store.membershipSnapshot();
     const events:StagedEvent[]=[];
-    if (!removed?.has(teamId)) events.push({from:teamId,event:'$.team.members.changed',data:{memberId,action},view});
-    if (!removed?.has(memberId)) events.push({from:memberId,event:'$.memberships.changed',data:{teamId,action},view});
-    return events;
+    for (const [membershipId,from] of before.active)
+      if (!ignored.has(membershipId) && !current.has(membershipId) && this.store.get(from))
+        events.push({from,event:'$.memberships.changed',data:{membershipId,action:'removed'},view:before.view});
+    for (const [membershipId,from] of current)
+      if (!ignored.has(membershipId) && !before.active.has(membershipId))
+        events.push({from,event:'$.memberships.changed',data:{membershipId,action:'added'}});
+    this.deliverNodeEvents(events);
   }
 
   private deliverNodeEvents(events:StagedEvent[]) {
@@ -1036,9 +1076,10 @@ export class Controller {
     if (data.empty!==undefined && root.type!=='team') throw Error('empty is available only for TEAM');
     const branch=this.branch(root.id);
     const ids=new Set(branch.map(n=>n.id));
-    if (branch.some(n=>this.deleting.has(n.id))) throw Error('Node is being deleted');
-    if (data.empty && (branch.length>1 || this.store.db.prepare('SELECT 1 FROM team_members WHERE team=?').get(root.id)))
-      throw Error('TEAM is not empty');
+    if (data.empty && branch.length>1) throw Error('TEAM is not empty');
+    for (const {id,targetId} of this.store.db.prepare("SELECT id,targetId FROM nodes WHERE type='membership'").all())
+      if (ids.has(String(targetId))) ids.add(String(id));
+    if ([...ids].some(id=>this.deleting.has(id))) throw Error('Node is being deleted');
     const profiles=branch.filter(n=>n.type==='profile').map(n=>n.id);
     const profileIds=new Set(profiles);
     const apps=this.store.eventRecipients().filter(n=>n.type==='app' &&
@@ -1052,9 +1093,8 @@ export class Controller {
       if (incomplete.length && !data.force) throw new NodeStopUnconfirmed(incomplete);
 
       const before=this.store.eventSnapshot();
-      const snapshots=branch.map(n=>this.store.get(n.id)!);
-      const memberships=this.store.db.prepare('SELECT team,member FROM team_members').all()
-        .filter(row=>ids.has(String(row.team)) || ids.has(String(row.member)));
+      const membership={active:this.store.membershipSnapshot(),view:before};
+      const snapshots=[...ids].map(id=>this.store.get(id)!);
       const db=this.store.db;
       db.exec('SAVEPOINT delete_node_branch');
       try {
@@ -1071,6 +1111,7 @@ export class Controller {
         db.exec('ROLLBACK TO delete_node_branch; RELEASE delete_node_branch');
         throw error;
       }
+      this.store.clearPermissionPaths();
       for (const id of ids) {
         this.stopStreams(id);
         this.configs.delete(id);
@@ -1083,8 +1124,8 @@ export class Controller {
       this.hooks.nodesRemoved?.([...ids],retained);
       this.deliverNodeEvents([
         ...snapshots.map(n=>({from:n.id,event:'$.node.deleted',data:nodeSnapshot(n),view:before})),
-        ...memberships.flatMap(row=>this.membershipEvents(String(row.team),String(row.member),'removed',before,ids)),
       ]);
+      this.emitMembershipChanges(membership);
       this.revalidateProfiles(false,true);
       this.invalidatePermissions();
       const warnings:DeleteWarning[]=[];
@@ -1117,25 +1158,22 @@ export class Controller {
     if (method==='$.children.move' || method==='$.children.clone')
       return this.structuralChange(node,method,data.source,data.target);
     if (method==='$.node.delete') return this.deleteNode(node,data);
-    if (method==='$.children.createUser' && data.name!==data.email)
-      throw Error('USER name and email must match');
-    const membership=method==='$.team.members.add' || method==='$.team.members.remove';
-    if ((membership && this.deletingBranches.has(data.memberId)) ||
+    if ((method==='$.children.createMembership' && this.deleting.has(data.target)) ||
         (method==='$.app.profile.set' && this.deleting.has(data.profile)))
       throw Error('Node is being deleted');
-    const before=method==='$.team.members.remove'?this.store.eventSnapshot():undefined;
+    const membership=method==='$.permissions.set'?this.membershipState():undefined;
     const external = this.hooks.system?.(actor,node,method,data,context,callerView);
     if (external?.handled) return external.result;
     const managed = this.store.manage?.(actor,node.id,method,data,context);
     if (managed?.handled) {
       if (managed.changed) {
-        this.revalidateProfiles(false);
         if (method === '$.permissions.set') {
+          this.revalidateProfiles(false);
           this.emitSystem(node.id,'$.permissions.changed',{});
+          if (membership) this.emitMembershipChanges(membership);
           this.invalidatePermissions(node.id);
-        } else if (membership) {
-          this.deliverNodeEvents(this.membershipEvents(node.id,data.memberId,before?'removed':'added',before));
-          this.invalidatePermissions();
+        } else if (method === '$.user.recovery.email.set') {
+          this.emitSystem(node.id,'$.user.recovery.email.changed',{configured:data.email!==null});
         }
       } else if (managed.changed === undefined && (method === '$.profile.scope.set' || method === '$.app.profile.set')) {
         this.revalidateProfiles(true,method==='$.profile.scope.set');
@@ -1161,9 +1199,11 @@ export class Controller {
     }
     const type = childTypes.get(method);
     if (type) {
-      const created=this.store.create(node.id,type,{name:data.name,email:data.email,
+      const membership=this.membershipState();
+      const created=this.store.create(node.id,type,{name:data.name,email:data.email,target:data.target,
         ...(type==='app' ? {manifest:{}} : {})});
       this.nodeCreated(created.id);
+      this.emitMembershipChanges(membership);
       return {id:created.id};
     }
     if (method === '$.lifecycle.get') return {status:node.status};

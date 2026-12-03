@@ -81,6 +81,11 @@ test('bundled panel and assets are public; terminal and RPC retain their access 
   assert.match(panel.headers['content-type']!, /^text\/html/);
   assert.equal(panel.headers['cache-control'], 'no-store');
   assert.match(panel.headers['content-security-policy']!, /frame-ancestors 'none'/);
+  const enrollment = await send('/?otp=sample');
+  assert.equal(enrollment.status, 200);
+  assert.equal(enrollment.headers['cache-control'], 'no-store');
+  assert.equal(enrollment.headers['referrer-policy'], 'no-referrer');
+  assert.equal(enrollment.body, panel.body);
   const script = panel.body.match(/src="(\/_web\/[^/"]+\/assets\/[^"]+\.js)"/)?.[1];
   assert.ok(script, 'panel references a versioned JS asset');
   const asset = await send(script);

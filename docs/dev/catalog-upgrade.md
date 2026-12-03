@@ -1,6 +1,6 @@
 # Upgrading stored node service contracts
 
-The service catalog changes RPC and event names in existing installations. SQLite retains the original permissions, personal subscriptions, applied manifests and manifest sources. The controller starts normally with these records. Before deploying, run the advisory inventory from the new controller checkout with its dependencies installed. Supply the workspace database path or a consistent SQLite backup.
+The service catalog changes RPC and event names in existing installations. SQLite retains stored permission rules, personal subscriptions, applied manifests and manifest sources. The controller starts normally with these records. Before deploying, run the advisory inventory from the new controller checkout with its dependencies installed. Supply the workspace database path or a consistent SQLite backup.
 
 ```sh
 node src/catalog-upgrade.ts /path/to/pappai.sqlite
@@ -13,29 +13,33 @@ The command opens one read-only snapshot and prints JSON with node IDs, rule pos
 | Previous contract | Current contract |
 |---|---|
 | `$.team.create`, `$.user.create`, `$.app.create`, `$.profile.create` | `$.children.createTeam`, `createUser`, `createApp`, `createProfile` on the parent |
-| `$.app.start`, `$.app.stop`, `$.profile.enable`, `$.profile.disable` | `$.lifecycle.start` and `$.lifecycle.stop` on APP, USER and PROFILE |
+| `$.app.start`, `$.app.stop`, `$.profile.enable`, `$.profile.disable` | `$.lifecycle.start` and `$.lifecycle.stop` on APP, USER, PROFILE and MEMBERSHIP |
 | `$.app.start({force:true})` | Separate APP-only `$.app.forceStart` permission |
 | Status in `$.app.get` and `$.profile.get` | `$.lifecycle.get` or `$.node.get`. Read PROFILE scope with `$.profile.scope.get` |
 | `$.node.permissions.get/set` | `$.permissions.get/set` |
-| `$.team.members.add/delete({appId})` | `$.team.members.add/remove({memberId})` on the TEAM |
-| `$.app.memberships.list` | `$.memberships.list` on the member |
-| `$.app.memberships.add/delete` | Removed. Authorize writes on a specified TEAM and constrain `memberId` when delegating |
+| `$.team.members.add`, `$.app.memberships.add` | `$.children.createMembership({target, name?})` on the receiving TEAM, followed by configuring and starting the link |
+| `$.team.members.remove`, `$.team.members.delete`, `$.app.memberships.delete` | `$.lifecycle.stop` to suspend the link or `$.node.delete` to remove it on the MEMBERSHIP |
+| `$.team.members.list` | Read saved links as TEAM children through `discover` |
+| `$.app.memberships.list` or the former TEAM ID result of `$.memberships.list` | `$.memberships.list` on the target returns effective direct MEMBERSHIP entries in discover format |
 | `$.node.subscriptions.*` | `$.subscriptions.*`, with `remove` for the former `delete` |
 | `$.runners.get` | `$.runners.list` |
 
-Review both positive and negative rules. A first-match deny for `$.app.**` followed by a broad allow can expose the renamed lifecycle operations. Preserve the deny's position and applicable target types. An old grant for `$.app.start` could start APPs and USERs. An unrestricted rewrite to `$.lifecycle.start` would also enable PROFILEs. Choose the intended node types explicitly. Review payload schemas as well, including argument constraints on `force`, `appId` and former self-membership writes.
+Review both positive and negative rules. A first-match deny for `$.app.**` followed by a broad allow can expose the renamed lifecycle operations. Preserve the deny's position and applicable target types. An old grant for `$.app.start` could start APPs and USERs. An unrestricted rewrite to `$.lifecycle.start` would also enable PROFILEs and MEMBERSHIP nodes. Choose the intended node types explicitly. Review payload schemas as well, including argument constraints on `force`, `appId` and former self-membership writes.
 
 TEAM and USER creation now use the method permit on the parent. Rules such as `methods:true` can delegate creation where an additional administrator check previously applied. A new TEAM receives the branch-management template. Set explicit rules on the TEAM after creation. Apply policy constraints to the corresponding configuration and start methods.
+
+The migration removes legacy explicit team links. Record any links you need before upgrading and recreate them as MEMBERSHIP nodes afterward. In stored rules and profile scopes, review `TEAM_ID/&` and change references intended to follow direct links to `TEAM_ID/*/&`. Review broad `$.children.**` grants because they include membership creation on a TEAM. Scope lifecycle and deletion grants for MEMBERSHIP nodes as needed and configure each target's [membership acceptance](../permissions.md#accept-a-membership). The advisory inventory checks a fixed list of names. Review these newer membership contracts and selector changes separately.
 
 ## Updating event consumers
 
 | Previous event | Current event |
 |---|---|
-| `$.app.statusChanged` | `$.lifecycle.statusChanged` on APP, USER and PROFILE |
+| `$.app.statusChanged` | `$.lifecycle.statusChanged` on APP, USER, PROFILE and MEMBERSHIP |
 | `$.node.lastIssueUpdated` | `$.app.lastIssueChanged` |
 | `$.app.executor.failed` | `$.app.executors.failed` |
 | `$.node.permissions.updated` | `$.permissions.changed` |
 | `$.node.subscriptions.updated` | `$.subscriptions.changed` |
+| `$.team.members.changed` | Structural events on saved links and `$.memberships.changed({membershipId, action})` on a target whose effective direct membership changed |
 
 The new `$.effectivePermissions.invalidated` event can match broad event permits or subscriptions. Review each matching rule's source selector and payload schema. A write that preserves stored permissions or subscriptions produces no change event.
 

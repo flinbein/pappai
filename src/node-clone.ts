@@ -16,10 +16,10 @@ type NodeIds = ReadonlyMap<string, string>;
 function remapSelector(selector: unknown, ids: NodeIds): unknown {
   if (Array.isArray(selector)) return selector.map(token => remapSelector(token, ids));
   if (typeof selector !== 'string') return selector;
-  const match = /^(!?)([\w-]+)(\/(?:\*\*?|&))?$/.exec(selector);
+  const match = /^(!?)([\w-]+)((?:\/(?:\.|\.\.|\*\*?|&))*)$/.exec(selector);
   if (!match) return selector;
   const copy = ids.get(match[2]);
-  return copy ? match[1] + copy + (match[3] ?? '') : selector;
+  return copy ? match[1] + copy + match[3] : selector;
 }
 
 function rewriteSchema(schema: unknown, ids: NodeIds) {
@@ -181,7 +181,8 @@ export function cloneNode(store: Store, source: string, target: string, options:
   db.exec('SAVEPOINT clone_node');
   try {
     const root = store.get(source);
-    if (!root || !['team','app','profile'].includes(root.type)) throw Error('Clone source must be a TEAM, APP or PROFILE');
+    if (!root || root.type === 'workspace' || root.type === 'client')
+      throw Error('Clone source must be a TEAM, APP, PROFILE, USER or MEMBERSHIP');
     if (store.get(target)?.type !== 'team') throw Error('Clone target must be a TEAM');
 
     const branch = db.prepare(`
@@ -189,30 +190,40 @@ export function cloneNode(store: Store, source: string, target: string, options:
         SELECT ?, 0
         UNION ALL
         SELECT n.id, b.depth + 1 FROM nodes n JOIN branch b ON n.parentId=b.id
-        WHERE n.type IN ('team','app','profile')
+        WHERE n.type != 'client'
       )
       SELECT id FROM branch ORDER BY depth, id
     `).all(source).map(row => store.get(String(row.id))!);
     const ids = new Map(branch.map(node => [node.id, randomUUID()]));
+    const destinationAncestors = new Set<string>();
+    for (let ancestor = store.get(target); ancestor; ancestor = ancestor.parentId ? store.get(ancestor.parentId) : undefined) {
+      destinationAncestors.add(ancestor.id);
+    }
+    // Internal targets keep their structural relationship to each receiving TEAM.
+    // External targets can become ancestors when the copied branch is mounted at the destination.
+    if (branch.some(node => node.targetId && !ids.has(node.targetId) && destinationAncestors.has(node.targetId)))
+      throw Error('A MEMBERSHIP cannot target its receiving TEAM or a structural ancestor');
+    if (root.targetId && db.prepare('SELECT 1 FROM nodes WHERE parentId=? AND targetId=?').get(target, root.targetId))
+      throw Error('Membership already exists');
+
     const table = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
     const hasSources = !!table.get('manifest_sources');
     const hasChoices = !!table.get('app_run_choices');
     const insert = db.prepare(`
-      INSERT INTO nodes(id,parentId,type,name,status,permissions,manifest,profile,scope)
-      VALUES(?,?,?,?,?,?,NULL,?,?)
+      INSERT INTO nodes(id,parentId,type,name,status,email,permissions,manifest,profile,scope,targetId)
+      VALUES(?,?,?,?,?,?,?,NULL,?,?,?)
     `);
     const oldPermissions = db.prepare('SELECT rules FROM migrated_profile_methods WHERE node=?');
     const newPermissions = db.prepare('INSERT INTO migrated_profile_methods(node,rules) VALUES(?,?)');
-    const memberships = db.prepare('SELECT member FROM team_members WHERE team=?');
-    const memberCopy = db.prepare('INSERT INTO team_members(team,member) VALUES(?,?)');
     for (const node of branch) {
       const id = ids.get(node.id)!;
       const permissions = structuredClone(node.permissions);
       rewritePermissions(permissions, ids);
       const parent = node.id === root.id ? target : ids.get(node.parentId!)!;
       insert.run(id, parent, node.type, node.name, node.type === 'team' ? 'working' : 'stopped',
-        JSON.stringify(permissions), node.profile ? ids.get(node.profile) ?? node.profile : null,
-        node.type === 'profile' ? JSON.stringify(remapSelector(node.scope ?? [], ids)) : null);
+        node.email, JSON.stringify(permissions), node.profile ? ids.get(node.profile) ?? node.profile : null,
+        node.type === 'profile' ? JSON.stringify(remapSelector(node.scope ?? [], ids)) : null,
+        node.targetId ? ids.get(node.targetId) ?? node.targetId : null);
       const old = oldPermissions.get(node.id);
       if (old) {
         const rules = JSON.parse(String(old.rules));
@@ -227,15 +238,9 @@ export function cloneNode(store: Store, source: string, target: string, options:
         store.setSubscriptions(id, subscriptions);
       }
     }
-    for (const node of branch) {
-      if (node.type !== 'team') continue;
-      for (const row of memberships.all(node.id)) {
-        const member = ids.get(String(row.member));
-        if (member) memberCopy.run(ids.get(node.id)!, member);
-      }
-    }
     const result = {id:ids.get(source)!, nodes:branch.map(node => store.get(ids.get(node.id)!)!)};
     db.exec('RELEASE clone_node');
+    store.clearPermissionPaths();
     return result;
   } catch (error) {
     db.exec('ROLLBACK TO clone_node; RELEASE clone_node');

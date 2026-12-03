@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { allowsAtLevel, filesystemProfile, fileLevel, mountedPermissions, networkAllowed, selectsNode, validNodes, validateSchemaSelector, validatePermissions } from './permits.ts';
-import type { Capability, NodeType, PermissionBound, Permissions, Rule } from './permits.ts';
+import type { Capability, NodeType, PermissionBound, Permissions, Rule, SelectorGraph } from './permits.ts';
 
 export type NodeStatus = 'stopped' | 'working' | 'stopping' | 'error';
 export type NodeRecord = {
@@ -12,6 +12,7 @@ export type NodeRecord = {
   name: string;
   status: NodeStatus;
   email: string | null;
+  targetId?: string | null;
   permissions: Permissions;
   manifest: unknown;
   profile?: string | null;
@@ -20,16 +21,15 @@ export type NodeRecord = {
   lastIssue: string | null;
 };
 
-type NodeSettings = {name: string; email?: string; permissions?: unknown; manifest?: unknown; profile?: unknown; scope?: unknown};
+type NodeSettings = {name?: string; email?: string; target?: string; permissions?: unknown; manifest?: unknown; profile?: unknown; scope?: unknown};
 type SqlNode = Omit<NodeRecord,'permissions'|'manifest'|'scope'> & {permissions: string; manifest: string | null; scope?: string | null};
 export type DirectoryEntry = Pick<NodeRecord,'id'|'parentId'|'type'|'name'> & {status?: NodeStatus};
 type PolicyNode = Pick<NodeRecord,'id'|'parentId'|'type'|'name'|'status'|'permissions'>;
-type Graph = {
+type Graph = SelectorGraph & {
   get(id:string): NodeRecord | undefined;
   ids(): string[];
-  teams(id:string): string[];
-  member(team:string,id:string): boolean;
 };
+const membershipTargets: NodeType[] = ['app','user','profile','team'];
 export type EventGraph = Pick<Store,'selects'|'eventRecipients'|'allowsEvent'|'allowsDelivery'>;
 export function isProcessApp(node:NodeRecord) {
   return node.type==='app' && (node.manifest as {run?:{type?:string}} | null)?.run?.type==='process';
@@ -79,6 +79,10 @@ function activeCaller<T extends PolicyNode>(node: T | undefined): node is T {
   return !!node && ['user','app','team','workspace'].includes(node.type) && node.status === 'working';
 }
 
+function subset(left:Set<string>,right:Set<string>) {
+  return left.size<=right.size && [...left].every(id=>right.has(id));
+}
+
 export class Store {
   readonly db: DatabaseSync;
   profileTerminal:(method:string)=>boolean=()=>false;
@@ -91,7 +95,7 @@ export class Store {
     try {
       db.exec('CREATE TABLE IF NOT EXISTS store_migrations(version INTEGER PRIMARY KEY)');
       const version=Number(db.prepare('SELECT MAX(version) AS version FROM store_migrations').get()?.version ?? 0);
-      if (![0,1,2,3].includes(version)) throw Error('Unsupported workspace database version');
+      if (![0,1,2,3,4].includes(version)) throw Error('Unsupported workspace database version');
       if (version < 3) {
         db.exec(`CREATE TABLE nodes_v2 (
           id TEXT PRIMARY KEY, parentId TEXT REFERENCES nodes(id), type TEXT NOT NULL,
@@ -112,12 +116,28 @@ export class Store {
         }
         db.exec('ALTER TABLE nodes_v2 RENAME TO nodes; INSERT INTO store_migrations VALUES(3)');
       }
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS team_members(
-          team TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-          member TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, PRIMARY KEY(team,member)
+      if (version < 4) {
+        db.exec(`CREATE TABLE nodes_v4 (
+          id TEXT PRIMARY KEY, parentId TEXT REFERENCES nodes(id), type TEXT NOT NULL,
+          name TEXT NOT NULL, status TEXT NOT NULL, email TEXT, permissions TEXT NOT NULL,
+          manifest TEXT, lastIssue TEXT, profile TEXT, scope TEXT,
+          targetId TEXT REFERENCES nodes(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
+          CHECK(type IN ('workspace','team','user','app','profile','client','membership')),
+          CHECK(status IN ('working','stopped','stopping','error')),
+          CHECK((type='workspace') = (id='~')),
+          CHECK((type='workspace') = (parentId IS NULL)),
+          CHECK(type='user' OR email IS NULL),
+          CHECK((type='membership') = (targetId IS NOT NULL)),
+          CHECK(type!='workspace' OR permissions='null')
         ) STRICT;
-        CREATE INDEX IF NOT EXISTS memberships_by_member ON team_members(member);
+        INSERT INTO nodes_v4(id,parentId,type,name,status,email,permissions,manifest,lastIssue,profile,scope)
+          SELECT id,parentId,type,name,status,email,permissions,manifest,lastIssue,profile,scope FROM nodes;
+        DROP TABLE IF EXISTS team_members;
+        DROP TABLE nodes;
+        ALTER TABLE nodes_v4 RENAME TO nodes;
+        INSERT INTO store_migrations VALUES(4);`);
+      }
+      db.exec(`
         CREATE TABLE IF NOT EXISTS personal_subscriptions(
           node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, rules TEXT NOT NULL
         ) STRICT;
@@ -125,11 +145,28 @@ export class Store {
           node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, name TEXT UNIQUE NOT NULL
         ) STRICT;
         CREATE INDEX IF NOT EXISTS nodes_parent ON nodes(parentId);
+        CREATE INDEX IF NOT EXISTS nodes_email ON nodes(email) WHERE email IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS nodes_target ON nodes(targetId) WHERE targetId IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS unique_membership ON nodes(parentId,targetId) WHERE targetId IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS permission_graph_revision (
+          id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL
+        ) STRICT;
+        INSERT OR IGNORE INTO permission_graph_revision VALUES(1,0);
+        CREATE TRIGGER IF NOT EXISTS permission_graph_insert AFTER INSERT ON nodes BEGIN
+          UPDATE permission_graph_revision SET revision=revision+1 WHERE id=1;
+        END;
+        CREATE TRIGGER IF NOT EXISTS permission_graph_delete AFTER DELETE ON nodes BEGIN
+          UPDATE permission_graph_revision SET revision=revision+1 WHERE id=1;
+        END;
+        CREATE TRIGGER IF NOT EXISTS permission_graph_update AFTER UPDATE OF parentId,type,status,permissions,targetId ON nodes
+        WHEN OLD.parentId IS NOT NEW.parentId OR OLD.type IS NOT NEW.type OR OLD.status IS NOT NEW.status
+          OR OLD.permissions IS NOT NEW.permissions OR OLD.targetId IS NOT NEW.targetId BEGIN
+          UPDATE permission_graph_revision SET revision=revision+1 WHERE id=1;
+        END;
         INSERT INTO nodes(id,type,name,status,permissions) VALUES('~','workspace','workspace','working','null')
           ON CONFLICT(id) DO NOTHING;
         INSERT OR IGNORE INTO store_migrations VALUES (1);
       `);
-      if (version===2 && db.prepare("SELECT 1 FROM sqlite_master WHERE name='migrated_profile_methods'").get()) db.exec('CREATE TRIGGER replace_migrated_methods AFTER UPDATE OF permissions ON nodes BEGIN DELETE FROM migrated_profile_methods WHERE node=NEW.id; END');
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='migrated_profile_methods'").get()) {
         db.exec('CREATE TABLE migrated_profile_methods(node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, rules TEXT NOT NULL)');
         const save=db.prepare('INSERT INTO migrated_profile_methods VALUES(?,?)');
@@ -141,11 +178,11 @@ export class Store {
           save.run(row.id,JSON.stringify(terminal));
           if (terminal.length) update.run(JSON.stringify(rules.map(({cli,...rule})=>rule)),row.id);
         }
-        db.exec(`CREATE TRIGGER replace_migrated_methods AFTER UPDATE OF permissions ON nodes BEGIN
-          DELETE FROM migrated_profile_methods WHERE node=NEW.id;
-        END`);
       }
-      if (version < 3 && db.prepare('PRAGMA foreign_key_check').get()) throw Error('Workspace foreign key violation');
+      db.exec(`CREATE TRIGGER IF NOT EXISTS replace_migrated_methods AFTER UPDATE OF permissions ON nodes BEGIN
+        DELETE FROM migrated_profile_methods WHERE node=NEW.id;
+      END`);
+      if (version < 4 && db.prepare('PRAGMA foreign_key_check').get()) throw Error('Workspace foreign key violation');
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -158,21 +195,35 @@ export class Store {
     return row ? decode(row as SqlNode) : undefined;
   }
 
+  usersByEmail(email: string): NodeRecord[] {
+    return this.db.prepare("SELECT * FROM nodes WHERE type='user' AND email=? ORDER BY id")
+      .all(emailKey(email)).map(row=>decode(row as SqlNode));
+  }
+
   byEmail(email: string): NodeRecord | undefined {
-    const row = this.db.prepare('SELECT * FROM nodes WHERE email=?').get(emailKey(email));
-    return row ? decode(row as SqlNode) : undefined;
+    const accounts=this.usersByEmail(email);
+    if (accounts.length>1) throw Error('Email matches multiple users; use a user ID');
+    return accounts[0];
   }
 
   create(parentId: string, type: Exclude<NodeType,'workspace'>, settings: NodeSettings): NodeRecord {
-    if (!['team','user','app','profile','client'].includes(type)) throw new Error('Unsupported node type');
+    if (!['team','user','app','profile','client','membership'].includes(type)) throw new Error('Unsupported node type');
     const parent = this.get(parentId);
-    if (!parent || (type==='client' ? parent.type!=='user' : !['workspace','team'].includes(parent.type))) throw new Error('Invalid parent');
-    if (typeof settings?.name !== 'string' || !settings.name.trim() || settings.name.length > 255) {
+    const parentTypes=type==='client'?['user']:type==='membership'?['team']:['workspace','team'];
+    if (!parent || !parentTypes.includes(parent.type)) throw new Error('Invalid parent');
+    const target=type==='membership'?this.get(settings.target ?? ''):undefined;
+    if (type==='membership' && (!target || !membershipTargets.includes(target.type) || this.chain(parent).some(node=>node.id===target.id)))
+      throw Error('Invalid membership target');
+    if (type!=='membership' && settings.target!==undefined) throw Error('Only memberships have a target');
+    if (target && this.db.prepare('SELECT 1 FROM nodes WHERE parentId=? AND targetId=?').get(parentId,target.id))
+      throw Error('Membership already exists');
+    const name=settings.name ?? target?.name;
+    if (typeof name !== 'string' || !name.trim() || name.length > 255) {
       throw new Error('Name required (up to 255 characters)');
     }
     const {permissions = type==='client' ? null : []} = type === 'team' ? normalizeCreateTeamData(settings) : settings;
     validatePermissions(permissions);
-    const email = type === 'user' ? emailKey(settings.email) : null;
+    const email = type === 'user' && settings.email !== undefined ? emailKey(settings.email) : null;
     if (type !== 'user' && settings.email !== undefined) throw new Error('Only users have an email');
     if (type === 'app') {
       if (!settings.manifest || typeof settings.manifest !== 'object' || Array.isArray(settings.manifest)) {
@@ -186,29 +237,31 @@ export class Store {
     if ((type !== 'profile' && settings.scope !== undefined) || !Array.isArray(scope) || !validNodes(scope))
       throw Error('Invalid profile scope');
     const row = this.db.prepare(`
-      INSERT INTO nodes(id,parentId,type,name,status,email,permissions,manifest,profile,scope)
-      VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING *
-    `).get(randomUUID(), parentId, type, settings.name, type === 'team' ? 'working' : 'stopped',
-      email, JSON.stringify(permissions), type === 'app' ? JSON.stringify(settings.manifest) : null, profile, type==='profile' ? JSON.stringify(scope) : null);
+      INSERT INTO nodes(id,parentId,type,name,status,email,permissions,manifest,profile,scope,targetId)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?) RETURNING *
+    `).get(randomUUID(), parentId, type, name, type === 'team' ? 'working' : 'stopped',
+      email, JSON.stringify(permissions), type === 'app' ? JSON.stringify(settings.manifest) : null, profile, type==='profile' ? JSON.stringify(scope) : null,target?.id ?? null);
+    this.clearPermissionPaths();
     return decode(row as SqlNode);
   }
 
   /** Used by the trusted local account-recovery command, in its credential-reset transaction. */
   ensureAdmin(input: string): NodeRecord {
     const email = emailKey(input);
-    const row = this.db.prepare(`
-      INSERT INTO nodes(id,parentId,type,name,status,email,permissions) VALUES(?,'~','user',?,'working',?,'null')
-      ON CONFLICT(email) DO UPDATE SET parentId='~',permissions='null',status='working',lastIssue=NULL
-      RETURNING *
-    `).get(randomUUID(), email, email);
+    const existing=this.byEmail(email);
+    const row=existing?this.db.prepare(`UPDATE nodes SET parentId='~',permissions='null',status='working',lastIssue=NULL WHERE id=? RETURNING *`)
+      .get(existing.id):this.db.prepare(`INSERT INTO nodes(id,parentId,type,name,status,email,permissions)
+        VALUES(?,'~','user',?,'working',?,'null') RETURNING *`).get(randomUUID(),email,email);
+    this.clearPermissionPaths();
     return decode(row as SqlNode);
   }
 
   setStatus(id: string, status: NodeStatus, issue?: string): NodeRecord {
     const row = this.db.prepare(`
-      UPDATE nodes SET status=?,lastIssue=COALESCE(?, lastIssue) WHERE id=? AND type IN ('user','app','profile','client') RETURNING *
+      UPDATE nodes SET status=?,lastIssue=COALESCE(?, lastIssue) WHERE id=? AND type IN ('user','app','profile','client','membership') RETURNING *
     `).get(status, issue ?? null, id);
-    if (!row) throw new Error('No such APP, USER or PROFILE');
+    if (!row) throw new Error('No such lifecycle node');
+    this.clearPermissionPaths();
     return decode(row as SqlNode);
   }
 
@@ -227,19 +280,15 @@ export class Store {
   }
 
   permissionSubjects(ownerId?: string): string[] {
-    const subjects = "SELECT id FROM nodes WHERE type IN ('app','user','profile','client')";
-    // A membership change can also alter target selectors inside unrelated principals' rules.
-    if (ownerId === undefined) return this.db.prepare(subjects).all().map(row=>String(row.id));
-    const rows = this.db.prepare(`
-      WITH RECURSIVE branch(id) AS (
+    if (ownerId===undefined) return this.db.prepare("SELECT id FROM nodes WHERE type!='workspace'").all().map(row=>String(row.id));
+    const rows=this.db.prepare(`
+      WITH RECURSIVE affected(id) AS (
         SELECT id FROM nodes WHERE id=?
-        UNION ALL SELECT child.id FROM nodes child JOIN branch ON child.parentId=branch.id
+        UNION SELECT child.id FROM nodes child JOIN affected ON child.parentId=affected.id
+        UNION SELECT link.targetId FROM nodes link JOIN affected ON link.id=affected.id
+          WHERE link.type='membership' AND link.status='working'
       )
-      ${subjects} AND (
-        id IN (SELECT id FROM branch) OR
-        id IN (SELECT member FROM team_members WHERE team IN (SELECT id FROM branch)) OR
-        (type='client' AND parentId IN (SELECT member FROM team_members WHERE team IN (SELECT id FROM branch)))
-      )
+      SELECT id FROM affected WHERE id!='~'
     `).all(ownerId);
     return rows.map(row=>String(row.id));
   }
@@ -251,25 +300,93 @@ export class Store {
   private liveGraph:Graph = {
     get:id=>this.get(id),
     ids:()=>this.db.prepare('SELECT id FROM nodes ORDER BY id').all().map(row=>String(row.id)),
-    teams:id=>this.db.prepare('SELECT team FROM team_members WHERE member=?').all(id).map(row=>String(row.team)),
-    member:(team,id)=>!!this.db.prepare('SELECT 1 FROM team_members WHERE team=? AND member=?').get(team,id),
+    parent:id=>this.get(id)?.parentId,
+    children:id=>this.db.prepare('SELECT id FROM nodes WHERE parentId=? ORDER BY id').all(id).map(row=>String(row.id)),
+    links:id=>this.db.prepare('SELECT id FROM nodes WHERE targetId=? ORDER BY id').all(id).map(row=>String(row.id)),
   };
 
-  private member = this.liveGraph.member;
+  private permissionPaths=new Map<string,NodeRecord[][]>();
+  private permissionPathVersion:unknown;
+
+  clearPermissionPaths() {
+    this.permissionPaths.clear();
+  }
 
   private chain(node:NodeRecord,graph=this.liveGraph) {
     return lineage(node,graph.get);
   }
 
-  private paths(actor:NodeRecord,graph=this.liveGraph) {
-    return [this.chain(actor,graph), ...graph.teams(actor.id).map(team=>[actor,...this.chain(graph.get(team)!,graph)])];
+  private membershipAllowed(target:NodeRecord,link:NodeRecord,graph:Graph) {
+    if (link.type!=='membership' || link.status!=='working' || link.targetId!==target.id) return false;
+    const ancestry=this.chain(link,graph).map(node=>node.id);
+    const owners=this.chain(target,graph);
+    return owners.every((owner,index)=>allowsAtLevel(owner.permissions,owners.slice(index).map(node=>node.id),
+      ancestry,'membership',target.id,undefined,'membership',undefined,undefined,graph));
+  }
+
+  activeMemberships(target:NodeRecord,graph=this.liveGraph) {
+    return graph.links(target.id).map(id=>graph.get(id)!).filter(link=>this.membershipAllowed(target,link,graph));
+  }
+
+  membershipSnapshot() {
+    const pairs=new Map<string,string>();
+    for (const row of this.db.prepare("SELECT * FROM nodes WHERE type='membership' AND status='working' ORDER BY id").all()) {
+      const link=decode(row as SqlNode), target=this.get(link.targetId!);
+      if (target && this.membershipAllowed(target,link,this.liveGraph)) pairs.set(link.id,target.id);
+    }
+    return pairs;
+  }
+
+  private paths(actor:NodeRecord,graph=this.liveGraph):NodeRecord[][] {
+    const cacheable=graph===this.liveGraph && !this.db.isTransaction;
+    if (cacheable) {
+      // The persisted revision also covers changes by other Store instances.
+      const version=this.db.prepare('SELECT revision FROM permission_graph_revision WHERE id=1').get()?.revision;
+      if (version!==this.permissionPathVersion) {
+        this.clearPermissionPaths();
+        this.permissionPathVersion=version;
+      }
+      const saved=this.permissionPaths.get(actor.id);
+      if (saved) return saved;
+    }
+    const queue=[{path:this.chain(actor,graph),used:new Set<string>()}];
+    const result:Array<{path:NodeRecord[];ids:Set<string>}>=[];
+    const links=new Map<string,NodeRecord[]>();
+    const explored=new Map<string,Set<string>[]>();
+    while (queue.length) {
+      const {path,used}=queue.pop()!;
+      const key=path.map(node=>node.id).join('/');
+      const earlier=explored.get(key) ?? [];
+      if (earlier.some(prior=>subset(prior,used))) continue;
+      explored.set(key,[...earlier.filter(prior=>!subset(used,prior)),used]);
+      const checked=path.filter(node=>node.permissions!==null);
+      const ids=new Set(checked.map(node=>node.id));
+      if (!result.some(entry=>subset(entry.ids,ids))) {
+        for (let i=result.length-1;i>=0;i--)
+          if (subset(ids,result[i]!.ids)) result.splice(i,1);
+        result.push({path:checked,ids});
+      }
+      for (const [index,target] of path.entries()) {
+        let admitted=links.get(target.id);
+        if (!admitted) {
+          admitted=this.activeMemberships(target,graph);
+          links.set(target.id,admitted);
+        }
+        for (const link of admitted) if (!used.has(link.id)) {
+          queue.push({path:[...path.slice(0,index),...this.chain(link,graph)],used:new Set([...used,link.id])});
+        }
+      }
+    }
+    const paths=result.map(entry=>entry.path);
+    if (cacheable) this.permissionPaths.set(actor.id,paths);
+    return paths;
   }
 
   private selected(graph:Graph,ownerId:string,targetId:string,selector:NonNullable<Rule['node']>,types?:Rule['nodeType'],caller=ownerId) {
     const owner=graph.get(ownerId), target=graph.get(targetId);
     if (!owner || !target || !validNodes(selector)) return false;
     return selectsNode({node:selector,nodeType:types},this.chain(owner,graph).map(n=>n.id),
-      this.chain(target,graph).map(n=>n.id),target.type,caller,graph.member);
+      this.chain(target,graph).map(n=>n.id),target.type,caller,graph);
   }
 
   selects(ownerId:string,targetId:string,selector:Rule['node']=true,types?:Rule['nodeType'],caller=ownerId) {
@@ -282,21 +399,20 @@ export class Store {
   }
 
   eventSnapshot():EventGraph {
-    const rows=this.db.prepare("SELECT id,parentId,type,name,status,permissions,profile,scope,json_extract(manifest,'$.run.type') AS runner FROM nodes ORDER BY rowid").all();
+    const rows=this.db.prepare("SELECT id,parentId,type,name,status,permissions,profile,scope,targetId,json_extract(manifest,'$.run.type') AS runner FROM nodes ORDER BY rowid").all();
     const nodes=new Map(rows.map(row=>{
       const node=decode({...row,email:null,lastIssue:null,manifest:JSON.stringify({run:{type:row.runner}})} as SqlNode);
       return [node.id,node];
     }));
-    const teams=new Map<string,Set<string>>();
-    for (const {team,member} of this.db.prepare('SELECT team,member FROM team_members').all()) {
-      const id=String(member), list=teams.get(id) ?? new Set<string>();
-      list.add(String(team));
-      teams.set(id,list);
+    const children=new Map<string,string[]>(), links=new Map<string,string[]>();
+    for (const node of nodes.values()) {
+      if (node.parentId) children.set(node.parentId,[...(children.get(node.parentId) ?? []),node.id]);
+      if (node.targetId) links.set(node.targetId,[...(links.get(node.targetId) ?? []),node.id]);
     }
     const ids=[...nodes.keys()].sort();
     const recipients=[...nodes.values()].filter(node=>node.type==='app'||node.type==='user');
-    const graph:Graph={get:id=>nodes.get(id),ids:()=>ids,teams:id=>[...(teams.get(id) ?? [])],
-      member:(team,id)=>teams.get(id)?.has(team) ?? false};
+    const graph:Graph={get:id=>nodes.get(id),ids:()=>ids,parent:id=>nodes.get(id)?.parentId,
+      children:id=>children.get(id) ?? [],links:id=>links.get(id) ?? []};
     return {
       selects:(owner,id,selector=true,types,caller=owner)=>this.selected(graph,owner,id,selector,types,caller),
       eventRecipients:()=>recipients,
@@ -323,14 +439,14 @@ export class Store {
   private principalAdmin(actor: NodeRecord) {
     try {
       this.profileFor(actor);
-      return this.paths(actor).some(chain=>chain.every(n=>n.permissions===null));
+      return this.chain(actor).every(n=>n.permissions===null);
     } catch { return false; }
   }
 
   private filePolicies(node: NodeRecord, actor = node) {
     const ids = this.chain(actor).map(n=>n.id);
     return this.paths(node).map(chain=>chain.map(owner=>owner.permissions?.filter(rule=>
-      selectsNode(rule,this.chain(owner).map(n=>n.id),ids,actor.type,actor.id,this.member)) ?? null));
+      selectsNode(rule,this.chain(owner).map(n=>n.id),ids,actor.type,actor.id,this.liveGraph)) ?? null));
   }
 
   profileMcpNetwork(app:NodeRecord, appNetwork:boolean) {
@@ -343,9 +459,9 @@ export class Store {
     if (!node || node.type === 'profile') throw Error('Unknown filesystem principal');
     this.profileFor(node);
     const policies=this.filePolicies(node);
-    if (node.type!=='app') return policies;
-    // An unrestricted APP can use all workspace files, while system directories
-    // retain the ordinary read-only base. This level also bounds delegated I/O.
+    if (node.type!=='app' && (!policies.some(chain=>chain.length===0) || this.principalAdmin(node))) return policies;
+    // An unrestricted delegated path can use the workspace without mounting
+    // controller-private files or turning off isolation. APPs have the same ceiling.
     return policies.map(chain=>[...chain,appFileCeiling]);
   }
   sandbox(nodeId: string) {
@@ -372,7 +488,7 @@ export class Store {
       const rules=layer.clientId ? owner.permissions : layer.permissions;
       if (rules) {
         const ids=this.chain(owner).map(n=>n.id);
-        subjects.push([[rules.filter(rule=>selectsNode(rule,ids,actorIds,actor.type,actorId,this.member))]]);
+        subjects.push([[rules.filter(rule=>selectsNode(rule,ids,actorIds,actor.type,actorId,this.liveGraph))]]);
       }
     }
     if (ceiling) subjects.push([[mountedPermissions(ceiling)]]);
@@ -403,7 +519,7 @@ export class Store {
         const snapshot=profileMethod && this.db.prepare('SELECT rules FROM migrated_profile_methods WHERE node=?').get(owner.id);
         const rules=snapshot ? JSON.parse(String(snapshot.rules)) : owner.permissions;
         return allowsAtLevel(rules,this.chain(owner,graph).map(n=>n.id),targets,target.type,actorId,method,capability,data,
-          (selector,types)=>this.resolveNodes(owner.id,selector,types,graph),graph.member,bound);
+          (selector,types)=>this.resolveNodes(owner.id,selector,types,graph),graph,bound);
       }));
     } catch { return false; }
   }
@@ -446,7 +562,7 @@ export class Store {
     const node=this.get(target);
     return !!owner && !!node && allowsAtLevel(rules,this.chain(owner).map(n=>n.id),
       this.chain(node).map(n=>n.id),node.type,actor,method,capability,data,
-      (selector,types)=>this.resolveNodes(owner.id,selector,types),this.member,bound);
+      (selector,types)=>this.resolveNodes(owner.id,selector,types),this.liveGraph,bound);
   }
 
   private principalAllows(id:string,target:string,capability:Capability,method?:string,data?:unknown,bound?:PermissionBound) {
@@ -596,9 +712,9 @@ export class Store {
   }
   managementNames(type:NodeType) {
     const names=type==='workspace'?['$.node.get']:['$.node.get','$.permissions.get','$.permissions.set'];
-    if(type==='user') names.push('$.user.env.list','$.user.env.set');
-    if(type==='team') names.push('$.team.members.list','$.team.members.add','$.team.members.remove');
-    if(type==='app'||type==='user'||type==='profile') names.push('$.memberships.list');
+    if(type==='user') names.push('$.user.env.list','$.user.env.set','$.user.recovery.email.get','$.user.recovery.email.set');
+    if(membershipTargets.includes(type)) names.push('$.memberships.list');
+    if(type==='membership') names.push('$.membership.get');
     if(type==='app') names.push('$.app.http.get','$.app.http.set','$.app.profile.set');
     if(type==='profile') names.push('$.profile.scope.get','$.profile.scope.set');
     return names;
@@ -610,6 +726,13 @@ export class Store {
     let result:any={};
     let changed:boolean|undefined;
     if (method==='$.node.get') result={id,parentId:node.parentId,type:node.type,name:node.name,status:node.status};
+    else if (method==='$.membership.get') result={targetId:node.targetId};
+    else if (method==='$.user.recovery.email.get') result={email:node.email};
+    else if (method==='$.user.recovery.email.set') {
+      const email=data.email===null?null:emailKey(data.email);
+      changed=email!==node.email;
+      if (changed) this.db.prepare('UPDATE nodes SET email=? WHERE id=?').run(email,id);
+    }
     else if (method==='$.user.env.list') result={env:this.userEnv(id)};
     else if (method==='$.user.env.set') {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(data.key) || data.key.startsWith('PAPPAI_') ||
@@ -633,21 +756,14 @@ export class Store {
       validatePermissions(data.permissions);
       changed=!isDeepStrictEqual(data.permissions,node.permissions) ||
         !!this.db.prepare('SELECT 1 FROM migrated_profile_methods WHERE node=?').get(id);
-      if (changed) this.db.prepare('UPDATE nodes SET permissions=? WHERE id=?').run(JSON.stringify(data.permissions),id);
+      if (changed) {
+        this.db.prepare('UPDATE nodes SET permissions=? WHERE id=?').run(JSON.stringify(data.permissions),id);
+        this.clearPermissionPaths();
+      }
     } else if(method==='$.app.http.get') result={name:node.httpName};
     else if(method==='$.app.http.set') this.setHttpName(id,data.name);
-    else if(method==='$.team.members.list' || method==='$.memberships.list') {
-      result=this.db.prepare(node.type==='team'?'SELECT member AS id FROM team_members WHERE team=? ORDER BY member':
-        'SELECT team AS id FROM team_members WHERE member=? ORDER BY team').all(id).map(r=>r.id);
-    } else if(method==='$.team.members.add' || method==='$.team.members.remove') {
-      const member=data.memberId;
-      if(typeof member!=='string' || !['app','user','profile'].includes(this.get(member)?.type??'')) {
-        throw Error('Expected an APP, USER or PROFILE memberId');
-      }
-      const query=method==='$.team.members.add'?'INSERT INTO team_members(team,member) VALUES(?,?) ON CONFLICT DO NOTHING':
-        'DELETE FROM team_members WHERE team=? AND member=?';
-      changed=!!this.db.prepare(query).run(id,member).changes;
-    }
+    else if(method==='$.memberships.list') result=this.activeMemberships(node).map(({id,parentId,type,name,status})=>
+      ({id,parentId,type,name,status}));
     return {handled:true,result,...(changed!==undefined && {changed})};
   }
 
@@ -674,10 +790,10 @@ export class Store {
     for(const node of index.values()) {
       const chain=lineage(node,lookup), ids=chain.map(n=>n.id);
       if(!subjects.every(subject=>subject.paths.some(path=>path.every(o=>
-        allowsAtLevel(o.rules,o.ids,ids,node.type,subject.id,undefined,'discover',undefined,undefined,this.member))))) continue;
+        allowsAtLevel(o.rules,o.ids,ids,node.type,subject.id,undefined,'discover',undefined,undefined,this.liveGraph))))) continue;
       for(const n of chain.reverse()) if(!entries.has(n.id)) {
         const {id,parentId,type,name,status}=n;
-        entries.set(id,{id,parentId,type,name,...(['app','user','profile','client'].includes(type)?{status}:{})});
+        entries.set(id,{id,parentId,type,name,...(['app','user','profile','client','membership'].includes(type)?{status}:{})});
       }
     }
     return [...entries.values()];

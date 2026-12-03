@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { normalizeCreateTeamData, Store } from '../src/store.ts';
 
-test('workspace and durable nodes, defaults, email uniqueness, admin recovery', (t) => {
+test('workspace and durable nodes, defaults, shared email and admin recovery', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pappai-store-'));
   const file = join(dir, 'workspace.sqlite');
   let db = new DatabaseSync(file);
@@ -21,7 +21,6 @@ test('workspace and durable nodes, defaults, email uniqueness, admin recovery', 
   assert.equal(user.status, 'stopped');
   assert.equal(app.status, 'stopped');
   assert.throws(() => store.create(app.id, 'app', { name: 'nested', manifest: {} }));
-  assert.throws(() => store.create('~', 'user', { name: 'duplicate', email: 'ANA@EXAMPLE.ORG' }));
   assert.equal(store.isAdmin(user.id), false);
   store.setStatus(app.id, 'error', 'runner exited');
   db.close();
@@ -36,6 +35,9 @@ test('workspace and durable nodes, defaults, email uniqueness, admin recovery', 
   assert.equal(admin.status, 'working');
   assert.equal(store.isAdmin(admin.id), true);
   assert.equal(store.ensureAdmin('ana@example.org').id, admin.id);
+  const second = store.create(team.id, 'user', { name: 'Second account', email: 'ANA@EXAMPLE.ORG' });
+  assert.deepEqual(new Set(store.usersByEmail('ana@example.org').map(node => node.id)), new Set([user.id, second.id]));
+  assert.throws(() => store.ensureAdmin('ana@example.org'), /multiple users/i);
 });
 
 test('ordered first matching method rule at each level uses selectors relative to its owner', (t) => {
@@ -104,7 +106,7 @@ test('malformed rules and invalid filesystem paths are rejected before use', (t)
   const db = new DatabaseSync(':memory:'); t.after(() => db.close());
   const store = new Store(db);
   for (const rule of [
-    { node:'!x', methods:true }, { node:'*', methods:true }, {node:'@/**', methods:true},
+    { node:'!x', methods:true }, { node:'*/x', methods:true }, {node:'@//**', methods:true},
     { node:['~','!x'], discover:true }, { methods: { a: { type:'unknown' } } },
     { methods:true, customCondition:true }, { write:'/opt/../private' }, { read:'relative' }
   ]) {
@@ -115,37 +117,51 @@ test('malformed rules and invalid filesystem paths are rejected before use', (t)
   assert.equal(store.allowsFile(app.id,'/workspace/data/secret/x'),false);
 });
 
-test('membership composes grants through the TEAM and preserves restrictions on the member', t=>{
+test('membership composes ordinary grants through the TEAM and link independently of admission', t=>{
   const db=new DatabaseSync(':memory:'); t.after(()=>db.close());
   const store=new Store(db), admin=store.ensureAdmin('owner@example.test');
-  const home=store.create('~','team',{name:'home',permissions:[]});
+  const home=store.create('~','team',{name:'home',permissions:[{membership:true}]});
   const other=store.create('~','team',{name:'other',permissions:[{methods:'data.save',read:'/shared'}]});
   const target=store.create('~','app',{name:'storage',manifest:{}});
-  const user=store.create(home.id,'user',{name:'member',email:'member@example.test',
-    permissions:[{methods:{'data.save':{type:'integer'}},read:'/shared'}]});
+  const user=store.create(home.id,'user',{name:'member',email:'member@example.test',permissions:[{membership:true}]});
   store.setStatus(user.id,'working');
   const check=(data:unknown)=>store.allows(user.id,target.id,'data.save',data);
   assert.equal(check(1),false);
-  const change=(method:string)=>store.manage(admin.id,other.id,method,{memberId:user.id}).changed;
-  assert.equal(change('$.team.members.add'),true);
-  assert.equal(change('$.team.members.add'),false);
-  assert.deepEqual(store.permissionSubjects(other.id),[user.id]);
-  assert.deepEqual(store.permissionSubjects(home.id),[user.id]);
-  assert.deepEqual(new Set(store.permissionSubjects()),new Set([admin.id,target.id,user.id]));
-  assert.deepEqual(store.manage(admin.id,user.id,'$.memberships.list',{}).result,[other.id]);
-  assert.deepEqual(store.manage(admin.id,other.id,'$.team.members.list',{}).result,[user.id]);
+  const link=store.create(other.id,'membership',{target:user.id,
+    permissions:[{methods:{'data.save':{type:'integer'}},read:'/shared'}]});
+  assert.throws(()=>store.create(other.id,'membership',{target:user.id}),/already exists/i);
+  assert.equal(store.selects(other.id,user.id,'*/&'),true);
+  assert.equal(check(1),false);
+  store.setStatus(link.id,'working');
+  assert.ok(store.permissionSubjects(other.id).includes(user.id));
+  assert.deepEqual(store.manage(admin.id,user.id,'$.memberships.list',{}).result,[
+    {id:link.id,parentId:other.id,type:'membership',name:user.name,status:'working'},
+  ]);
+  assert.deepEqual(store.manage(admin.id,link.id,'$.membership.get',{}).result,{targetId:user.id});
   assert.equal(check(1),true);
   assert.equal(check('string'),false);
-  assert.equal(store.selects(other.id,user.id,'./&'),true);
   assert.equal(store.allowsFile(user.id,'/shared/input'),true);
   assert.equal(store.allowsFile(user.id,'/shared/input',true),false);
   assert.equal(store.isAdmin(user.id),false);
-  assert.equal(store.manage(admin.id,user.id,'$.app.memberships.delete',{teamId:other.id}).handled,false);
-  assert.equal(change('$.team.members.remove'),true);
-  assert.equal(change('$.team.members.remove'),false);
-  assert.deepEqual(store.permissionSubjects(other.id),[]);
+  store.setStatus(link.id,'stopped');
+  assert.equal(store.permissionSubjects(other.id).includes(user.id),false);
   assert.equal(check(1),false);
   assert.equal(store.allowsFile(user.id,'/shared/input'),false);
+});
+
+test('an unrestricted membership permission path does not grant administrator authority', t=>{
+  const db=new DatabaseSync(':memory:'); t.after(()=>db.close());
+  const store=new Store(db);
+  const limited=store.create('~','team',{name:'Admission only',permissions:[{membership:true}]});
+  const unrestricted=store.create('~','team',{name:'Unrestricted',permissions:null});
+  const user=store.create(limited.id,'user',{name:'Visitor',permissions:null});
+  const link=store.create(unrestricted.id,'membership',{target:user.id,permissions:null});
+  store.setStatus(user.id,'working');
+  store.setStatus(link.id,'working');
+  assert.equal(store.allows(user.id,'~','$.workspace'),true);
+  assert.equal(store.isAdmin(user.id),false);
+  assert.equal(store.contextAdmin(user.id),false);
+  assert.equal(store.contextAllows(user.id,undefined,'~','methods','$.runners.list'),false);
 });
 
 test('TEAM defaults delegate creation on the team and node management below it', t=>{
@@ -155,9 +171,8 @@ test('TEAM defaults delegate creation on the team and node management below it',
   assert.deepEqual(team.permissions,normalizeCreateTeamData(settings).permissions);
   const user=store.create(team.id,'user',{name:'manager',email:'manager@example.test',permissions:null});
   store.setStatus(user.id,'working');
-  for (const type of ['Team','User','App','Profile']) assert.ok(store.allows(user.id,team.id,'$.children.create'+type));
+  for (const type of ['Team','User','App','Profile','Membership']) assert.ok(store.allows(user.id,team.id,'$.children.create'+type));
   assert.equal(store.allows(user.id,team.id,'$.permissions.set'),false);
-  assert.equal(store.allows(user.id,team.id,'$.team.members.add'),false);
   assert.equal(store.allows(user.id,user.id,'$.permissions.set'),true);
   assert.equal(store.allows(user.id,'~','$.children.createTeam'),false);
   assert.equal(store.allows(user.id,user.id,'shell',{}),true);
@@ -188,23 +203,20 @@ test('local permission changes respect rule order and ignore object key order', 
   assert.deepEqual(store.visible(owner.id).find(n=>n.id===profile.id),summary);
 });
 
-test('membership writes authorize the selected member on the receiving TEAM', t=>{
+test('membership creation can restrict its target with a method input schema', t=>{
   const db=new DatabaseSync(':memory:'); t.after(()=>db.close());
   const store=new Store(db);
   const team=store.create('~','team',{name:'target'});
   const profile=store.create('~','profile',{name:'profile'});
-  const permissions=[{node:team.id,methods:{'$.team.members.*':{
-    type:'object',required:['memberId'],properties:{memberId:{const:profile.id}}
+  const permissions=[{node:team.id,methods:{'$.children.createMembership':{
+    type:'object',required:['target'],properties:{target:{const:profile.id}}
   }}}];
   const user=store.create('~','user',{name:'operator',email:'operator@example.test',permissions});
   store.setStatus(user.id,'working');
-  for (const op of ['add','remove']) {
-    const manage=(data:unknown)=>store.manage(user.id,team.id,'$.team.members.'+op,data);
-    assert.throws(()=>manage({memberId:user.id}),/Permission denied/);
-    assert.throws(()=>manage({appId:profile.id}),/Permission denied/);
-    assert.equal(manage({memberId:profile.id}).changed,true);
-  }
-  assert.equal(store.get(profile.id)?.parentId,'~');
+  const allows=(data:unknown)=>store.allows(user.id,team.id,'$.children.createMembership',data);
+  assert.equal(allows({target:user.id}),false);
+  assert.equal(allows({appId:profile.id}),false);
+  assert.equal(allows({target:profile.id}),true);
 });
 
 test('migrated PROFILE terminal rules preserve ordered grants and denies until explicit replacement', t=>{

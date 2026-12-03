@@ -13,11 +13,17 @@ export const children = {
   '$.children': document('Create direct children of this workspace or team.', 'Call the appropriate create method on the parent. Each method requires its own permit on that parent and checks its arguments. A successful call returns the new ID. Subscribe to $.node.created on the children to observe creation.'),
   '$.children.createTeam': method('Create a working team under this parent.',
     'The team starts working with the default delegation rules. Configure its permissions after creation.',object(child),created),
-  '$.children.createUser': method('Create a stopped user.', 'Supply the same value as name and unique email, then configure permissions and start the user.',object({...child,email:string}),created),
+  '$.children.createUser': method('Create a stopped user.', 'Supply a name and optionally a recovery email address. Configure permissions and start the user to allow sign-in.',object({...child,email:string},['name']),created),
   '$.children.createApp': method('Create a stopped APP.', 'Configure its manifest and permissions after creation.',object(child),created),
   '$.children.createProfile': method('Create a stopped profile.', 'Configure its scope and permissions after creation.',object(child),created),
-  '$.children.move': method('Move a node within this structural branch.', 'Call on the common ancestor. The target must be a TEAM or the workspace. CLIENT nodes move with their owning USER.',object({source:id,target:id}),empty),
-  '$.children.clone': method('Copy an APP, TEAM or PROFILE within this structural branch.', 'Call on the common ancestor and supply a target TEAM. The copied configuration starts without secrets or active executors. The result identifies the copy root.',object({source:id,target:id}),created),
+  '$.children.move': method('Move a node within this structural branch.', 'Call on the common ancestor. A membership must move to a TEAM. Other supported nodes can move to a TEAM or the workspace. CLIENT nodes move with their owning USER.',object({source:id,target:id}),empty),
+  '$.children.clone': method('Copy an APP, TEAM, PROFILE, USER or membership within this structural branch.', 'Call on the common ancestor and supply a target TEAM. Copied nodes with a lifecycle start stopped. A copied USER keeps its email and gets its own identity. The result identifies the copy root.',object({source:id,target:id}),created),
+};
+
+export const createMembership = {
+  '$.children.createMembership': method('Create a stopped membership in this team.',
+    'Supply a target and optionally a name. The target must be an APP, PROFILE, USER or TEAM. The default name comes from the target. Configure permissions and start the membership to offer a permission path to the target.',
+    object({target:id,name:nodeName},['target']),created),
 };
 
 const registration = object({

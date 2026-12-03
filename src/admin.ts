@@ -4,10 +4,12 @@ import { DatabaseSync } from "node:sqlite";
 import { Store } from "./store.ts";
 import { issueCode, migrateAuth } from "./auth.ts";
 
-const [action, rawEmail] = process.argv.slice(2);
-const email = rawEmail?.trim().toLowerCase();
-if (process.argv.length !== 4 || !["admin","otp"].includes(action) || !email || !/^[^\s@]+@[^\s@]+$/.test(email)) {
-  console.error("Usage: node src/admin.ts <admin|otp> EMAIL");
+const args = process.argv.slice(2);
+const [action, selector, id] = args;
+const userId = action === "otp" && args.length === 3 && selector === "--user-id" && id ? id : undefined;
+const email = args.length === 2 ? selector?.trim().toLowerCase() : undefined;
+if (!["admin","otp"].includes(action) || (!userId && (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(email)))) {
+  console.error("Usage: node src/admin.ts admin EMAIL | otp --user-id ID | otp EMAIL");
   process.exit(1);
 }
 const location = resolve(process.env.PAPPAI_DB || "data/pappai.sqlite");
@@ -18,8 +20,10 @@ try {
   migrateAuth(db);
   db.exec("BEGIN IMMEDIATE");
   try {
-    const account = action === "admin" ? store.ensureAdmin(email) : store.byEmail(email);
-    if (!account) throw new Error("Account not found");
+    const matches = action === "otp" && email ? store.usersByEmail(email) : [];
+    if (matches.length > 1) throw new Error("Multiple accounts use that email. Use otp --user-id ID.");
+    const account = action === "admin" ? store.ensureAdmin(email!) : userId ? store.get(userId) : matches[0];
+    if (account?.type !== "user") throw new Error("Account not found");
     const code = issueCode(db,account.id,action === "admin");
     db.exec("COMMIT");
     console.log(code);

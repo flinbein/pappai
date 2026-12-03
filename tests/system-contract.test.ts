@@ -9,10 +9,12 @@ import type {NodeType} from '../src/permits.ts';
 // complete interface from a different node.
 const serviceNames: Record<NodeType, string[]> = {
   workspace: ['node','workspace', 'children', 'runners'],
-  team: ['node', 'permissions', 'children', 'team'],
+  team: ['node', 'permissions', 'effectivePermissions', 'children', 'memberships'],
   user: ['node', 'lifecycle', 'permissions', 'effectivePermissions', 'memberships', 'user'],
   app: ['node', 'lifecycle', 'permissions', 'effectivePermissions', 'memberships', 'subscriptions', 'app'],
   profile: ['node', 'lifecycle', 'permissions', 'effectivePermissions', 'memberships', 'profile'],
+  client: ['node', 'lifecycle', 'permissions', 'effectivePermissions'],
+  membership: ['node', 'lifecycle', 'permissions', 'effectivePermissions', 'membership'],
 };
 
 test('every node advertises complete, documented system interfaces', () => {
@@ -23,7 +25,8 @@ test('every node advertises complete, documented system interfaces', () => {
     assert.deepEqual(roots.sort(), serviceNames[type].map(name => '$.' + name).sort());
     for (const name of roots) {
       assert.equal(contract.get(name)?.type, 'document', name);
-      const service = [...contract].filter(([key]) => key === name || key.startsWith(name + '.'));
+      const service = [...contract].filter(([key]) => key !== '$.children.createMembership' &&
+        (key === name || key.startsWith(name + '.')));
       if (seen.has(name)) assert.deepEqual(service, seen.get(name), name);
       seen.set(name, service);
     }
@@ -43,8 +46,8 @@ test('every node advertises complete, documented system interfaces', () => {
 test('management schemas describe the entire replacement or change payload', () => {
   const permit = systemContract('app').get('$.permissions.set')!.input!;
   assert.equal(permit({permissions: null}), true);
-  assert.equal(permit({permissions: [{node: ['!~', true], methods: {'$.team.members.add': {
-    properties: {memberId: {node: './**', nodeType: 'user'}},
+  assert.equal(permit({permissions: [{node: ['!~', true], membership:true, methods: {'$.children.createMembership': {
+    properties: {target: {node: './**', nodeType: 'user'}},
   }}}]}), true);
   const add = systemContract('app').get('$.subscriptions.add')!.input!;
   const subscriptions = [{id: 'started', events: '$.lifecycle.statusChanged'}];
@@ -52,9 +55,11 @@ test('management schemas describe the entire replacement or change payload', () 
   assert.equal(add({subscriptions, before: 'first', after: 'other'}), false);
   const start = systemContract('profile').get('$.lifecycle.start')!.input!;
   assert.equal(start({force: true}), false);
-  const member = systemContract('team').get('$.team.members.add')!.input!;
-  assert.equal(member({memberId: 'someone'}), true);
+  const member = systemContract('team').get('$.children.createMembership')!.input!;
+  assert.equal(member({target: 'someone'}), true);
+  assert.equal(member({target: 'someone', name:'Label'}), true);
   assert.equal(member({appId: 'someone'}), false);
+  assert.equal(systemContract('workspace').has('$.children.createMembership'), false);
 });
 
 test('help schemas describe actual responses on each supported node type', async t => {
@@ -68,7 +73,9 @@ test('help schemas describe actual responses on each supported node type', async
   const app = store.create('~', 'app', {name: 'example', manifest});
   const team = store.create('~', 'team', {name: 'example'});
   const profile = store.create('~', 'profile', {name: 'example'});
-  for (const node of [store.get('~')!, team, admin, app, profile]) {
+  const membership = store.create(team.id, 'membership', {target:profile.id});
+  const client = store.create(admin.id, 'client', {name:'Example client'});
+  for (const node of [store.get('~')!, team, admin, app, profile, membership, client]) {
     const entries = systemContract(node.type);
     const help = controller.help(admin.id, {node: node.id, features: true, doc: true, schema: true});
     for (const [name, entry] of entries) {

@@ -6,13 +6,17 @@ import {
   generateAuthenticationOptions, verifyAuthenticationResponse,
 } from "@simplewebauthn/server";
 import type { RegistrationResponseJSON, AuthenticationResponseJSON } from "@simplewebauthn/server";
-import { Store, type PermissionContext } from "./store.ts";
+import { Store, type NodeRecord, type PermissionContext } from "./store.ts";
 import { sendRecoveryMail } from './recovery-mail.ts';
 
 const minute = 60_000;
 const day = 24 * 60 * minute;
 const token = () => randomBytes(32).toString("base64url");
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+function normalizeEmail(value: unknown): string | undefined {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+$/.test(email) ? email : undefined;
+}
 
 class HttpError extends Error {
   status: number;
@@ -22,6 +26,7 @@ function unauthorized(): never { throw new HttpError(401, "Invalid passkey or on
 
 export function migrateAuth(db: DatabaseSync) {
   transaction(db, () => {
+    const hasAddressQuota = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='recovery_address_requests'").get();
     db.exec(`
     CREATE TABLE IF NOT EXISTS passkeys (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -40,6 +45,8 @@ export function migrateAuth(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS email_tokens(user_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, hash TEXT UNIQUE NOT NULL,expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS recovery_requests(user_id TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS recovery_times ON recovery_requests(user_id,at);
+    CREATE TABLE IF NOT EXISTS recovery_address_requests(email_hash TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS recovery_address_times ON recovery_address_requests(email_hash,at);
     CREATE TABLE IF NOT EXISTS recovery_principals(hash TEXT PRIMARY KEY, actor TEXT NOT NULL, expires INTEGER NOT NULL, context TEXT);
     CREATE TRIGGER IF NOT EXISTS end_disabled_user_sessions AFTER UPDATE OF status ON nodes
     WHEN NEW.type='user' AND OLD.status='working' AND NEW.status!='working'
@@ -49,6 +56,14 @@ export function migrateAuth(db: DatabaseSync) {
     `);
     if (!db.prepare('PRAGMA table_info(recovery_principals)').all().some(row=>row.name==='context'))
       db.exec('ALTER TABLE recovery_principals ADD COLUMN context TEXT');
+    if (!hasAddressQuota) {
+      const recent = db.prepare('SELECT email, at FROM recovery_requests JOIN nodes ON nodes.id=user_id WHERE at>?').all(Date.now()-day);
+      const insert = db.prepare('INSERT INTO recovery_address_requests VALUES(?,?)');
+      for (const row of recent) {
+        const email = normalizeEmail(row.email);
+        if (email) insert.run(hash(email), row.at);
+      }
+    }
   });
 }
 
@@ -96,32 +111,66 @@ export function createAuth(db: DatabaseSync, publicOrigin: string, sendMail = se
   type Ceremony = { kind:"login" | "register"; challenge:string; expires:number; grant?:string };
   const pending = new Map<string,Ceremony>();
   const deliveries = new Set<Promise<void>>();
-  async function deliver(actor:string,targetId:string,context?:PermissionContext) {
-    const target = store.get(targetId);
-    if (!target?.email || !(context ? store.contextAllows(actor,context,targetId,'methods','$.user.recovery.send',{}) :
-      store.allowsRecovery(actor,targetId,'$.user.recovery.send'))) throw Error('Permission denied');
-    const code=transaction(db,()=>{
-      const now=Date.now();
+  function accountLabel(user: NodeRecord) {
+    const parent = user.parentId && store.get(user.parentId);
+    return { name: user.name, team: parent ? parent.name : 'Workspace' };
+  }
+  type Recipient = { user: NodeRecord; actor: string; context?: PermissionContext };
+  async function deliver(select: () => { email: string; recipients: Recipient[] }, targeted = false) {
+    const batch = transaction(db, () => {
+      const {email, recipients} = select();
+      if (!recipients.length) return;
+      const now = Date.now();
       db.prepare('DELETE FROM recovery_requests WHERE at<=?').run(now-day);
+      db.prepare('DELETE FROM recovery_address_requests WHERE at<=?').run(now-day);
       db.prepare('DELETE FROM recovery_principals WHERE expires<=?').run(now);
-      const stats=db.prepare('SELECT count(*) AS total,max(at) AS latest FROM recovery_requests WHERE user_id=?').get(targetId)!;
-      if (Number(stats.total)>=10 || Number(stats.latest)>now-10*minute) throw Error('Recovery email rate limit');
-      db.prepare('INSERT INTO recovery_requests VALUES(?,?)').run(targetId,now);
-      const value=token();
-      db.prepare("INSERT OR REPLACE INTO email_tokens VALUES(?,?,?)").run(targetId,hash(value),now+10*minute);
-      db.prepare('INSERT INTO recovery_principals(hash,actor,expires,context) VALUES(?,?,?,?)')
-        .run(hash(value),actor,now+10*minute,context ? JSON.stringify(context) : null);
-      return value;
+      const underLimit = (stats: { total?: unknown; latest?: unknown }) =>
+        Number(stats.total) < 10 && Number(stats.latest ?? -Infinity) <= now-10*minute;
+      const addressHash = hash(email);
+      const addressStats = db.prepare('SELECT count(*) AS total,max(at) AS latest FROM recovery_address_requests WHERE email_hash=?').get(addressHash)!;
+      const userStats = db.prepare('SELECT count(*) AS total,max(at) AS latest FROM recovery_requests WHERE user_id=?');
+      const eligible = recipients.filter(({user}) => underLimit(userStats.get(user.id)!));
+      if (!eligible.length || !underLimit(addressStats)) {
+        if (targeted) throw Error('Recovery email rate limit');
+        return;
+      }
+      db.prepare('INSERT INTO recovery_address_requests VALUES(?,?)').run(addressHash, now);
+      const accounts = eligible.map(({user, actor, context}) => {
+        const code = token();
+        const codeHash = hash(code);
+        const expires = now+10*minute;
+        db.prepare('INSERT INTO recovery_requests VALUES(?,?)').run(user.id,now);
+        db.prepare('INSERT OR REPLACE INTO email_tokens VALUES(?,?,?)').run(user.id,codeHash,expires);
+        db.prepare('INSERT INTO recovery_principals(hash,actor,expires,context) VALUES(?,?,?,?)')
+          .run(codeHash,actor,expires,context ? JSON.stringify(context) : null);
+        const url = new URL('/', site.origin);
+        url.searchParams.set('otp', code);
+        return { userId:user.id, codeHash, ...accountLabel(user), url:url.href };
+      });
+      return {email, accounts};
     });
-    try { await sendMail(target.email,code,site.origin); }
+    if (!batch) return;
+    const {email,accounts} = batch;
+    try { await sendMail(email, accounts.map(({name,team,url}) => ({name,team,url}))); }
     catch {
-      db.prepare("DELETE FROM email_tokens WHERE user_id=? AND hash=?").run(targetId,hash(code));
-      db.prepare("UPDATE nodes SET lastIssue=? WHERE id=?").run('Recovery email could not be delivered',targetId);
+      transaction(db, () => {
+        for (const {userId, codeHash} of accounts) {
+          db.prepare('DELETE FROM email_tokens WHERE user_id=? AND hash=?').run(userId,codeHash);
+          db.prepare('DELETE FROM recovery_principals WHERE hash=?').run(codeHash);
+          db.prepare('UPDATE nodes SET lastIssue=? WHERE id=?').run('Recovery email could not be delivered',userId);
+        }
+      });
       throw Error('Recovery email could not be delivered');
     }
   }
-  function requestMail(actor:string,id:string,context?:PermissionContext) {
-    const task=deliver(actor,id,context);
+  function requestMail(actor:string,userId:string,context?:PermissionContext) {
+    const task=deliver(() => {
+      const user = store.get(userId);
+      const email = user?.type === 'user' && normalizeEmail(user.email);
+      if (!email || !(context ? store.contextAllows(actor,context,userId,'methods','$.user.recovery.send',{}) :
+        store.allowsRecovery(actor,userId,'$.user.recovery.send'))) throw Error('Permission denied');
+      return {email,recipients:[{user,actor,context}]};
+    }, true);
     deliveries.add(task);
     task.then(()=>deliveries.delete(task),()=>deliveries.delete(task));
     return task;
@@ -192,43 +241,50 @@ export function createAuth(db: DatabaseSync, publicOrigin: string, sendMail = se
     const body = await readJSON(req);
     if (path === '/auth/recover') {
       // Schedule lookup after returning the same response to every address.
-      const email=typeof body.email==='string'?body.email.trim().toLowerCase():'';
-      if (email.length<=254) {
-        const task=new Promise<void>(resolve=>setImmediate(resolve)).then(async()=>{
-          const target=store.byEmail(email);
-          if (target) await deliver(target.id,target.id);
-        }).catch(()=>{});
+      const email=normalizeEmail(body.email);
+      if (email) {
+        const task=new Promise<void>(resolve=>setImmediate(resolve)).then(()=>deliver(()=>{
+          const users = store.usersByEmail(email).filter(({id}) =>
+            store.allowsRecovery(id,id,'$.user.recovery.send') &&
+            store.allowsRecovery(id,id,'$.user.passkeys.create'));
+          return {email,recipients:users.map(user=>({user,actor:user.id}))};
+        })).catch(()=>{});
         deliveries.add(task);
         void task.then(()=>deliveries.delete(task));
       }
       return {accepted:true};
     }
     if (path === "/auth/register/options") {
-      if (typeof body.email !== "string") unauthorized();
-      const email = body.email.trim().toLowerCase();
-      if (email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(email)) unauthorized();
-      const target = store.byEmail(email);
-      if (!target) unauthorized();
+      // Older clients can send an email field, but identity comes from the code or grant.
+      if (body.email !== undefined && !normalizeEmail(body.email)) unauthorized();
       let grant = hash(cookie(req,"recovery"));
-      if (grantUser(grant) !== target.id) {
-        if (typeof body.code !== "string") unauthorized();
+      let userId = grantUser(grant);
+      if (body.code !== undefined && body.code !== '') {
+        if (typeof body.code !== "string" || body.code.length !== 43) unauthorized();
         const recovery = token();
         grant = hash(recovery);
-        transaction(db,() => {
+        userId = transaction(db,() => {
           const now=Date.now(), expires=now+30*minute, codeHash=hash(body.code);
-          const consumed = db.prepare("DELETE FROM enrollment_tokens WHERE user_id=? AND hash=? AND expires>?").run(target.id,codeHash,now);
-          if (!consumed.changes) {
-            if (!db.prepare("DELETE FROM email_tokens WHERE user_id=? AND hash=? AND expires>?").run(target.id,codeHash,now).changes) unauthorized();
+          const operatorCode = db.prepare("DELETE FROM enrollment_tokens WHERE hash=? AND expires>? RETURNING user_id").get(codeHash,now);
+          const consumed = operatorCode ?? db.prepare("DELETE FROM email_tokens WHERE hash=? AND expires>? RETURNING user_id").get(codeHash,now);
+          if (!consumed) unauthorized();
+          if (!operatorCode) {
             if (!db.prepare('INSERT INTO recovery_principals(hash,actor,expires,context) SELECT ?,actor,?,context FROM recovery_principals WHERE hash=? AND expires>?')
               .run(grant,expires,codeHash,now).changes) unauthorized();
+            db.prepare('DELETE FROM recovery_principals WHERE hash=?').run(codeHash);
           }
           db.prepare("DELETE FROM enrollment_grants WHERE expires<=?").run(now);
-          db.prepare("INSERT INTO enrollment_grants VALUES(?,?,?)").run(grant,target.id,expires);
+          const selected = String(consumed.user_id);
+          db.prepare("INSERT INTO enrollment_grants VALUES(?,?,?)").run(grant,selected,expires);
+          return selected;
         });
         setCookie(res,"recovery",recovery,1800);
       }
+      const target = userId ? store.get(userId) : undefined;
+      if (target?.type !== 'user') unauthorized();
+      const {name,team} = accountLabel(target);
       const options = await generateRegistrationOptions({
-        rpName:"pappai",rpID:site.hostname,userID:new TextEncoder().encode(target.id),userName:target.email!,
+        rpName:"pappai",rpID:site.hostname,userID:new TextEncoder().encode(target.id),userName:target.id,userDisplayName:`${name} (${team})`,
         authenticatorSelection:{residentKey:"required",userVerification:"required"}, attestationType:"none",
       });
       challenge(req,res,"register",options.challenge,grant);

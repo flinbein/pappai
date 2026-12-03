@@ -1,8 +1,8 @@
 import type {NodeType} from '../permits.ts';
 import type {Feature} from './feature.ts';
 import {app, subscriptions} from './app.ts';
-import {children, runners, workspace} from './management.ts';
-import {effectivePermissions, lifecycle, memberships, node, permissions, profile, team, user} from './nodes.ts';
+import {children, createMembership, runners, workspace} from './management.ts';
+import {effectivePermissions, lifecycle, membership, memberships, node, permissions, profile, user} from './nodes.ts';
 
 export type {Feature} from './feature.ts';
 
@@ -12,7 +12,8 @@ const managedNode = [node, lifecycle, permissions, effectivePermissions, members
 const services: Record<NodeType, Record<string, Feature>[]> = {
   workspace: [node, workspace, children, runners],
   client: [node, lifecycle, permissions, effectivePermissions],
-  team: [node, permissions, children, team],
+  team: [node, permissions, effectivePermissions, children, createMembership, memberships],
+  membership: [node, lifecycle, permissions, effectivePermissions, membership],
   user: [...managedNode, user],
   app: [...managedNode, subscriptions, app],
   profile: [...managedNode, profile],

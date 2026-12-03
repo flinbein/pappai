@@ -2,8 +2,13 @@ import { lstatSync } from 'node:fs';
 import { posix } from 'node:path';
 import {compilePolicySchema,type ResolveNodes} from './policy-schema.ts';
 
-export type NodeType = 'workspace' | 'team' | 'user' | 'app' | 'profile' | 'client';
+export type NodeType = 'workspace' | 'team' | 'user' | 'app' | 'profile' | 'client' | 'membership';
 export type NodeSelector = string | boolean;
+export type SelectorGraph = {
+  parent(id:string): string | null | undefined;
+  children(id:string): string[];
+  links(id:string): string[];
+};
 type NameSelector = string | string[] | boolean;
 type MessageSelector = NameSelector | Record<string, unknown>;
 type PathSelector = string | string[] | boolean;
@@ -17,15 +22,17 @@ export type Rule = {
   checkPermissions?: boolean;
   network?: boolean;
   http?: boolean;
+  membership?: boolean;
   read?: PathSelector;
   write?: PathSelector;
   deny?: boolean;
 };
 export type Permissions = Rule[] | null;
 
-const nodeTypes = ['workspace', 'team', 'user', 'app', 'profile', 'client'];
-const knownFields = new Set(['node','nodeType','methods','events','discover','delivery','checkPermissions','network','http','read','write','deny']);
-const nodePattern = /^(?:@|(?:~|[A-Za-z0-9_-]+|\.|\.\.(?:\/\.\.)*)(?:\/(?:\*{1,2}|&))?)$/;
+const nodeTypes = ['workspace', 'team', 'user', 'app', 'profile', 'client', 'membership'];
+const knownFields = new Set(['node','nodeType','methods','events','discover','delivery','checkPermissions','network','http','membership','read','write','deny']);
+const selectorSteps = new Set(['.', '..', '*', '**', '&']);
+export const nodePathPattern = /^(?:[A-Za-z0-9_-]+|~|@|\.{1,2}|\*{1,2}|&)(?:\/(?:\.{1,2}|\*{1,2}|&))*$/;
 
 function list<T>(value: T | T[]): T[] {
   return Array.isArray(value) ? value : [value];
@@ -36,8 +43,8 @@ export function validNodes(value: NodeSelector | NodeSelector[]): boolean {
   return selectors.every((s, index) => {
     if (typeof s === 'boolean') return true;
     if (typeof s !== 'string') return false;
-    if (s.startsWith('!')) return index < selectors.length - 1 && nodePattern.test(s.slice(1));
-    return nodePattern.test(s);
+    if (s.startsWith('!')) return index < selectors.length - 1 && nodePathPattern.test(s.slice(1));
+    return nodePathPattern.test(s);
   });
 }
 
@@ -48,7 +55,7 @@ export function validNames(value: NameSelector): boolean {
 }
 
 export function validateSchemaSelector(node: any, types?: any) {
-  if (!validNodes(node) || list(node).some(s => s === '@' || s === '!@')) throw Error('Invalid schema node selector');
+  if (!validNodes(node) || list(node).some(s => typeof s==='string' && /^!?@(?:\/|$)/.test(s))) throw Error('Invalid schema node selector');
   if (types !== undefined && !list(types).every(t => nodeTypes.includes(t))) throw Error('Invalid schema nodeType');
 }
 
@@ -94,7 +101,7 @@ export function validatePermissions(value: unknown, checkFilesystem = true): ass
   for (const rule of value) {
     if (!rule || typeof rule !== 'object' || Array.isArray(rule) ||
         Object.keys(rule).some(k => !knownFields.has(k))) throw new Error('Unsupported permission rule');
-    for (const field of ['discover','delivery','checkPermissions','network','http','deny']) {
+    for (const field of ['discover','delivery','checkPermissions','network','http','membership','deny']) {
       if (field in rule && typeof rule[field] !== 'boolean') throw new Error('Invalid ' + field + ' permission');
     }
     if ('node' in rule && !validNodes(rule.node)) throw new Error('Unsupported node selector');
@@ -114,26 +121,54 @@ export function validatePermissions(value: unknown, checkFilesystem = true): ass
   }
 }
 
-function matchesNode(base: string, owners: string[], targets: string[], actorId: string, member: (team:string,id:string)=>boolean): boolean {
-  if (base === '@') return targets[0] === actorId;
-  const end = base.match(/\/(\*{1,2}|&)$/);
-  const selector = end ? base.slice(0, -end[0].length) : base;
-  let id = selector;
-  if (selector === '.') id = owners[0];
-  else if (selector.startsWith('..')) id = owners[selector.split('/').length];
-  if (end?.[1] === "&") return member(id,targets[0]);
-  const distance = targets.indexOf(id);
-  if (!end) return distance === 0;
-  return end[1] === '*' ? distance === 1 : distance > 0;
+function matchesNode(base: string, owners: string[], targets: string[], actorId: string, graph?: SelectorGraph): boolean {
+  const steps=base.split('/');
+  let anchor=owners[0];
+  if (!selectorSteps.has(steps[0]!)) {
+    const first=steps.shift();
+    anchor=first==='@'?actorId:first!;
+  } else {
+    // Resolve leading structural ancestors directly, including relative legacy rules.
+    let up=0;
+    while (steps[0]==='.' || steps[0]==='..') if (steps.shift()==='..') up++;
+    anchor=owners[up]!;
+  }
+  if (!anchor) return false;
+  if (!steps.length) return anchor===targets[0];
+  if (steps.length===1 && steps[0]==='*') return anchor===targets[1];
+  if (steps.length===1 && steps[0]==='**') return targets.indexOf(anchor)>0;
+  if (!graph) return false;
+
+  // Match a single candidate by walking the inverse of each structural or link step.
+  let current=new Set([targets[0]!]);
+  for (const step of steps.reverse()) {
+    if (step==='.') continue;
+    const next=new Set<string>();
+    for (const id of current) {
+      if (step==='..') for (const child of graph.children(id)) next.add(child);
+      if (step==='&') for (const link of graph.links(id)) next.add(link);
+      if (step==='*' || step==='**') {
+        let parent=graph.parent(id);
+        while (parent) {
+          next.add(parent);
+          if (step==='*') break;
+          parent=graph.parent(parent);
+        }
+      }
+    }
+    if (!next.size) return false;
+    current=next;
+  }
+  return current.has(anchor);
 }
 
-export function selectsNode(rule: Pick<Rule,"node"|"nodeType">, owners: string[], targets: string[], type: NodeType, actorId: string, member: (team:string,id:string)=>boolean = () => false): boolean {
+export function selectsNode(rule: Pick<Rule,"node"|"nodeType">, owners: string[], targets: string[], type: NodeType, actorId: string, graph?: SelectorGraph): boolean {
   if (rule.nodeType !== undefined && !list(rule.nodeType).includes(type)) return false;
   for (const token of list(rule.node ?? true)) {
     if (token === true) return true;
     if (token === false) continue;
     const negative = token.startsWith('!');
-    if (matchesNode(negative ? token.slice(1) : token, owners, targets, actorId, member)) return !negative;
+    if (matchesNode(negative ? token.slice(1) : token, owners, targets, actorId, graph)) return !negative;
   }
   return false;
 }
@@ -150,16 +185,16 @@ export function matchesName(filter: NameSelector | undefined, method: string): b
   });
 }
 
-export type Capability = 'methods'|'events'|'http'|'network'|'delivery'|'discover'|'checkPermissions';
+export type Capability = 'methods'|'events'|'http'|'network'|'delivery'|'discover'|'checkPermissions'|'membership';
 export type PermissionBound = 'possible'|'guaranteed';
 
 export function allowsAtLevel(rules: Permissions, owners: string[], targets: string[], targetType: NodeType,
     actorId: string, method?: string, capability: Capability = method === undefined ? 'discover' : 'methods',
-    data?: unknown, resolve?: ResolveNodes, member?: (team:string,id:string)=>boolean, bound?: PermissionBound): boolean {
+    data?: unknown, resolve?: ResolveNodes, graph?: SelectorGraph, bound?: PermissionBound): boolean {
   if (rules === null) return true;
   for (const rule of rules) {
     const mask = rule[capability];
-    if (!mask || !selectsNode(rule,owners,targets,targetType,actorId,member)) continue;
+    if (!mask || !selectsNode(rule,owners,targets,targetType,actorId,graph)) continue;
     if (method !== undefined) {
       if (typeof mask === 'object' && !Array.isArray(mask)) {
         const matched = Object.entries(mask).some(([name,condition]) => matchesName(name,method) &&

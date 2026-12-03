@@ -9,7 +9,7 @@ docker compose up --build -d
 docker compose exec controller node src/admin.ts admin owner@example.org
 ```
 
-Open `http://localhost:3000`. In the passkey registration form, enter your email and the one-time code from the terminal. Confirm creation of the key on your device. Subsequent sign-ins use the passkey without asking for an email address. [Registration and recovery](passkeys.md)
+Open `http://localhost:3000`. In the passkey registration form, enter the one-time code from the terminal. Confirm creation of the key on your device. Subsequent sign-ins use the passkey without asking for an email address. [Registration and recovery](passkeys.md)
 
 Open **RPC console** in the panel menu, choose `call` and send the following request. It creates a stopped APP directly under the workspace. The example script is included in the image.
 
@@ -51,6 +51,6 @@ Replace `APP_ID` with the returned `id` and submit these requests through the sa
 | `help` | `{"node":"APP_ID","features":"message.**","schema":true}` | Method description, version and schema. |
 | `call` | `{"node":"APP_ID","method":"message.extractText","version":"1","data":{"text":"  Hello  "}}` | The string `"Hello"`. |
 
-To create a TEAM or USER, call `$.children.createTeam` or `$.children.createUser` on the parent. For a USER supply `name` and `email`. Set permissions on the new USER (default `[]`). Start it with `$.lifecycle.start` and issue a code with the `otp` command. For example, `[{"discover":true}]` allows discovery but denies `message.extractText`. Try signing in as that USER in a separate browser profile. [TEAM defaults and delegated creation](permissions.md#delegate-a-team-branch)
+To create a TEAM or USER, call `$.children.createTeam` or `$.children.createUser` on the parent. Supply a `name` for the USER. A recovery email is optional and can be set later through `$.user.recovery.email.set`. Set permissions on the new USER (default `[]`). Start it with `$.lifecycle.start` and issue a code with `docker compose exec controller node src/admin.ts otp --user-id USER_ID`. For example, `[{"discover":true}]` allows discovery but denies `message.extractText`. Try signing in as that USER in a separate browser profile. [TEAM defaults and delegated creation](permissions.md#delegate-a-team-branch)
 
 Run `docker compose stop` to stop the local installation. The `platform` volume stores settings and accounts. The `workspace` volume stores user files. The local Compose configuration grants the container `SYS_ADMIN` and disables the outer seccomp profile so bubblewrap can create nested namespaces. Validate the host configuration separately before deploying with least privilege.
