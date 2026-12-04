@@ -1,5 +1,7 @@
 # Browse files as a USER
 
+The **Files** tree initially shows `/tmp` and `/workspace` at its root. Entries starting with a dot are hidden inside folders. Select **Show hidden files** beside the root to reveal the other accessible entries.
+
 After signing in, choose **Files** in the sidebar or open `/files/` on the panel host. The controller serves each directory as a page of links. Regular files, including HTML files, are available for download. A panel script can use `fetch` with the same session.
 
 ```js
