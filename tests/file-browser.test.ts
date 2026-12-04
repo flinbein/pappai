@@ -10,14 +10,15 @@ import { sandboxPrivateTmp } from '../src/sandbox.ts';
 import { createService } from '../src/server.ts';
 
 const linux={skip:process.platform !== 'linux'};
-async function fixture(t) {
+async function fixture(t,unrestricted=false) {
   const dir=mkdtempSync('/var/tmp/pappai-fs-');
   const actor='file-browser-'+dir.split('-').at(-1);
   const backing=sandboxPrivateTmp(actor);
   const grants=new Set<string>(['/tmp']);
   const denies=new Set<string>();
   const contains=(root:string,path:string)=>path===root || path.startsWith(root+'/');
-  const store={fileSnapshot:()=>{
+  const store={fileSnapshot:(_actor,_context,_ceiling,forceSandbox)=>{
+    if (unrestricted && !forceSandbox) return {sandbox:null,allows:()=>true};
     const read=[...grants], hide=[...denies];
     return {sandbox:{read,hide,write:[]},allows:(path:string)=>
       read.some(p=>contains(p,path)) && !hide.some(p=>contains(p,path))};
@@ -30,7 +31,7 @@ async function fixture(t) {
     server.closeAllConnections(); await end;
     rmSync(dir,{recursive:true,force:true}); rmSync(backing,{recursive:true,force:true});
   });
-  return {dir,base,grants,denies,backing,list:path=>listUserFiles(store,actor,{path})};
+  return {dir,base,grants,denies,backing,list:(path,sandbox)=>listUserFiles(store,actor,{path,sandbox})};
 }
 
 test('synthetic pages show only existing permitted branches and escape names',linux,async t=>{
@@ -145,4 +146,15 @@ test('file RPC lists typed entries in the USER namespace and respects current gr
   grants.delete(path);
   await assert.rejects(list(dir),/denied/);
   await assert.rejects(list('/tmp/../proc'),/Invalid directory/);
+});
+
+test('unrestricted browsers can explicitly use the same private temporary directory as the sandbox',linux,async t=>{
+  const {base,backing,list}=await fixture(t,true);
+  const name='private-'+backing.split('/').at(-1);
+  writeFileSync(join(backing,name),'private');
+  assert.ok(!(await list('/tmp')).entries.some(entry=>entry.name===name));
+  assert.deepEqual((await list('/tmp',true)).entries,[{name,type:'file'}]);
+  assert.equal((await fetch(base+'/tmp/'+name)).status,404);
+  assert.equal(await (await fetch(base+'/tmp/'+name+'?sandbox=1')).text(),'private');
+  assert.match(await (await fetch(base+'/tmp?sandbox=1')).text(),new RegExp(name+'\\?sandbox=1'));
 });

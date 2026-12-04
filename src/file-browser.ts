@@ -14,7 +14,7 @@ const under = (path:string, base:string) => path === base || path.startsWith(bas
 const blocked = (path:string) => ['/proc','/dev','/sys','/run'].some(base => under(path,base));
 const child = (base:string,name:string) => (base === '/' ? '' : base) + '/' + name;
 const encode = (name:string) => encodeURIComponent(name).replace(/['()*]/g,c=>'%'+c.charCodeAt(0).toString(16));
-const link = (path:string) => '/files' + path.split('/').map(encode).join('/');
+const link = (path:string,sandbox:boolean) => '/files' + path.split('/').map(encode).join('/') + (sandbox?'?sandbox=1':'');
 const html = (value:string) => value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 
 class HttpError extends Error {
@@ -116,8 +116,8 @@ function synthetic(view:View,dir:string) {
   return names;
 }
 
-function entry(dir:string,name:string) {
-  return '<li><a href="'+link(child(dir,name))+'">'+html(name)+'</a></li>\n';
+function entry(dir:string,name:string,sandbox:boolean) {
+  return '<li><a href="'+link(child(dir,name),sandbox)+'">'+html(name)+'</a></li>\n';
 }
 
 async function* names(view:View,fd:number,requested:string,actual:string,syntheticEntries?:Set<string>) {
@@ -130,16 +130,16 @@ async function* names(view:View,fd:number,requested:string,actual:string,synthet
   }
 }
 
-async function* page(requested:string,entries:AsyncIterable<string>) {
+async function* page(requested:string,entries:AsyncIterable<string>,sandbox:boolean) {
   const title=html(requested);
   yield '<!doctype html><html lang="en"><meta charset="utf-8"><title>'+title+'</title><h1>'+title+'</h1><ul>\\n';
-  if (requested !== '/') yield '<li><a href="'+link(posix.dirname(requested))+'">../</a></li>\\n';
-  for await (const name of entries) yield entry(requested,name);
+  if (requested !== '/') yield '<li><a href="'+link(posix.dirname(requested),sandbox)+'">../</a></li>\\n';
+  for await (const name of entries) yield entry(requested,name,sandbox);
   yield '</ul></html>';
 }
 
-function browserView(store:Store,actor:string):View {
-  const {allows,sandbox}=store.fileSnapshot(actor);
+function browserView(store:Store,actor:string,forceSandbox=false):View {
+  const {allows,sandbox}=store.fileSnapshot(actor,undefined,undefined,forceSandbox);
   return {allows,anchors:sandbox ? [...new Set([...minimalPaths,'/tmp',...sandbox.read,...sandbox.write])] : [],
     ...(sandbox && {privateTmp:sandboxPrivateTmp(actor)})};
 }
@@ -191,11 +191,12 @@ async function markExecutables(store:Store,actor:string,candidates:ExecutableCan
 
 export async function listUserFiles(store:Store,actor:string,params:any) {
   if (process.platform!=='linux') throw Error('The file browser requires Linux');
-  if (!params || Object.keys(params).some(k=>k!=='path') || typeof params.path!=='string' ||
+  if (!params || Object.keys(params).some(k=>k!=='path' && k!=='sandbox') || typeof params.path!=='string' ||
+      (params.sandbox!==undefined && typeof params.sandbox!=='boolean') ||
       !posix.isAbsolute(params.path) || params.path.includes('\0') || params.path.length>4096 ||
       params.path.includes('//') || params.path.split('/').some((p:string)=>p==='.' || p==='..')) throw Error('Invalid directory path');
   const path=params.path.replace(/\/$/,'') || '/';
-  const view=browserView(store,actor);
+  const view=browserView(store,actor,params.sandbox===true);
   try {
     if (!view.allows(path) && !synthetic(view,path).size) throw new HttpError(403);
     const object=pin(view,path);
@@ -244,8 +245,10 @@ export async function serveUserFiles(store:Store,actor:string,req:IncomingMessag
   try {
     if (req.method !== 'GET') {res.setHeader('Allow','GET'); throw new HttpError(405);}
     if (process.platform !== 'linux') throw new HttpError(503);
-    const path=requestedPath(req.url ?? '');
-    const view=browserView(store,actor);
+    const url=req.url ?? '';
+    const path=requestedPath(url);
+    const sandbox=new URLSearchParams(url.split('?')[1]).get('sandbox')==='1';
+    const view=browserView(store,actor,sandbox);
     // For a nonexistent forbidden directory, existence itself stays private.
     const direct=view.allows(path) && !blocked(path);
     if (!direct && (!navigable(view,path) || !synthetic(view,path).size)) throw new HttpError(403);
@@ -258,7 +261,7 @@ export async function serveUserFiles(store:Store,actor:string,req:IncomingMessag
       res.setHeader('Content-Type','text/html; charset=utf-8');
       res.setHeader('Content-Security-Policy',"default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
       const children=names(view,pinned,path,object.path,entries);
-      await pipeline(Readable.from(page(path,children)),res);
+      await pipeline(Readable.from(page(path,children,sandbox)),res);
     } else {
       if (!direct || !view.allows(object.path) || !info.isFile()) throw new HttpError(403);
       const fd=openSync(fdPath(pinned),F.O_RDONLY);
