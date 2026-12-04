@@ -29,3 +29,19 @@ Call `files.list` on the authenticated web WebSocket or through HTTP JSON-RPC. S
 ```
 
 The listing omits inaccessible targets and broken links. Clients can navigate by joining the returned path and entry name. File pickers can filter this result for a particular task. Each file operation independently checks access.
+
+An ordinary file may include `"executable": true` when the USER's sandbox can access the listed inode for execution. The panel uses that indication for the **Run** action. The terminal checks the current file and permissions when the user confirms the launch.
+
+## File operations
+
+Open the context menu of a file or directory for its actions. Ctrl-click a file name to download without changing the selection. Select siblings with Shift-click or the selection checkboxes, then open a directory's context menu to copy or move the selection there. Drop local files on a directory to upload them.
+
+Long operations report progress and pause on name conflicts. **Skip** keeps the existing entry, **Replace** overwrites a file, and **Keep both** picks a free name. **Merge** combines directories and resolves any conflicts within them. **Cancel** stops remaining work. Changes already made stay in place.
+
+### Browser API
+
+- `files.start` takes an `operation` and returns its state and `id`. Use `directory` and `name` for `mkdir`, one source in `paths` and a `name` for `rename`, and `paths` for `delete`. For `copy` and `move`, send `paths` and the target `directory`.
+- For `upload`, send `directory` and `uploads`, an ordered array of entries with a `name` and byte `size`. Send each raw body to `PUT /api/file-operations/<id>/uploads/<index>` in order, starting at index zero. The server stages the bodies before applying the batch. The total upload size limit is 1 GiB.
+- Poll `files.status` with `id` to read `state`, `completed`, `skipped`, `total` and any `conflict` or `error`. Use `files.resolve` with `id`, a `choice` from the conflict and optional `applyToRemaining`. Use `files.cancel` with `id` to stop the operation.
+
+The browser session that starts an operation owns it. Changes run in the USER's sandbox with current permissions and support ordinary files and directories. Operations reject symlinks in mutation paths. Directory operations can keep partial results when an item fails or the user cancels.

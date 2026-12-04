@@ -18,7 +18,8 @@ function validEvents(value: unknown) {
     (Array.isArray(value) && value.every(selector => typeof selector === 'string'));
 }
 
-export function attachEvents(server:Server, address:URL, store:Store, user:UserSession, controller:Controller) {
+export function attachEvents(server:Server, address:URL, store:Store, user:UserSession, controller:Controller,
+    fileOperation?:(req:IncomingMessage,method:string,params:any)=>unknown) {
   const wss = new WebSocketServer({noServer:true,perMessageDeflate:false});
   const clients = new Map<WebSocket,()=>boolean>();
   let closing = false;
@@ -108,6 +109,13 @@ export function attachEvents(server:Server, address:URL, store:Store, user:UserS
             }
           } else switch(request.method) {
             case 'files.list': result=await listUserFiles(store,actor,params); break;
+            case 'files.start':
+            case 'files.status':
+            case 'files.resolve':
+            case 'files.cancel':
+              if (!fileOperation) throw Error('File operations are unavailable');
+              result=fileOperation(req,request.method,params);
+              break;
             case 'help': result=controller.help(actor,params); break;
             case 'discover': result=controller.discover(actor,params); break;
             case 'checkPermissions': result=controller.checkPermissions(actor,params); break;

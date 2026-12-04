@@ -12,6 +12,7 @@ import { ManifestSources } from './manifest-sources.ts';
 import { FileDelegations } from './file-delegations.ts';
 import type { FileView } from './file-delegations.ts';
 import { serveUserFiles,listUserFiles } from './file-browser.ts';
+import { createFileOperations } from './file-operations.ts';
 import { createHttpMcp,mcpPath } from './http-mcp.ts';
 import { attachEvents } from './events.ts';
 import { Controller } from './controller.ts';
@@ -182,6 +183,13 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       default: throw Error('Unknown RPC method');
     }
   }
+  const fileOperations=createFileOperations(store);
+  function fileContext(req:IncomingMessage) {
+    const identity=auth.browserIdentity(req);
+    if (!identity) return null;
+    return {actor:identity.user,session:identity.browserSession,
+      authorized:()=>auth.user(req,false,identity.browserSession)===identity.user};
+  }
   let mcp:ReturnType<typeof createHttpMcp>|undefined;
   const server = createServer(async (req, res) => {
     const requestUrl = req.url ?? '/';
@@ -220,6 +228,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
         return;
       }
       if (await terminals.http(path,req,res)) return;
+      if (await fileOperations.http(path,req,res,address.origin,()=>fileContext(req))) return;
       if (path === '/files' || path.startsWith('/files/')) {
         const actor=auth.user(req);
         if(!actor) { res.writeHead(401).end(); return; }
@@ -261,7 +270,13 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       res.once('close', () => {
         if (!res.writableEnded) cancel.abort();
       });
-      const result=request.method==='files.list' ? await listUserFiles(store,actor,params) : request.method==='call' ? await controller.browserCall(actor,params,cancel.signal) : await rpc(actor,request.method,params,cancel.signal);
+      let result;
+      if (request.method==='files.list') result=await listUserFiles(store,actor,params);
+      else if (['files.start','files.status','files.resolve','files.cancel'].includes(request.method)) {
+        const context=fileContext(req);
+        if (!context) throw Error('Session expired');
+        result=fileOperations.rpc(context,request.method,params);
+      } else result=request.method==='call' ? await controller.browserCall(actor,params,cancel.signal) : await rpc(actor,request.method,params,cancel.signal);
       res.end(JSON.stringify({ jsonrpc: '2.0', id, result: result ?? null }));
     } catch (error) {
       if (!res.destroyed && !res.writableEnded)
@@ -295,14 +310,18 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       return rpc(actor,method,params,signal,view,context,onCallAllocated);
     },
   });
-  const events = attachEvents(server,address,store,auth.user,controller);
+  const events = attachEvents(server,address,store,auth.user,controller,(req,method,params)=>{
+    const context=fileContext(req);
+    if (!context) throw Error('Session expired');
+    return fileOperations.rpc(context,method,params);
+  });
   async function close() {
     const closed = new Promise<void>((resolve) => server.close(() => resolve()));
     events.close();
     sources.close();
     controller.shutdown();
     server.closeAllConnections();
-    await Promise.all([runner.close(), terminals.close(), auth.close()]);
+    await Promise.all([runner.close(), terminals.close(), auth.close(), fileOperations.close()]);
     files.close();
     sockets.close();
     await closed;

@@ -5,7 +5,7 @@ import { posix } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { minimalPaths } from './permits.ts';
-import { sandboxPrivateTmp } from './sandbox.ts';
+import { sandboxPrivateTmp, spawnAppCommand } from './sandbox.ts';
 import type { Store } from './store.ts';
 
 const O_PATH = 0x200000;
@@ -144,6 +144,51 @@ function browserView(store:Store,actor:string):View {
     ...(sandbox && {privateTmp:sandboxPrivateTmp(actor)})};
 }
 
+type Entry={name:string;type:'file'|'directory';executable?:true};
+type ExecutableCandidate={entry:Entry;path:string;dev:string;ino:string};
+
+const probeScript=`
+import json, os, stat, sys
+for index, (path, dev, ino) in enumerate(json.load(sys.stdin)):
+    try:
+        info = os.stat(path)
+        if (stat.S_ISREG(info.st_mode) and info.st_dev == int(dev) and
+                info.st_ino == int(ino) and os.access(path, os.X_OK, effective_ids=True)):
+            print(index)
+    except OSError:
+        pass
+`;
+
+async function markExecutables(store:Store,actor:string,candidates:ExecutableCandidate[]) {
+  if (!candidates.length) return;
+  try {
+    const {sandbox,allows}=store.fileSnapshot(actor,undefined,undefined,true);
+    if (!sandbox) return;
+    const visible=candidates.filter(item=>allows(item.path));
+    if (!visible.length) return;
+    const child=spawnAppCommand({appId:actor,sandbox:{...sandbox,network:false},
+      settings:{cwd:'/',command:'/usr/bin/python3',args:['-I','-B','-c',probeScript]}});
+    const timeout=setTimeout(()=>child.kill(),3000);
+    timeout.unref();
+    const result=await new Promise<string>(resolve=>{
+      let output='';
+      child.once('error',()=>resolve(''));
+      child.once('close',code=>resolve(code===0 ? output : ''));
+      child.stdout?.setEncoding('utf8').on('data',chunk=>{output+=chunk;});
+      child.stderr?.resume();
+      (child.stdio[4] as Readable | undefined)?.resume();
+      child.stdin?.on('error',()=>{});
+      child.stdin?.end(JSON.stringify(visible.map(({path,dev,ino})=>[path,dev,ino])));
+    }).finally(()=>clearTimeout(timeout));
+    for (const index of result.matchAll(/^\d+$/gm)) {
+      const candidate=visible[Number(index[0])];
+      if (candidate) candidate.entry.executable=true;
+    }
+  } catch {
+    // File browsing remains available if a runner cannot create its namespace.
+  }
+}
+
 export async function listUserFiles(store:Store,actor:string,params:any) {
   if (process.platform!=='linux') throw Error('The file browser requires Linux');
   if (!params || Object.keys(params).some(k=>k!=='path') || typeof params.path!=='string' ||
@@ -158,7 +203,8 @@ export async function listUserFiles(store:Store,actor:string,params:any) {
       if (!fstatSync(object.fd).isDirectory()) throw Error('Expected a directory');
       const visible=view.allows(path) && view.allows(object.path) ? undefined : synthetic(view,object.path);
       if (visible && !visible.size) throw Error('File access denied');
-      const entries:{name:string;type:'file'|'directory'}[]=[];
+      const entries:Entry[]=[];
+      const candidates:ExecutableCandidate[]=[];
       for await (const name of names(view,object.fd,path,object.path,visible)) {
         let item;
         try {
@@ -167,12 +213,20 @@ export async function listUserFiles(store:Store,actor:string,params:any) {
           const direct=view.allows(child(path,name)) && view.allows(item.path);
           if (stat.isDirectory() && (direct || synthetic(view,item.path).size))
             entries.push({name,type:'directory'});
-          else if (stat.isFile() && direct) entries.push({name,type:'file'});
+          else if (stat.isFile() && direct) {
+            const entry:Entry={name,type:'file'};
+            entries.push(entry);
+            if (stat.mode & 0o111) {
+              const {dev,ino}=fstatSync(item.fd,{bigint:true});
+              candidates.push({entry,path:child(path,name),dev:String(dev),ino:String(ino)});
+            }
+          }
         } catch(err) {
           if (!absent(err) && !(err instanceof HttpError) && (err as NodeJS.ErrnoException).code!=='EACCES') throw err;
         }
         finally { if (item) closeSync(item.fd); }
       }
+      await markExecutables(store,actor,candidates);
       entries.sort((a,b)=>Number(b.type==='directory')-Number(a.type==='directory') || a.name.localeCompare(b.name));
       return {path,entries};
     } finally {closeSync(object.fd);}
