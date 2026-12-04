@@ -1,5 +1,5 @@
 import contextlib
-import errno
+import ctypes
 import json
 import os
 import posixpath
@@ -67,7 +67,9 @@ def kind(value):
         return "directory"
     if stat.S_ISREG(value.st_mode):
         return "file"
-    raise ValueError("Only ordinary files and directories are supported")
+    if stat.S_ISLNK(value.st_mode):
+        return "symlink"
+    raise ValueError("Only ordinary files, directories and symbolic links are supported")
 
 
 def same(first, second):
@@ -83,7 +85,7 @@ def unchanged(first, second):
 
 def conflict(path, source_kind, target_kind, new_folder=False):
     choices = ["skip"]
-    if not new_folder and source_kind == target_kind:
+    if not new_folder and source_kind == target_kind and source_kind in ("file", "directory"):
         choices.append("merge" if source_kind == "directory" else "replace")
     choices.append("keepBoth")
     emit(conflict={"path": path, "choices": choices})
@@ -245,6 +247,13 @@ def transfer_tree(source, target, move, depth=0):
         target = posixpath.join(posixpath.dirname(target), name)
         if source_kind == "file":
             copy_leaf(src_fd, src_name, source, original, dst_fd, name, target, existing, move)
+        elif source_kind == "symlink":
+            link = os.readlink(src_name, dir_fd=src_fd)
+            authorize(source, move)
+            authorize(target, True)
+            if not unchanged(original, info(src_fd, src_name)):
+                raise OSError("Source changed while copying")
+            os.symlink(link, name, dir_fd=dst_fd)
         else:
             handle = children(src_fd, src_name, original)
             try:
@@ -262,6 +271,65 @@ def transfer_tree(source, target, move, depth=0):
                 return False
     if move:
         unlink_checked(source, original, source_kind == "directory", source_kind == "directory")
+    return True
+
+
+def rename_without_replacing(src_fd, source, dst_fd, target):
+    # Alpine's musl may expose the Linux syscall only through syscall(2).
+    # Refuse the rename where no atomic no-clobber primitive is available.
+    libc = ctypes.CDLL(None, use_errno=True)
+    renameat2 = getattr(libc, "renameat2", None)
+    rename_noreplace = 1
+    arguments = (ctypes.c_int(src_fd), os.fsencode(source), ctypes.c_int(dst_fd), os.fsencode(target),
+                 ctypes.c_uint(rename_noreplace))
+    if renameat2 is None:
+        number = {"x86_64": 316, "aarch64": 276}.get(os.uname().machine)
+        if number is None:
+            raise OSError("Atomic no-clobber rename is unavailable")
+        result = libc.syscall(ctypes.c_long(number), *arguments)
+    else:
+        result = renameat2(*arguments)
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def rename(source, target, depth=0):
+    if depth >= 64:
+        raise ValueError("Directory nesting is too deep")
+    with parent(source, True) as (src_fd, src_name), parent(target, True) as (dst_fd, requested):
+        original = info(src_fd, src_name)
+        if original is None:
+            raise FileNotFoundError("Source file not found")
+        source_kind = kind(original)
+        dst_name, existing, choice = choose_target(dst_fd, requested, target, source_kind, original)
+        if choice == "skip":
+            return False
+        authorize(source, True)
+        target = posixpath.join(posixpath.dirname(target), dst_name)
+        authorize(target, True)
+        if not unchanged(original, info(src_fd, src_name)):
+            raise OSError("Source changed while waiting for confirmation")
+        if choice == "create":
+            rename_without_replacing(src_fd, src_name, dst_fd, dst_name)
+            return True
+        if not unchanged(existing, info(dst_fd, dst_name)):
+            raise OSError("Destination changed while waiting for confirmation")
+        if choice == "replace":
+            os.replace(src_name, dst_name, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
+            return True
+        handle = children(src_fd, src_name, original)
+        try:
+            with os.scandir(handle) as entries:
+                complete = True
+                for entry in entries:
+                    renamed = rename(posixpath.join(source, entry.name), posixpath.join(target, entry.name), depth + 1)
+                    complete = renamed and complete
+        finally:
+            os.close(handle)
+        if not complete:
+            return False
+    unlink_checked(source, original, is_directory=True, contents_can_change=True)
     return True
 
 
@@ -303,6 +371,8 @@ def run(request):
             changed = mkdir(target)
         elif operation == "upload":
             changed = upload(target, index, item["size"])
+        elif operation == "rename":
+            changed = rename(source, target)
         else:
             changed = transfer_tree(source, target, operation != "copy")
         emit(completed=changed)

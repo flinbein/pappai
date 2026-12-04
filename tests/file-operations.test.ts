@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, readFile, rm, symlink, writeFile} from 'node:fs/promises';
+import {lstat, mkdtemp, mkdir, readFile, readlink, rm, symlink, writeFile} from 'node:fs/promises';
 import {posix} from 'node:path';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
@@ -46,6 +46,39 @@ test('file operations wait for a conflict decision and preserve skipped move sou
   assert.equal(done.state,'done',done.error);
   assert.equal(done.skipped,1);
   assert.equal(await readFile(root+'/out/x','utf8'),'destination');
+
+  await symlink('../x',root+'/out/copy-link');
+  const copyingLink=operations.rpc(context,'files.start',{operation:'copy',paths:[directory+'/out/copy-link'],directory});
+  assert.equal((await wait(copyingLink.id,'done')).state,'done');
+  assert.equal(await readlink(root+'/copy-link'),'../x');
+  assert.equal(await readlink(root+'/out/copy-link'),'../x');
+
+  await mkdir(root+'/discard');
+  await symlink('../x',root+'/discard/link');
+  const deletingLink=operations.rpc(context,'files.start',{operation:'delete',paths:[directory+'/discard']});
+  assert.equal((await wait(deletingLink.id,'done')).state,'done');
+  await assert.rejects(lstat(root+'/discard'),{code:'ENOENT'});
+  assert.equal(await readFile(root+'/x','utf8'),'source');
+
+  await mkdir(root+'/before');
+  await writeFile(root+'/before/data','kept');
+  await symlink('data',root+'/before/link');
+  const before=await lstat(root+'/before');
+  const renaming=operations.rpc(context,'files.start',{operation:'rename',paths:[directory+'/before'],name:'after'});
+  const renamed=await wait(renaming.id,'done');
+  assert.equal(renamed.state,'done',renamed.error);
+  assert.equal((await lstat(root+'/after')).ino,before.ino);
+  assert.equal(await readlink(root+'/after/link'),'data');
+  assert.equal(await readFile(root+'/after/link','utf8'),'kept');
+  await assert.rejects(lstat(root+'/before'),{code:'ENOENT'});
+
+  await writeFile(root+'/target','preserve');
+  const conflictingRename=operations.rpc(context,'files.start',{operation:'rename',paths:[directory+'/after'],name:'target'});
+  assert.deepEqual((await wait(conflictingRename.id,'conflict')).conflict?.choices,['skip','keepBoth']);
+  operations.rpc(context,'files.resolve',{id:conflictingRename.id,choice:'keepBoth'});
+  assert.equal((await wait(conflictingRename.id,'done')).state,'done');
+  assert.equal((await lstat(root+'/target (2)')).ino,before.ino);
+  assert.equal(await readFile(root+'/target','utf8'),'preserve');
   assert.equal(await readFile(root+'/x','utf8'),'source');
 
   await symlink('out',root+'/link');
