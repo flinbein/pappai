@@ -1,4 +1,4 @@
-import { MethodStream, frames, packet, writeBytes, type StreamMode } from './method-stream.ts';
+import { MethodStream, encodeTerminalSize, frames, packet, writeBytes, type StreamMode } from './method-stream.ts';
 import { streamHandles } from './stream-handles.ts';
 import { randomUUID } from 'node:crypto';
 import { workspaceMcp } from './mcp-server.ts';
@@ -141,7 +141,7 @@ function runOptions(params: any): Run {
   return params;
 }
 
-function openStream(context:TerminalContext,params:any,cols:number,rows:number) {
+function openStream(context:TerminalContext,params:any,cols:number,rows:number,sixel=false) {
   const {actor,hooks,permissions}=context;
   const {node,method,input={},mode='terminal',timeoutMs=86400000}=params ?? {};
   if (!Number.isInteger(timeoutMs) || timeoutMs<1 || timeoutMs>86400000) throw Error('Invalid timeout');
@@ -213,7 +213,7 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number) 
             running.forceSandbox=true;
             running.permissions=terminalPermissions;
           }
-          process=launch(running,{argv},cols,rows,undefined,undefined,session);
+          process=launch(running,{argv,...(sixel && {env:{TERM:'xterm-sixel'}})},cols,rows,undefined,undefined,session);
         } else if (kind==='profile') {
           const action=await hooks!.prepareCli(actor,node,method,input,stream.life.signal);
           stream.check();
@@ -724,17 +724,14 @@ function relayTerminal(ws: WebSocket, {child, sandboxed}: ReturnType<typeof laun
     let data = bytes;
     if (!binary) {
       try {
-        const {cols, rows, rendered} = JSON.parse(bytes.toString());
+        const {cols, rows, pixelWidth, pixelHeight, rendered} = JSON.parse(bytes.toString());
         if (rendered !== undefined) {
           if (!Number.isInteger(rendered) || rendered < 1 || rendered > unrendered) throw Error();
           unrendered -= rendered;
           if (unrendered < 65536) output.resume();
           return;
         }
-        if (!validDimension(cols) || !validDimension(rows)) throw Error();
-        data = Buffer.alloc(4);
-        data.writeUInt16BE(rows, 0);
-        data.writeUInt16BE(cols, 2);
+        data = encodeTerminalSize(cols,rows,pixelWidth,pixelHeight);
       } catch { ws.close(1008, 'Invalid terminal control'); return; }
     }
     const header = Buffer.alloc(5);
@@ -813,7 +810,7 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
         life.abort();
         Promise.all(children).then(() => { terminals.delete(ws); finish(); });
       });
-      async function start(command: Command, cli?: any, cols = 80, rows = 24, stdio?:any) {
+      async function start(command: Command, cli?: any, cols = 80, rows = 24, stdio?:any, sixel=false) {
         try {
           if (stdio!==undefined || cli!==undefined && hooks?.feature) {
             if (stdio!==undefined && (!stdio || typeof stdio!=='object' || Array.isArray(stdio) ||
@@ -840,7 +837,7 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
             const files=inputPath || outputPath ? await prepareStdioFiles(store,context.actor,inputPath,outputPath,choose,authorize,
               forceSandbox || command.fileView==='sandbox') : undefined;
             let stream:MethodStream;
-            try {stream=cli ? openStream(context,cli,cols,rows) : openCommandStream(context,command,cols,rows);}
+            try {stream=cli ? openStream(context,cli,cols,rows,sixel) : openCommandStream(context,command,cols,rows);}
             catch (error) {
               for (const fd of [files?.input,files?.output]) if (fd!==undefined) closeSync(fd);
               throw error;
@@ -858,7 +855,7 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
           if (closing || user(req) !== actor) return ws.terminate();
           let request;
           try { if (!binary) request = JSON.parse(raw.toString()); } catch {}
-          const {command, argv, env, cwd, fileView, cli, cols, rows, stdio} = request ?? {};
+          const {command, argv, env, cwd, fileView, cli, cols, rows, stdio, sixel} = request ?? {};
           try {
             if (cli === undefined) checkCommand({command, argv, env, cwd, fileView});
             else if (command !== undefined || argv !== undefined || env !== undefined || cwd !== undefined || fileView !== undefined)
@@ -867,7 +864,7 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
           if ((cols !== undefined || rows !== undefined) && (!validDimension(cols) || !validDimension(rows))) {
             return rejectStart(ws, manual, 'Invalid terminal dimensions', 1008);
           }
-          void start({command, argv, env, cwd, fileView}, cli, cols, rows, stdio);
+          void start({command, argv, env, cwd, fileView}, cli, cols, rows, stdio, sixel===true);
         });
       } else {
         void start({argv: ['/bin/sh', '-i']});

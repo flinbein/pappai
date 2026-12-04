@@ -36,6 +36,8 @@ The terminal can use Codex's built-in image generator when the model and PROFILE
 
 In Codex 0.172.0, press **Enter** on **Open restricted** at the administrator's startup prompt. This keeps project settings in the shared `/workspace` disabled. Codex then shows **YOLO mode**, and the pappai MCP is available. The controller checks that restricted users cannot write to the system files used to launch the administrative terminal.
 
+In the web terminal, ask Codex to open an existing image with its `view_image` tool. Codex renders a SIXEL preview in its transcript. The browser reports the terminal's pixel dimensions for preview sizing.
+
 ## Equivalent method calls
 
 | Target | Method | Arguments |
