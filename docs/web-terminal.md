@@ -10,6 +10,8 @@ In **Files**, **Open shell here** starts a sandboxed shell in the selected direc
 
 A node can advertise an interactive action in its help with `type:"method"` and `terminal:true` or `pipe:true`. Open that action to see its terminals and fill in the input, then choose **Run**. The method takes JSON input. Pipe mode supports separate standard input, output and error channels. The sidebar groups these sessions by node and method. The **Terminals** root counts every session. Use a group’s context menu to close all sessions or only those with no running process. **New command** opens the method’s form. Close a starting or running terminal with **×** and confirm, or use **Shift+click** to close it immediately. [Try interactive Codex login](codex.md)
 
+Press **Escape** while a finished terminal has focus to close it. In copy mode, **Escape** closes the copy controls first.
+
 Run `pappai me` to see the calling node's ID, parent ID, type and name. A sandboxed shell acts as the signed-in USER. An unrestricted root shell acts as the workspace (`~`), including when opened from the web. In that shell, `pappai -u NODE_ID me` selects a working USER, APP or TEAM for one command. Use `pappai -r NODE_ID discover` to narrow visibility while keeping the caller identity. A sandbox cannot select another identity.
 
 `pappai discover` lists visible nodes and `pappai help --doc NODE_ID` displays their help. Use `pappai call NODE_ID METHOD '{}'` to call a method and `pappai cli NODE_ID FEATURE` for an interactive action. An action can have narrower RPC access than its caller. [Command reference](dev/terminal-cli.md)
