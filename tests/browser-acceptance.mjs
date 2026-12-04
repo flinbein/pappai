@@ -14,6 +14,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { chromium } from "playwright-core";
 import { Receiver } from "ws";
 import { exerciseCodexPanel, exerciseProfileTerminal, exerciseRunnerInstaller, startModelFixture } from "./browser-codex.mjs";
+import {exerciseUiTree} from './browser-ui-tree.mjs';
 
 // Run explicitly from a host with Docker and Chrome. The test owns the container and its data.
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -678,6 +679,10 @@ acceptance: try {
   const inContainer = (...args) => docker("exec",runId,...args);
   const background = (...args) => docker("exec","-d",runId,...args);
   const call = (node,method,data)=>rpc(admin,"call",{node,method,data});
+  if (process.argv.includes('--ui-tree')) {
+    await exerciseUiTree(admin,inContainer);
+    break acceptance;
+  }
   if (process.argv.includes('--memberships')) {
     await checkMemberships(browser, admin, origin, inContainer, call);
     break acceptance;

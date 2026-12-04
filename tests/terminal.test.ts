@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { readlinkSync } from 'node:fs';
+import { mkdirSync, readlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocket } from 'ws';
 import { Store } from '../src/store.ts';
 import { attachTerminals } from '../src/terminal.ts';
+import { sandboxPrivateTmp } from '../src/sandbox.ts';
 
 test('terminal upgrade checks origin, host and session; Linux bridge provides a controlling PTY', {timeout: 10000}, async () => {
   const db = new DatabaseSync(':memory:');
@@ -152,4 +153,37 @@ test('terminal upgrade checks origin, host and session; Linux bridge provides a 
     await new Promise(resolve => server.close(resolve));
     db.close();
   }
+});
+
+test('sandboxed admin terminal launches from the directory selected in Files', {
+  timeout:30000,skip:process.env.PAPPAI_TEST_BWRAP!=='1',
+}, async t => {
+  const db=new DatabaseSync(':memory:');
+  const store=new Store(db);
+  const admin=store.ensureAdmin('file-terminal@example.test');
+  const server=createServer();
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const origin=new URL('http://127.0.0.1:'+server.address().port);
+  const terminals=attachTerminals(server,origin,store,()=>admin.id);
+  t.after(async()=>{ await terminals.close(); server.close(); db.close(); });
+  const folder='pappai terminal cwd test';
+  const tmp=sandboxPrivateTmp(admin.id);
+  mkdirSync(tmp+'/'+folder,{recursive:true});
+  writeFileSync(tmp+'/'+folder+'/input','working input');
+  const ws=new WebSocket('ws://'+origin.host+'/api/ws/terminal?start=manual&sandbox=1',{headers:{origin:origin.origin}});
+  const closed=once(ws,'close');
+  const messages:{started?:boolean;sandboxed?:boolean;exitCode?:number}[]=[];
+  const output:string[]=[];
+  ws.on('message',(data,binary)=>{
+    if (binary) { output.push(data.toString()); ws.send(JSON.stringify({rendered:data.length})); }
+    else messages.push(JSON.parse(data.toString()));
+  });
+  await once(ws,'open');
+  ws.send(JSON.stringify({cwd:'/tmp/'+folder,argv:['/bin/sh','-c','pwd && cat input']}));
+  await closed;
+  assert.equal(messages[0].started,true,JSON.stringify(messages));
+  assert.equal(messages[0].sandboxed,true);
+  assert.match(output.join(''),/\/tmp\/pappai terminal cwd test\r?\nworking input/);
+  assert.equal(messages.at(-1).exitCode,0);
 });

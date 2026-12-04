@@ -14,12 +14,12 @@ export function stdioPath(path:unknown):string {
 }
 
 export async function prepareStdioFiles(store:Pick<Store,'fileSnapshot'>,actor:string,inputPath:string|undefined,outputPath:string|undefined,
-    choose:(path:string)=>Promise<OutputChoice>,authorize=()=>{}):Promise<StdioFiles> {
+    choose:(path:string)=>Promise<OutputChoice>,authorize=()=>{},forceSandbox=false):Promise<StdioFiles> {
   let input:number|undefined, output:number|undefined;
   let privateTmp:boolean|undefined;
   function view() {
     authorize();
-    const snapshot=store.fileSnapshot(actor);
+    const snapshot=store.fileSnapshot(actor,undefined,undefined,forceSandbox);
     for (const [path,write] of [[inputPath,false],[outputPath,true]] as const) {
       if (path && (!snapshot.allows(stdioPath(path),write) || /^\/(?:dev|proc|run|sys)(?:\/|$)/.test(path)))
         throw Error(write?'Output file access denied':'Input file access denied');

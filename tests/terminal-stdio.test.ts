@@ -1,8 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {closeSync,linkSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {closeSync,linkSync,mkdtempSync,readFileSync,rmSync,unlinkSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {prepareStdioFiles} from '../src/terminal-files.ts';
+import {sandboxPrivateTmp} from '../src/sandbox.ts';
 
 test('terminal redirects use USER rights, preserve input on aliasing and confirm existing output', {skip:process.platform!=='linux'}, async () => {
   const dir=mkdtempSync(tmpdir()+'/pappai-stdio-');
@@ -28,4 +29,20 @@ test('terminal redirects use USER rights, preserve input on aliasing and confirm
     writeFileSync(replace.output!,'replacement');closeSync(replace.output!);
     assert.equal(readFileSync(output,'utf8'),'replacement');
   } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+test('sandboxed admin terminal uses the private tmp file selected in Files', {skip:process.platform!=='linux'}, async () => {
+  const tmp=sandboxPrivateTmp('terminal-stdio-admin');
+  const filename='selected-input';
+  const store={fileSnapshot:(_actor:string,_context:unknown,_parent:unknown,forceSandbox?:boolean)=>({
+    sandbox:forceSandbox ? {read:[],write:[],network:false} : null,
+    allows:()=>true,
+  })} as Parameters<typeof prepareStdioFiles>[0];
+  writeFileSync(tmp+'/'+filename,'private data');
+  try {
+    const files=await prepareStdioFiles(store,'terminal-stdio-admin','/tmp/'+filename,undefined,
+      async()=>{throw Error('Unexpected output confirmation');},undefined,true);
+    try {assert.equal(readFileSync(files.input!,'utf8'),'private data');}
+    finally {closeSync(files.input!);}
+  } finally {unlinkSync(tmp+'/'+filename);}
 });
