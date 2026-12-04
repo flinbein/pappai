@@ -172,8 +172,9 @@ def run():
                         if sink is not None:
                             keys.extend(data)
                     elif use_pty and kind == 2 and sink is not None:
-                        rows, cols = struct.unpack('!HH', data)
-                        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+                        if len(data) == 4:
+                            data += bytes(4)
+                        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', *struct.unpack('!HHHH', data)))
                     elif not use_pty and kind == 3 and size == 0:
                         eof = True
                     elif kind != 2 or not use_pty:

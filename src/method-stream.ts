@@ -2,6 +2,20 @@ import { EventEmitter } from 'node:events';
 import { PassThrough, type Writable, type Readable } from 'node:stream';
 
 export type StreamMode = 'terminal'|'pipe';
+export function encodeTerminalSize(cols:number,rows:number,pixelWidth=0,pixelHeight=0) {
+  if (![cols,rows].every(n=>Number.isInteger(n)&&n>=1&&n<=1000) ||
+      ![pixelWidth,pixelHeight].every(n=>Number.isInteger(n)&&n>=0&&n<=65535) ||
+      Boolean(pixelWidth)!==Boolean(pixelHeight)) throw Error('Invalid dimensions');
+  const size=Buffer.alloc(pixelWidth ? 8 : 4);
+  size.writeUInt16BE(rows,0);
+  size.writeUInt16BE(cols,2);
+  if (pixelWidth) {
+    size.writeUInt16BE(pixelWidth,4);
+    size.writeUInt16BE(pixelHeight,6);
+  }
+  return size;
+}
+
 export function packet(kind:number,data:Buffer) {
   const header=Buffer.alloc(5);
   header[0]=kind;
@@ -40,16 +54,18 @@ export class MethodStream extends EventEmitter {
   sandboxed=true;
   result?:number;
   private validate:()=>void;
+  private size:Buffer;
   constructor(mode:StreamMode,cols:number,rows:number,validate:()=>void) {
     super();
     this.mode=mode; this.cols=cols; this.rows=rows; this.validate=validate;
+    this.size=encodeTerminalSize(cols,rows);
     for (const stream of [this.input,this.output]) stream.on('error',()=>{});
   }
   check() { this.life.signal.throwIfAborted(); this.validate(); }
   term() { return {cols:this.cols,rows:this.rows,stdin:this.mode==='terminal',stdout:this.mode==='terminal',stderr:this.mode==='terminal'}; }
-  resize(cols:number,rows:number) {
+  resize(cols:number,rows:number,pixelWidth?:number,pixelHeight?:number) {
     this.check();
-    if (![cols,rows].every(n=>Number.isInteger(n)&&n>=1&&n<=1000)) throw Error('Invalid dimensions');
+    this.size=encodeTerminalSize(cols,rows,pixelWidth,pixelHeight);
     this.cols=cols; this.rows=rows; this.emit('resize',this.term());
   }
   accept(program:string) {
@@ -74,8 +90,7 @@ export class MethodStream extends EventEmitter {
   async bridge(source:Readable,sink:Writable,publicProgram?:string) {
     const resize=()=>{
       if (this.mode!=='terminal' || sink.destroyed) return;
-      const dimensions=Buffer.alloc(4); dimensions.writeUInt16BE(this.rows); dimensions.writeUInt16BE(this.cols,2);
-      sink.write(packet(2,dimensions));
+      sink.write(packet(2,this.size));
     };
     this.on('resize',resize);
     const pump=async()=>{

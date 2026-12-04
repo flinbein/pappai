@@ -6,7 +6,8 @@ COPY src/proxy-events/*.mjs ./
 
 FROM node:24-alpine
 WORKDIR /opt/pappai
-RUN apk add --no-cache bubblewrap git jq nano python3
+RUN apk add --no-cache bubblewrap git jq nano python3 \
+    && ln -s xterm-256color /etc/terminfo/x/xterm-sixel
 COPY package*.json ./
 RUN npm ci --omit=dev --ignore-scripts
 COPY src ./src

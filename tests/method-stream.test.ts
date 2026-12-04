@@ -138,8 +138,15 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import type {AddressInfo} from 'node:net';
 import {WebSocket,WebSocketServer} from 'ws';
-import {MethodStream,packet,writeBytes} from '../src/method-stream.ts';
+import {encodeTerminalSize,MethodStream,packet,writeBytes} from '../src/method-stream.ts';
 import {streamHttp} from '../src/stream-http.ts';
+
+test('terminal resize frames carry pixel geometry and preserve text-only clients', () => {
+  assert.deepEqual([...encodeTerminalSize(80,24)], [0,24,0,80]);
+  assert.deepEqual([...encodeTerminalSize(80,24,800,480)], [0,24,0,80,3,32,1,224]);
+  assert.throws(() => encodeTerminalSize(80,24,800,0), /dimensions/);
+  assert.throws(() => encodeTerminalSize(80,24,65536,480), /dimensions/);
+});
 
 test('WebSocket-owned HTTP channels transfer raw bytes once and reject a foreign session', {timeout:10000}, async t=>{
   const origin=new URL('http://localhost');

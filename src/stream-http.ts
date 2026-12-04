@@ -110,7 +110,7 @@ export function streamHttp(user:(req:IncomingMessage,touch?:boolean,session?:str
           pending-=msg.rendered;binding.attach.emit('change');
         } else if (msg.stop===true && stoppable) {send({exitCode:130});stream.cancel();}
         else if (msg.eof===true && stdin==='keyboard') stream.endInput();
-        else stream.resize(msg.cols,msg.rows);
+        else stream.resize(msg.cols,msg.rows,msg.pixelWidth,msg.pixelHeight);
       } catch {ws.close(1008,'Invalid stream control');}
     });
     ws.once('close',()=>{stream.cancel();binding.attach.emit('change');});
