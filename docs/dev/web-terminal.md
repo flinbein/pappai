@@ -18,7 +18,7 @@ The web client opens `/api/ws/terminal?start=manual` and sends the command in `a
 
 Binary messages carry PTY bytes in both directions. Client text messages set the terminal size or acknowledge the number of bytes xterm.js has rendered. The controller can pause PTY reads while waiting for acknowledgement. The server keeps no terminal history.
 
-A manual sandboxed command may send an absolute normalized `cwd`. The controller checks the requested path against the USER's file view before launch and the bridge changes directory inside the sandbox. An unavailable working directory fails startup. When `cwd` is omitted, the normal shell startup directory still applies.
+A manual command may send an absolute normalized `cwd`. The sandbox checks the USER's file permissions before the bridge changes directory. Selecting `/workspace` makes that directory available in the synthetic root even without a mount grant. It exposes only mounted paths authorized for the USER. An unavailable working directory fails startup. When `cwd` is omitted, the normal shell startup directory still applies.
 
 The controller launches a Python bridge that uses `pty.fork()`. In sandboxed mode, the bridge creates the controlling PTY **inside** the new PID namespace after bubblewrap setup. The bridge runs as PID 1 and reaps children. On disconnect, the controller sends SIGKILL to bubblewrap, and `--die-with-parent` tears down the namespace. In direct mode the bridge terminates its shell and closes the PTY. Startup errors appear in the affected tab.
 

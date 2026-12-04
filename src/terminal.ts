@@ -43,7 +43,7 @@ export type TerminalHooks = {
   rpc(actor: string, method: string, params: any, view: TerminalView, signal: AbortSignal, ctx?:PermissionContext,
     onCallAllocated?:(callId:string)=>void): Promise<any>;
 };
-type Command = {command?: string; argv?: string[]; env?: Record<string,string>; cwd?:string};
+type Command = {command?: string; argv?: string[]; env?: Record<string,string>; cwd?:string; fileView?:'sandbox'};
 type Run = {argv:string[]; cwd:string; withRpc:boolean; tty:boolean; appCommand?:boolean; caller?:string; reportStdinClosed?:boolean; env?:Record<string,string>};
 type TerminalProcess = {child: ChildProcess; sandboxed: boolean};
 type TerminalContext = {
@@ -86,6 +86,8 @@ function checkAdminRuntime(store:Store) {
 }
 
 function checkCommand(command: Command, caller?:string) {
+  if (command.fileView !== undefined && (command.fileView !== 'sandbox' || !command.argv))
+    throw Error('Invalid terminal file view');
   if (command.cwd !== undefined && (typeof command.cwd !== 'string' || !posix.isAbsolute(command.cwd) ||
       command.cwd.includes('\0') || posix.normalize(command.cwd) !== command.cwd ||
       command.cwd.length > 4096 || command.cwd.length > 1 && command.cwd.endsWith('/')))
@@ -483,7 +485,8 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
       fileLevel([], path) >= (write ? 2 : 1);
   }
   const sandbox = view.sandbox;
-  if (command.cwd !== undefined && (!sandbox || command.cwd !== '/' && !view.allows(command.cwd)))
+  const workspaceCwd = !!sandbox && command.cwd === '/workspace';
+  if (command.cwd !== undefined && sandbox && !workspaceCwd && command.cwd !== '/' && !view.allows(command.cwd))
     throw Error('Terminal working directory is unavailable');
   if (codex && (codex.admin ? sandbox || forceSandbox || context.mounted?.sandbox : !sandbox))
     throw Error('Codex terminal isolation changed');
@@ -494,7 +497,7 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
     throw Error('Codex working directory is unavailable');
   const cwd = sandbox ? '/tmp' : '/root';
   const env = {TERM: 'xterm-256color', HOME: cwd, LANG: 'C.UTF-8', PATH: '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'};
-  const settings = {cwd, command: '/usr/bin/python3', env};
+  const settings = {cwd:workspaceCwd ? '/workspace' : cwd, command: '/usr/bin/python3', env};
   const args = ['-I', '-c', bridge];
   const fds: number[] = [];
   const setupFds:number[] = [];
@@ -554,6 +557,7 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
     const childFds = [...fds,...(view.sharedCwd ? [view.sharedCwd.fd] : [])];
     const verifyMounts: {path:string; mode:string; inode?:string; dev?:string}[] = [];
     const options = sandbox && terminalSandboxArgs({appId: actor, sandbox, settings}, {
+      syntheticCwd:workspaceCwd,
       socket: broker?.path, modelSocket:codex?.socket, codexHome, files: fds.length, scratch: view.scratch,
       privateTmp:view.privateTmp,sharedCwd:view.sharedCwd?.path,
       sources:view.mountSources = new Map(),parentSources:context.mounted?.mountSources,setupFds,verifyMounts,
@@ -567,7 +571,16 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
     if (run?.appCommand && run.cwd!=='/' && !view.allows(run.cwd)) throw Error('APP working directory is unavailable');
     const home=Object.hasOwn(childEnv,'HOME') ? (childEnv as Record<string,string>).HOME : undefined;
     const initialHome=!action && !run && home && posix.isAbsolute(home) && view.allows(home) ? home : undefined;
-    const data = Buffer.from(JSON.stringify({...command, env: childEnv,
+    const {fileView,...launchCommand}=command;
+    if (fileView==='sandbox' && !sandbox) {
+      const privatePath=(path:string) => path==='/tmp' || path.startsWith('/tmp/') ? sandboxPrivateTmp(actor)+path.slice(4) : path;
+      if (launchCommand.cwd) launchCommand.cwd=privatePath(launchCommand.cwd);
+      if (launchCommand.argv?.[0]) {
+        const [program,...argv]=launchCommand.argv;
+        launchCommand.argv=[privatePath(program),...argv];
+      }
+    }
+    const data = Buffer.from(JSON.stringify({...launchCommand, env: childEnv,
       ...(command.cwd !== undefined ? {strictCwd:true,cwdError:'Terminal working directory is unavailable'} : initialHome && {cwd:initialHome}),
       ...(verifyMounts.length && {verifyMounts}),
       ...(pipe && {tty:false,reportStdinClosed:true}),
@@ -785,7 +798,8 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
               if (choice!=='replace' && choice!=='append') throw Error('Invalid output file choice');
               return choice;
             };
-            const files=inputPath || outputPath ? await prepareStdioFiles(store,context.actor,inputPath,outputPath,choose,authorize,forceSandbox) : undefined;
+            const files=inputPath || outputPath ? await prepareStdioFiles(store,context.actor,inputPath,outputPath,choose,authorize,
+              forceSandbox || command.fileView==='sandbox') : undefined;
             let stream:MethodStream;
             try {stream=cli ? openStream(context,cli,cols,rows) : openCommandStream(context,command,cols,rows);}
             catch (error) {
@@ -805,15 +819,16 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
           if (closing || user(req) !== actor) return ws.terminate();
           let request;
           try { if (!binary) request = JSON.parse(raw.toString()); } catch {}
-          const {command, argv, env, cwd, cli, cols, rows, stdio} = request ?? {};
+          const {command, argv, env, cwd, fileView, cli, cols, rows, stdio} = request ?? {};
           try {
-            if (cli === undefined) checkCommand({command, argv, env, cwd});
-            else if (command !== undefined || argv !== undefined || env !== undefined || cwd !== undefined) throw Error('Invalid CLI action launch');
+            if (cli === undefined) checkCommand({command, argv, env, cwd, fileView});
+            else if (command !== undefined || argv !== undefined || env !== undefined || cwd !== undefined || fileView !== undefined)
+              throw Error('Invalid CLI action launch');
           } catch (error) { return rejectStart(ws, manual, (error as Error).message, 1008); }
           if ((cols !== undefined || rows !== undefined) && (!validDimension(cols) || !validDimension(rows))) {
             return rejectStart(ws, manual, 'Invalid terminal dimensions', 1008);
           }
-          void start({command, argv, env, cwd}, cli, cols, rows, stdio);
+          void start({command, argv, env, cwd, fileView}, cli, cols, rows, stdio);
         });
       } else {
         void start({argv: ['/bin/sh', '-i']});
