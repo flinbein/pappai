@@ -158,3 +158,15 @@ test('unrestricted browsers can explicitly use the same private temporary direct
   assert.equal(await (await fetch(base+'/tmp/'+name+'?sandbox=1')).text(),'private');
   assert.match(await (await fetch(base+'/tmp?sandbox=1')).text(),new RegExp(name+'\\?sandbox=1'));
 });
+
+test('sandbox listing marks a file with execute permission', {skip:process.env.PAPPAI_TEST_BWRAP!=='1'}, async t=>{
+  const db=new DatabaseSync(':memory:');
+  const service=createService({db,origin:'http://localhost'});
+  const admin=service.store.ensureAdmin('file-executable@example.test');
+  const dir=mkdtempSync('/workspace/pappai-executable-');
+  t.after(async()=>{ await service.close(); db.close(); rmSync(dir,{recursive:true,force:true}); });
+  writeFileSync(join(dir,'tool'),'#!/bin/sh\nexit 0\n',{mode:0o755});
+  writeFileSync(join(dir,'readme.sh'),'#!/bin/sh\nexit 0\n');
+  const result=await listUserFiles(service.store,admin.id,{path:dir,sandbox:true});
+  assert.deepEqual(result.entries,[{name:'readme.sh',type:'file'},{name:'tool',type:'file',executable:true}]);
+});
