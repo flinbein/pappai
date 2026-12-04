@@ -34,7 +34,7 @@ export type TerminalHooks = {
   watchStream?(check:()=>void):()=>void;
   track?(stream:MethodStream,node:string,method:string):void;
   watchStderr?(stream:MethodStream,node:string,executor?:string):void;
-  feature?(actor:string,node:string,method:string,input:unknown,mode:StreamMode,context?:PermissionContext,origin?:TerminalOrigin):'command'|'queue'|'profile'|'stderr'|'codexUser'|'codexAdmin';
+  feature?(actor:string,node:string,method:string,input:unknown,mode:StreamMode,context?:PermissionContext,origin?:TerminalOrigin,viaMcp?:boolean):'command'|'queue'|'profile'|'stderr'|'codexUser'|'codexAdmin';
   command?(node:string,method:string,parameters:{input:unknown;caller:string}):{argv:string[];env?:Record<string,string>;cwd?:string}|undefined;
   queue?(actor:string,node:string,method:string,input:unknown,stream:MethodStream,context?:PermissionContext,view?:TerminalView):Promise<unknown>;
   response?(worker:string,id:string):{stream:MethodStream;complete:(result:unknown,error?:Error)=>void};
@@ -47,6 +47,7 @@ type Command = {command?: string; argv?: string[]; env?: Record<string,string>; 
 type Run = {argv:string[]; cwd:string; withRpc:boolean; tty:boolean; appCommand?:boolean; caller?:string; reportStdinClosed?:boolean; env?:Record<string,string>};
 type TerminalProcess = {child: ChildProcess; sandboxed: boolean};
 type TerminalContext = {
+  viaMcp?: boolean;
   store: Store; actor: string; hooks?: TerminalHooks; authorized: () => boolean;
   signal: AbortSignal; forceSandbox: boolean; children: Set<Promise<void>>;
   origin?:TerminalOrigin;
@@ -144,7 +145,7 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number) 
       !validDimension(cols) || !validDimension(rows) || Buffer.byteLength(JSON.stringify(input))>10240) throw Error('Invalid stream call');
   if (context.depth>4 || context.budget.preparing+context.children.size>=16) throw Error('Too many terminal processes');
   const origin=context.forceSandbox ? 'sandbox' : context.origin;
-  const feature=()=>hooks.feature!(actor,node,method,input,mode,permissions,origin);
+  const feature=()=>hooks.feature!(actor,node,method,input,mode,permissions,origin,context.viaMcp);
   const kind=feature();
   const codex=kind==='codexUser' || kind==='codexAdmin';
   if (codex && context.scope) throw Error('Operation outside the CLI launch permissions');
@@ -195,6 +196,12 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number) 
           const argv=session.admin
             ? ['/usr/local/bin/node',session.bootstrap,session.binary,session.socket,actor]
             : ['/usr/local/bin/node','/run/pappai/cli/1','/run/pappai/cli/0','/run/pappai/model.sock'];
+          if (kind==='codexUser') {
+            running.forceSandbox=true;
+            // An unrestricted administrator has no narrower USER rules to inherit.
+            if (context.store.contextAdmin(actor,permissions))
+              running.permissions=context.store.restrict(actor,permissions,undefined,[{write:'/workspace',network:true}]);
+          }
           process=launch(running,{argv},cols,rows,undefined,undefined,session);
         } else if (kind==='profile') {
           const action=await hooks!.prepareCli(actor,node,method,input,stream.life.signal);
@@ -445,7 +452,7 @@ async function dispatch(context: TerminalContext, request: BrokerRequest, socket
     allows:(path:string,write=false)=>mounted.allows(path,write) && store.fileSnapshot(actor,permissions).allows(path,write)} : mounted;
   if (request.method==='mcp') {
     if (request.asNode!==undefined && store.get(actor)?.type!=='user') throw Error('Expected an active USER');
-    return localMcp({...context,permissions,mounted:view},socket,view);
+    return localMcp({...context,permissions,mounted:view,viaMcp:true},socket,view);
   }
   checkScope(context.scope,request.method,request.params);
   if (request.method==='response') return response({...context,permissions},request.params,socket);
@@ -540,6 +547,9 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
       }
     } else if (context.mounted?.privateTmp) view.privateTmp = context.mounted.privateTmp;
     if (codex && !codex.admin) {
+      // Clients opening a terminal without a parent sandbox get fresh scratch space.
+      if (context.viaMcp && !context.mounted?.sandbox)
+        view.privateTmp = ownedTmp = mkdtempSync('/run/pappai-run-');
       codexHome=mkdtempSync('/run/pappai-codex-home-');
       for (const file of [codex.binary,codex.bootstrap,codex.codeModeHost]) fds.push(openRegularFile(file,'read'));
     }
@@ -594,7 +604,7 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
     let child: ChildProcess;
     signal.throwIfAborted();
     if (!authorized()) throw Error('Terminal session expired');
-    if (sandbox?.write.length && store.get(actor)?.type==='user' && !store.isAdmin(actor)) {
+    if (sandbox?.write.length && store.get(actor)?.type==='user' && (codex || !store.isAdmin(actor))) {
       const mounts=userMounts.get(store) ?? new Set<TerminalView>();
       userMounts.set(store,mounts);
       mounts.add(view);
@@ -612,7 +622,16 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
       child.stdout!.resume();
       if (child.exitCode === null && child.signalCode === null) child.kill(sandbox ? 'SIGKILL' : 'SIGTERM');
     }
-    if (!sandbox && !codex && context.origin==='browser')
+    if (codex && !codex.admin) {
+      const snapshot=JSON.stringify(sandbox);
+      unwatchAdmin=hooks?.watchStream?.(()=>{
+        try {
+          if (authorized() && !context.mounted?.revoked &&
+              JSON.stringify(store.fileSnapshot(actor,context.permissions,context.mounted?.sandbox ?? undefined,true).sandbox)===snapshot) return;
+        } catch {}
+        stop();
+      });
+    } else if (!sandbox && !codex && context.origin==='browser')
       unwatchAdmin=hooks?.watchStream?.(()=>{
         try {if (authorized() && store.contextAdmin(actor,context.permissions)) return;} catch {}
         stop();
@@ -728,7 +747,7 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
     if (!current() || !hooks) throw Error('Inactive executor');
     const context:TerminalContext={store,actor,hooks,authorized:current,signal:localLife.signal,forceSandbox:false,
       children:localChildren,budget:localBudget,permissions,worker:permissions ? undefined : worker,depth:1,
-      origin:permissions?.some(layer=>layer.clientId) ? 'oauth' : 'executor'};
+      origin:permissions?.some(layer=>layer.clientId) ? 'oauth' : 'executor',viaMcp:true};
     return agentStreams.request(worker,method,params,()=>openStream(context,params,params.cols ?? 80,params.rows ?? 24),
       permissions ? 15*60_000 : 86400000,hooks.watchStream,requestSignal);
   }

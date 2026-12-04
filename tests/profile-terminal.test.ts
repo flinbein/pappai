@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {once} from 'node:events';
+import {request} from 'node:http';
 import {copyFileSync,existsSync,lstatSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -10,7 +11,10 @@ import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {promisify} from 'node:util';
 import {WebSocket} from 'ws';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {createService} from '../src/server.ts';
+import {sandboxPrivateTmp} from '../src/sandbox.ts';
 
 test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_000},async t=>{
   const linux=process.platform==='linux' && process.env.PAPPAI_TEST_BWRAP==='1';
@@ -38,22 +42,31 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
     run:{type:'process',settings:{command:'/bin/true',cwd:'/tmp',features:{}}},executors:{mode:'oneShot'},
   }}).id;
   for (const id of [user,client,app]) store.setStatus(id,'working');
-  const feature=(actor:string,origin?:Parameters<typeof controller.streamFeature>[6])=>
-    controller.streamFeature(actor,profile,method,{},'terminal',undefined,origin);
+  const feature=(actor:string,origin?:Parameters<typeof controller.streamFeature>[6],input:unknown={},viaMcp=false)=>
+    controller.streamFeature(actor,profile,method,input,'terminal',undefined,origin,viaMcp);
   store.setStatus(profile,'stopped');
   assert.throws(()=>feature(admin,'browser'),/active USER session and PROFILE/);
   await call(profile,'$.lifecycle.start');
-  assert.equal(feature(admin,'browser'),'codexAdmin');
-  assert.throws(()=>feature(admin,'sandbox'),/unavailable from a sandbox/);
-  assert.throws(()=>feature(admin,'oauth'),/active USER session/);
+  assert.equal(feature(admin,'browser',{asAdministrator:true}),'codexAdmin');
+  assert.equal(feature(admin,'administrator',{asAdministrator:true}),'codexAdmin');
+  for (const origin of ['browser','administrator','oauth','sandbox'] as const) {
+    assert.throws(()=>feature(admin,origin,{asAdministrator:true},true),/unavailable through MCP/);
+  }
+  assert.throws(()=>feature(admin,'sandbox',{asAdministrator:true}),/unavailable from a sandbox/);
+  assert.throws(()=>feature(admin,'browser'),/scope/);
   assert.throws(()=>feature(admin),/active USER session/);
-  assert.throws(()=>controller.streamFeature(admin,profile,method,{},'terminal',[{clientId:client,subjects:[]}],'administrator'),/active USER session/);
+  assert.throws(()=>controller.streamFeature(admin,profile,method,{asAdministrator:true},'terminal',[{clientId:client,subjects:[]}],'administrator'),/unavailable through MCP/);
   assert.throws(()=>feature('~','administrator'),/active USER session/);
   assert.throws(()=>feature(app,'executor'),/active USER session/);
   assert.throws(()=>feature(user,'browser'),/scope/);
-  await call(profile,'$.profile.scope.set',{scope:[user]});
+  await call(profile,'$.profile.scope.set',{scope:[user,admin]});
   assert.equal(feature(user,'sandbox'),'codexUser');
-  assert.throws(()=>controller.streamFeature(user,profile,method,{user:admin},'terminal',undefined,'browser'),/empty terminal input/);
+  assert.equal(feature(admin,'oauth',{},true),'codexUser');
+  assert.equal(feature(admin,'browser',{asAdministrator:false}),'codexUser');
+  assert.equal(controller.streamFeature(admin,profile,method,{},'terminal',[{clientId:client,subjects:[]}],'oauth',true),'codexUser');
+  assert.throws(()=>feature(user,'browser',{asAdministrator:true}),/Administrator privileges required/);
+  assert.throws(()=>feature(user,'browser',{asAdministrator:'true'}),/Invalid Codex terminal input/);
+  assert.throws(()=>feature(user,'browser',{user:admin}),/Invalid Codex terminal input/);
   await assert.rejects(service.runner.prepareCli(admin,profile,method,{}),/USER launch context/);
   if (!linux) return;
 
@@ -79,7 +92,8 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
     });
     const done=once(ws,'close');
     await once(ws,'open');
-    ws.send(JSON.stringify(nested ? {argv:['pappai','cli',profile,method]} : {cli:{node:profile,method}}));
+    const input=id===admin ? {asAdministrator:true} : {};
+    ws.send(JSON.stringify(nested ? {argv:['pappai','cli',profile,method,JSON.stringify(input)]} : {cli:{node:profile,method,input}}));
     return {ws,controls,done,output:()=>output};
   };
   async function waitFor(check:()=>boolean,diagnostic=()=> '') {
@@ -98,6 +112,58 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
   const finish=async(session:Awaited<ReturnType<typeof ready>>)=>{
     session.ws.send(Buffer.from('\n'));await session.done;
   };
+  const marker=join(sandboxPrivateTmp(admin),'terminal-parent-marker');
+  writeFileSync(marker,'fixture');
+  t.after(()=>rmSync(marker,{force:true}));
+  type McpTool = (name:string,args:Record<string,unknown>)=>Promise<{isError?:boolean;content:{text:string}[]}>;
+  async function checkMcp(tool:McpTool) {
+    const args={node:profile,method,mode:'terminal'};
+    const blocked=await tool('pappai_stream_open',{...args,input:{asAdministrator:true}});
+    assert.ok(blocked.isError);
+    assert.match(blocked.content[0].text,/unavailable through MCP/);
+    const opened=await tool('pappai_stream_open',{...args,input:{asAdministrator:false}});
+    assert.ok(!opened.isError,opened.content[0].text);
+    const {id}=JSON.parse(opened.content[0].text);
+    let output='';
+    while (!output.includes('\n')) {
+      const read=await tool('pappai_stream_read',{id});
+      assert.ok(!read.isError,read.content[0].text);
+      const {channel,data}=JSON.parse(read.content[0].text);
+      assert.equal(channel,'stdout',data && Buffer.from(data,'base64').toString());
+      output+=Buffer.from(data,'base64').toString();
+    }
+    assert.match(output,/READY /);
+    assert.match(output,/"privateTree":false/);
+    assert.match(output,/"adminRpc":false/);
+    assert.match(output,/"parentTemp":false/);
+    const cancelled=await tool('pappai_stream_cancel',{id});
+    assert.ok(!cancelled.isError,cancelled.content[0].text);
+  }
+  const local=new Client({name:'PROFILE terminal test',version:'1'});
+  await local.connect(new StdioClientTransport({command:'/usr/local/bin/pappai',args:['-u',admin,'mcp'],stderr:'pipe'}));
+  try {await checkMcp((name,args)=>local.callTool({name,arguments:args}) as ReturnType<McpTool>);}
+  finally {await local.close();}
+  const {port}=service.server.address() as {port:number};
+  const mcpRequest=async(method:string,headers:Record<string,string>,body?:unknown)=>{
+    const req=request({hostname:'127.0.0.1',port,path:'/api/mcp',method,headers:{host:'localhost',...headers}});
+    const reply=once(req,'response');
+    req.end(body===undefined ? undefined : JSON.stringify(body));
+    const [res]=await reply;
+    const chunks:Buffer[]=[];
+    for await(const chunk of res) chunks.push(chunk);
+    return {status:res.statusCode,text:Buffer.concat(chunks).toString()};
+  };
+  assert.equal((await mcpRequest('GET',{})).status,401);
+  const token=Buffer.alloc(32,7).toString('base64url');
+  db.prepare('INSERT INTO mcp_tokens VALUES(?,?,?,?,?)').run(createHash('sha256').update(token).digest('hex'),
+    'access','test-program',client,Date.now()+60_000);
+  await checkMcp(async(name,args)=>{
+    const response=await mcpRequest('POST',
+      {authorization:'Bearer '+token,'content-type':'application/json',accept:'application/json, text/event-stream'},
+      {jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}});
+    assert.equal(response.status,200);
+    return JSON.parse(response.text).result;
+  });
   for (const nested of [false,true]) {
     const a=await ready(admin,nested);assert.equal(a.state.cwd,'/workspace');await finish(a);
     const u=await ready(user,nested);assert.equal(u.state.cwd,'/tmp');await finish(u);
@@ -106,12 +172,13 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
   assert.match(forced.controls[0].error,/unavailable from a sandbox/);
   const exec=promisify(execFile);
   for (const id of [user,admin]) {
-    const result=await exec('/bin/sh',['-c','printf "\\n" | pappai -u "$1" cli "$2" "$3"','terminal-test',id,profile,method]);
+    const result=await exec('/bin/sh',['-c','printf "\\n" | pappai -u "$1" cli "$2" "$3" "$4"','terminal-test',id,profile,method,
+      JSON.stringify(id===admin ? {asAdministrator:true} : {})]);
     assert.match(result.stdout,new RegExp('"id":"'+id+'"'));
   }
   await assert.rejects(exec('pappai',['cli',profile,method]),/active USER session/);
   await assert.rejects(exec('pappai',['-u',app,'cli',profile,method]),/active USER session/);
-  await assert.rejects(exec('pappai',['-u',admin,'--with-rpc','run','pappai','cli',profile,method]),/unavailable from a sandbox/);
+  await assert.rejects(exec('pappai',['-u',admin,'--with-rpc','run','pappai','cli',profile,method,'{"asAdministrator":true}']),/unavailable from a sandbox/);
   await call(user,'$.user.env.set',{key:'HOME',value:home});
   const unavailable=await start(user);await unavailable.done;
   assert.match(unavailable.controls[0].error,/working directory is unavailable/);

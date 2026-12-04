@@ -218,6 +218,7 @@ export async function exerciseProfileTerminal(page, profile, administrator=false
   try {
     await start.waitFor({timeout:20000});
     assert.equal(await start.textContent(),'Start');
+    if (administrator) await page.getByRole('checkbox',{name:'Run as administrator'}).check();
     await start.click();
   } catch(error) {
     throw Error('PROFILE launch form '+page.url()+' '+(await page.locator('body').innerText()).slice(-3000),{cause:error});
