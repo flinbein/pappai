@@ -24,9 +24,11 @@ The USER needs method permissions for `codex.authorize`, `codex.setup` and `code
 
 Open an enabled PROFILE, select **codex.terminal** and press **Start**. From an existing USER terminal, run `pappai cli PROFILE_ID codex.terminal`. Replace `codex` with the installation name when using a named runner. The PROFILE supplies the model account. The built-in pappai MCP tools act as the USER who opened the terminal. Ask Codex to use `pappai_me` to check its identity or `pappai_discover` to list visible nodes.
 
-From the controller's administrative shell, use `pappai -u ADMIN_USER_ID cli PROFILE_ID codex.terminal` to select the administrator's USER identity.
+For full container access, an unrestricted administrator can set **Run as administrator** in the panel method input or run `pappai -u ADMIN_USER_ID cli PROFILE_ID codex.terminal '{"asAdministrator":true}'` in the controller's administrative shell.
 
-A USER needs a permit for this method and must match the PROFILE scope. Add the USER in **Profile settings**. Their shell and MCP run in the USER sandbox, starting in the USER's configured `HOME` or private `/tmp` if unset. The runner handles model credentials outside that sandbox. An administrator starting the method from the panel gets an unrestricted Codex terminal in `/workspace` with `--no-daemon --yolo`. Administrators bypass the scope check. OAuth clients cannot open this method.
+The default launch requires a method permit and a match in the PROFILE scope, including for administrators. Add the USER in **Profile settings**. The terminal starts in the USER's configured `HOME` or private `/tmp` if unset. MCP clients can open this mode with `pappai_stream_open`. The client and parent terminal restrictions apply to the child session. An unrestricted administrator opening the default mode starts in a sandbox with workspace file access and no administrative RPC. With `asAdministrator: true`, the terminal starts in `/workspace` with `--no-daemon --yolo` and bypasses PROFILE scope. Every MCP entry point rejects that option.
+
+The terminal can use Codex's built-in image generator when the model and PROFILE account support it. Image requests use the PROFILE account, including when the sandbox disables network access for shell commands. Copy any output you want to keep into a permitted workspace directory before closing the session.
 
 In Codex 0.172.0, press **Enter** on **Open restricted** at the administrator's startup prompt. This keeps project settings in the shared `/workspace` disabled. Codex then shows **YOLO mode**, and the pappai MCP is available. The controller checks that restricted users cannot write to the system files used to launch the administrative terminal.
 

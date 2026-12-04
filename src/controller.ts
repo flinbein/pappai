@@ -572,7 +572,7 @@ export class Controller {
   async call(actor:string,params:any,signal?:AbortSignal,callerView?:FileView,context?:PermissionContext):Promise<any> {
     return this.invoke(actor,params,signal,undefined,callerView,context);
   }
-  streamFeature(actor:string,node:string,method:string,input:unknown,mode:'terminal'|'pipe',context?:PermissionContext,origin?:TerminalOrigin) {
+  streamFeature(actor:string,node:string,method:string,input:unknown,mode:'terminal'|'pipe',context?:PermissionContext,origin?:TerminalOrigin,viaMcp=false) {
     if (!this.store.contextAllows(actor,context,node,'methods',method,input)) throw Error('Permission denied');
     const app=this.store.get(node);
     if (app?.type==='app' && ['$.app.manifest.template.setup','$.app.executors.stderr'].includes(method)) {
@@ -584,13 +584,18 @@ export class Controller {
     if (app?.type==='profile' && mode==='terminal' && this.hooks.profileCliFeatures?.().has(method)) {
       const [runner,feature,...tail]=method.split('.');
       if (feature!=='terminal' || tail.length || !this.hooks.isCodex?.(runner)) return 'profile';
-      if (!input || typeof input!=='object' || Array.isArray(input) || Object.keys(input).length)
-        throw Error('Expected an empty terminal input object');
+      if (!input || typeof input!=='object' || Array.isArray(input) ||
+          Object.keys(input).some(key=>key!=='asAdministrator') ||
+          ('asAdministrator' in input && typeof input.asAdministrator!=='boolean'))
+        throw Error('Invalid Codex terminal input');
       if (app.status!=='working' || this.store.get(actor)?.type!=='user' ||
-          !origin || origin==='oauth' || origin==='executor' || context?.some(layer=>layer.clientId))
+          !origin || origin==='executor')
         throw Error('Codex terminal requires an active USER session and PROFILE');
-      if (this.store.contextAdmin(actor,context)) {
+      if ('asAdministrator' in input && input.asAdministrator) {
+        if (viaMcp || origin==='oauth' || context?.some(layer=>layer.clientId))
+          throw Error('Administrative Codex terminal unavailable through MCP');
         if (origin!=='browser' && origin!=='administrator') throw Error('Administrative terminal unavailable from a sandbox');
+        if (!this.store.contextAdmin(actor,context)) throw Error('Administrator privileges required');
         return 'codexAdmin';
       }
       if (!this.store.selects(node,actor,app.scope ?? [],'user')) throw Error('PROFILE scope does not permit this USER');

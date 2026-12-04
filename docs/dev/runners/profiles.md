@@ -10,7 +10,7 @@ An APP stores an optional profile ID in its own settings. The manifest selects t
 
 ## Who can use a connection
 
-A profile's `scope` defaults to `[]`. It selects APPs using the standard [selector rules](../../permissions.md). The Codex terminal method also checks these selectors against the calling USER. An administrator may open an enabled PROFILE outside their scope. A method permit is required in both cases. Existing broad selectors can match USERs as well as APPs. Access covers every connection in the profile, including ones added later. Create a separate PROFILE for connections with a different audience.
+A profile's `scope` defaults to `[]`. It selects APPs using the standard [selector rules](../../permissions.md). The sandboxed Codex terminal also checks these selectors against the calling USER. An unrestricted administrator can bypass scope by setting `asAdministrator: true` from the web panel or administrative CLI. A method permit is required in both modes. Existing broad selectors can match USERs as well as APPs. Access covers every connection in the profile, including ones added later. Create a separate PROFILE for connections with a different audience.
 
 For example, `["!support-agents/**", "support/**"]` allows descendants of the TEAM with ID `support`, except descendants of `support-agents`. A list of two exact IDs allows two APPs from different TEAMs to use one personal profile. The controller checks the APP's own ID. The membership of the USER who created the APP or called its method does not carry over to the APP.
 

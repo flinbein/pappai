@@ -56,7 +56,7 @@ export const user = {
 };
 export const profile = {
   '$.profile': document('Manage an authorization profile and its scope.', 'Use scope to select consumers and $.lifecycle to enable or disable this PROFILE. Configure an installed runner’s credentials using the features it publishes on the PROFILE.', '2'),
-  '$.profile.scope': document('Select APPs and terminal users eligible to use this profile.', 'Selectors are evaluated from this PROFILE against the consuming APP or the USER opening a Codex terminal. The profile must be working. Administrators may open the terminal outside their scope. The terminal also requires a method permit.'),
+  '$.profile.scope': document('Select APPs and terminal users eligible to use this profile.', 'Selectors are evaluated from this PROFILE against the consuming APP or the USER opening a Codex terminal. The profile must be working. Only an explicit administrator launch bypasses scope. The terminal also requires a method permit.'),
   '$.profile.scope.get': method('Read the ordered scope selectors.', 'Returns {"scope":[...]}. For example, ["team-id/&"] selects explicit members of that team. Use $.lifecycle.get to check whether the profile is working.', empty, object({scope})),
-  '$.profile.scope.set': method('Replace the profile’s scope and recheck its use.', 'Supply the complete ordered selector array, for example {"scope":["team-id/&"]}. The controller stops affected APP executors and closes terminals of non-administrator USERs who fall outside scope. An empty array revokes scope for every APP and non-administrator USER.', object({scope}), empty),
+  '$.profile.scope.set': method('Replace the profile’s scope and recheck its use.', 'Supply the complete ordered selector array. The controller stops affected APP executors and closes sandboxed terminals that fall outside scope. An empty array revokes scope for all APPs and sandboxed terminals.', object({scope}), empty),
 };
