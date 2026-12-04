@@ -12,6 +12,8 @@ A node can advertise an interactive action in its help with `type:"method"` and 
 
 Press **Escape** while a finished terminal has focus to close it. In copy mode, **Escape** closes the copy controls first.
 
+Use **Run again** beside **×** or in a finished session’s context menu to repeat its original command or method in the same tab. The previous output and a separator remain in scrollback. Press **Ctrl+Enter**, or **⌘+Enter** on macOS, while the finished terminal has focus. Repeat runs use the original arguments, working directory, and stdio routing. The launch settings are kept in browser memory for the session, and existing server output files still require confirmation.
+
 Run `pappai me` to see the calling node's ID, parent ID, type and name. A sandboxed shell acts as the signed-in USER. An unrestricted root shell acts as the workspace (`~`), including when opened from the web. In that shell, `pappai -u NODE_ID me` selects a working USER, APP or TEAM for one command. Use `pappai -r NODE_ID discover` to narrow visibility while keeping the caller identity. A sandbox cannot select another identity.
 
 `pappai discover` lists visible nodes and `pappai help --doc NODE_ID` displays their help. Use `pappai call NODE_ID METHOD '{}'` to call a method and `pappai cli NODE_ID FEATURE` for an interactive action. An action can have narrower RPC access than its caller. [Command reference](dev/terminal-cli.md)
