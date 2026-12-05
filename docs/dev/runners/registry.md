@@ -48,6 +48,22 @@ Newly registered hosts receive `PAPPAI_RUNNER_NAME` and `PAPPAI_RUNNER_DIR`. Wit
 
 Legacy registrations still receive their saved administrative configuration in `PAPPAI_RUNNER_CONFIG`. The host announces relative PROFILE method names in a `profileMethods` message. The controller prefixes them with the registered runner name, checks permits and sends `profileCall` to the same host. A `profileRead` with an open call ID and a path requests up to 1 MiB from the caller's filesystem view. A `profileFile` reply carries the contents as base64 over IPC. Completion, cancellation, timeout or loss of the host ends the right to read again. [External runner example](codex.md)
 
+## PROFILE documentation
+
+Publish `profileDocuments` and `profileMethodDocs` in `runnerReady.payload`.
+Both dictionaries use names relative to the registered installation name. In
+`profileDocuments`, the empty key names the installation itself and `mcp`
+names its MCP group. A document has a `version`, a `description` and optional
+Markdown in `doc`. Nested names appear under the nearest matching document in
+PROFILE help.
+
+Each entry in `profileMethodDocs` uses `type: "method"`, `version`,
+`description`, optional Markdown `doc` and optional `schema.input` and
+`schema.output`. The corresponding name must still be announced in
+`profileMethods` for the controller to advertise and route the method.
+The runner remains responsible for validating the call and its result.
+Older runners can continue announcing method names alone.
+
 ## Interactive PROFILE features
 
 Add a `profileTerminalMethods` dictionary to the managed host's `runnerReady.payload`. Each local feature declares a description, optional version (defaults to `"1"`), optional `doc` and optional `schema.input`. The latter validates the launch input, e.g. `{"args":["report"],"env":{"FORMAT":"json"}}`. Unspecified fields are omitted. Expose distinct names for methods and CLI features. The ordinary method takes precedence in case of a collision.

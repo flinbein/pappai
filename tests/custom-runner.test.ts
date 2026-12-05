@@ -104,7 +104,9 @@ test('registered profile host reads an input through the actual caller file view
         ...(msg.error ? {error:msg.error} : {result:{bytes:Buffer.from(msg.content,'base64').length}})}});
     });
     process.send({type:'profileMethods',payload:{methods:['check']}});
-    process.send({type:'runnerReady',payload:{runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},}});
+    const profileDocuments={'':{description:'Runner profile',doc:'Runner overview',version:'1'},storage:{description:'Stored records',version:'1'}};
+    const profileMethodDocs={check:{type:'method',version:'1',description:'Read the fixture',doc:'Provide a readable file.',schema:{input:{type:'object',properties:{file:{type:'string'}},required:['file'],additionalProperties:false},output:{type:'object',properties:{bytes:{type:'integer'}},required:['bytes'],additionalProperties:false}}}};
+    process.send({type:'runnerReady',payload:{profileDocuments,profileMethodDocs,runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},}});
   `);
   const db=new DatabaseSync(':memory:');
   const service=createService({db,origin:'http://localhost',runnerRoot:dir});
@@ -115,7 +117,15 @@ test('registered profile host reads an input through the actual caller file view
   await call(admin.id,'~','$.runners.add',{name:'fixture',entrypoint});
   const {id}=await call(admin.id,'~','$.children.createProfile',{name:'profile'});
   assert.deepEqual(await call(admin.id,id,'fixture.check',{file}),{bytes:16});
-  assert.equal(controller.help(admin.id,{node:id})['fixture.check'].version,'1');
+  const summary=controller.help(admin.id,{node:id,doc:true});
+  assert.equal(summary.fixture?.doc,'Runner overview');
+  assert.deepEqual(summary.fixture?.provides,{documents:1,methods:1});
+  assert.equal(summary['fixture.check'],undefined);
+  const help=controller.help(admin.id,{node:id,features:'fixture.**',schema:true,doc:true});
+  assert.equal(help['fixture.storage']?.type,'document');
+  assert.equal(help['fixture.check']?.description,'Read the fixture');
+  assert.equal(help['fixture.check']?.doc,'Provide a readable file.');
+  assert.deepEqual(help['fixture.check']?.schema?.output?.required,['bytes']);
   const restricted=store.create('~','user',{name:'reader',email:'reader@example.test',permissions:[{node:id,methods:'fixture.check'}]});
   store.setStatus(restricted.id,'working');
   await assert.rejects(call(restricted.id,id,'fixture.check',{file}),/unavailable or access denied/);

@@ -48,7 +48,7 @@ export type ControllerHooks = {
   userStopped?:()=>void;
   profileCall?:(actor:string,profileId:string,method:string,data:any,callerWorkerId?:string,signal?:AbortSignal,timeoutMs?:number,callerView?:FileView,context?:PermissionContext,authorize?:()=>void)=>Promise<unknown>;
   profileCliFeatures?:()=>Map<string,{type:'method';terminal:true;version:string;description:string;doc?:string;schema?:{input?:unknown}}>;
-  profileFeatures?:()=>string[];
+  profileFeatures?:()=>Map<string,AdvertisedFeature>;
   workspaceFeatures?:()=>Map<string,{type:string;description:string;version:string;schema?:unknown}>;
   workspaceCall?:(actor:string,method:string,data:unknown,signal?:AbortSignal,timeoutMs?:number)=>Promise<unknown>;
   isCodex?:(name:string)=>boolean;
@@ -821,11 +821,9 @@ export class Controller {
     }
   }
   private profileCatalog() {
-    const entries = new Map<string,AdvertisedFeature>();
-    for (const name of this.hooks.profileFeatures?.() ?? [])
-      entries.set(name,{type:'method',version:'1',description:'Configure the registered runner on this profile.'});
+    const entries = new Map(this.hooks.profileFeatures?.());
     for (const [name, feature] of this.hooks.profileCliFeatures?.() ?? []) {
-      if (!entries.has(name)) entries.set(name,feature);
+      if (entries.get(name)?.type!=='method') entries.set(name,feature);
     }
     return entries;
   }
