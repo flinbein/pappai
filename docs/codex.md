@@ -20,6 +20,10 @@ pappai call PROFILE_ID codex.status '{}'
 
 The USER needs method permissions for `codex.authorize`, `codex.setup` and `codex.status`, and network access for device login. Start the command from a USER terminal with network access. For a USER with full permits, **Run** opens a sandboxed terminal with network access. To import an existing file instead, use **Profile settings → Import Codex credentials**. For aliased installations, substitute the registered runner name for `codex`.
 
+## Read the PROFILE contract
+
+Open the runner’s document (for example `codex`) in PROFILE help for authorization and launch instructions. Open `codex.mcp` for the shared HTTP MCP workflow. In an MCP client, request the group and its descendants with `features: ["codex", "codex.**"]`, `doc: true` and `schema: true`.
+
 ## Open a Codex terminal
 
 Open an enabled PROFILE, select **codex.terminal** and press **Start**. From an existing USER terminal, run `pappai cli PROFILE_ID codex.terminal`. Replace `codex` with the installation name when using a named runner. The PROFILE supplies the model account. The built-in pappai MCP tools act as the USER who opened the terminal. Ask Codex to use `pappai_me` to check its identity or `pappai_discover` to list visible nodes.
@@ -45,7 +49,7 @@ In Codex 0.172.0, press **Enter** on **Open restricted** at the administrator's 
 | APP | `$.lifecycle.start` | `{}` |
 | Persistent APP | `agent.sendMessage` | `{"input":"Summarize the following text …"}` |
 
-`codex.setup` reads the file using the caller's file permissions. For a sandboxed USER, `/tmp` is their private temporary directory. Check the import with `codex.status({})`. To revoke access, disable the profile with `$.lifecycle.stop`, then remove the connection with `codex.remove`. To recover an APP after access was denied, restore authorization and scope, enable the profile and call `$.lifecycle.start`.
+`codex.setup` reads the file using the caller's file permissions. For a sandboxed USER, `/tmp` is their private temporary directory. Check the import with `codex.status({})`. To revoke access, disable the profile with `$.lifecycle.stop`, then call `codex.remove({})` to remove this installation’s stored credentials and shared MCP entries. To recover an APP after access was denied, restore authorization and scope, enable the profile and call `$.lifecycle.start`.
 
 In a one-shot APP, each method in `settings.methods` receives its declared JSON input and returns a value matching its output schema. Each call creates a fresh thread. The optional `settings.events` handler receives subscribed events. Configure `model`, `effort` and `instructions` as APP defaults or override them per handler. [Example manifests](https://github.com/flinbein/pappai-runner-codex/tree/master/examples)
 

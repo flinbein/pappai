@@ -54,6 +54,22 @@ Declare events that a persistent host publishes in `persistentFeatures`. A host 
 
 Use `appDocuments` to advertise service documents for APPs that select the runner. Keys are feature names. Each value has a `version`, a `description`, and optional Markdown in `doc`. For example, an `agent` document groups features named `agent.*`. An APP feature with the same name takes precedence over the runner document.
 
+## PROFILE documentation
+
+Publish `profileDocuments` and `profileMethodDocs` in `runnerReady.payload`.
+Both dictionaries use names relative to the registered installation name. In
+`profileDocuments`, the empty key names the installation itself and `mcp`
+names its MCP group. A document has a `version`, a `description` and optional
+Markdown in `doc`. Nested names appear under the nearest matching document in
+PROFILE help.
+
+Each entry in `profileMethodDocs` uses `type: "method"`, `version`,
+`description`, optional Markdown `doc` and optional `schema.input` and
+`schema.output`. The corresponding name must still be announced in
+`profileMethods` for the controller to advertise and route the method.
+The runner remains responsible for validating the call and its result.
+Older runners can continue announcing method names alone.
+
 ## Interactive PROFILE features
 
 Add a `profileTerminalMethods` dictionary to the managed host's `runnerReady.payload`. Each local feature declares a description, optional version (defaults to `"1"`), optional `doc` and optional `schema.input`. The latter validates the launch input, e.g. `{"args":["report"],"env":{"FORMAT":"json"}}`. Unspecified fields are omitted. Expose distinct names for methods and CLI features. The ordinary method takes precedence in case of a collision.

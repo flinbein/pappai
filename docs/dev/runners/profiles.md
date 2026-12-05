@@ -44,7 +44,7 @@ Disabling a PROFILE revokes access to all its connections under the same rules. 
 
 ## Setup through an installed runner
 
-The runner declares methods under its registered name, such as `codex.setup`, `codex.status` and `codex.remove`. The controller lists the advertised methods in the PROFILE node's `help`. Consult the runner's documentation for their arguments. Calls go directly to the trusted runner host. A method permit is enough to invoke setup on a disabled profile with an empty `scope`, before an APP starts. `codex.remove` removes only the Codex connection.
+The runner declares methods under its registered name, such as `codex.setup`, `codex.status` and `codex.remove`. The controller lists the advertised methods in the PROFILE node's `help`. Open the runner’s document in PROFILE help, and request `doc` and `schema` on its methods. Older runners may supply only the method names. Calls go directly to the trusted runner host. A method permit is enough to invoke setup on a disabled profile with an empty `scope`, before an APP starts. `codex.remove` deletes the saved Codex credentials and shared MCP entries for the selected runner installation on this PROFILE.
 
 Each connection has a private service directory, for example `$PAPPAI_PROFILES_DIR/{profileId}/{runnerName}/`. The runner defines the supported setup methods, validates the input and stores its connection files. A failed import preserves the previous working connection. Status can report a completed import and a successful access check separately. Responses and help omit secrets.
 

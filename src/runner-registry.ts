@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, resolve, sep } from 'node:path';
-import { checkedEntrypoint, cliLaunchPlan, codexTerminalPlan, installationDirectory, preparedRelease, runnerContract, type ProfileCli, type RunnerMethod } from './runner-installation.ts';
+import { checkedEntrypoint, cliLaunchPlan, codexTerminalPlan, installationDirectory, preparedRelease, runnerContract, type ProfileCli, type RunnerDocument, type RunnerMethod } from './runner-installation.ts';
 import { withRunnerLock } from '../scripts/runner-storage.mjs';
 import { pathToFileURL } from 'node:url';
 import { ProcessRunner, type Assignment, type InputRecord } from './runner.ts';
@@ -21,10 +21,23 @@ type Entry = {name:string; entrypoint:string|null; enabled:number; managed:numbe
 export class RunnerRegistry extends EventEmitter {
   private profiles = new ProfileMethods();
   setProfileReader(reader:ProfileReader) { this.profiles.reader=reader; }
-  profileFeatures() { return this.profiles.names(); }
+  profileFeatures() {
+    const features=new Map<string,RunnerDocument | RunnerMethod>();
+    for (const [runner,contract] of this.contracts) {
+      if (!this.available(runner)) continue;
+      for (const [key,document] of contract.profileDocuments)
+        features.set(key ? runner+'.'+key : runner,document);
+    }
+    for (const name of this.profiles.names()) {
+      const separator=name.indexOf('.');
+      const method=this.contracts.get(name.slice(0,separator))?.profileMethodDocs.get(name.slice(separator+1));
+      features.set(name,method ?? {type:'method',version:'1',description:'Configure the registered runner on this profile.'});
+    }
+    return features;
+  }
   profileCliFeatures() {
     const features=new Map<string,ProfileCli>();
-    const methods=new Set(this.profileFeatures());
+    const methods=new Set(this.profiles.names());
     for (const [runner,contract] of this.contracts) {
       if (!this.available(runner)) continue;
       for (const [key,feature] of contract.profileCli) {
