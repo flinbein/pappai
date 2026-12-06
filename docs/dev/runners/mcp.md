@@ -1,6 +1,6 @@
 # MCP connections for the Codex runner
 
-The runner supports shared Streamable HTTP and sandboxed stdio MCP servers on a PROFILE. An APP or PROFILE terminal can select them by name. PROFILE exposes `codex.mcp.list`, `codex.mcp.set`, `codex.mcp.test` and `codex.mcp.delete`. Set HTTP headers directly or supply an executable and arguments for stdio. APP-owned HTTP entries still accept their own URL. MCP OAuth remains planned. Separate probes tested those protocols with Codex CLI 0.170.0. [HTTP MCP configuration](https://github.com/flinbein/pappai-runner-codex#http-mcp)
+The runner supports shared Streamable HTTP and sandboxed stdio MCP servers on a PROFILE. An APP or PROFILE terminal can select them by name. PROFILE exposes methods to manage, test and authorize connections. HTTP supports direct headers and OAuth. For stdio, supply an executable and arguments. APP-owned HTTP entries accept their own URL. Separate probes tested those protocols with Codex CLI 0.170.0. [HTTP MCP configuration](https://github.com/flinbein/pappai-runner-codex#http-mcp)
 
 ## Connection sources and permissions
 
@@ -19,18 +19,19 @@ The server name, address or launch command, and credential source identify a con
 
 ## Managing connections
 
-The proposed management interface targets the PROFILE or APP that owns the entry. All calls require the usual method permit. The released PROFILE methods are listed above.
+All management calls require the usual method permit on the PROFILE that owns the entry.
 
 | Method | Effect |
 |---|---|
 | `codex.mcp.list` | Lists names and the last explicit test status (`untested`, `ok` or `error`). |
 | `codex.mcp.set`, `codex.mcp.delete` | Change an entry for its owner. Deletion also clears local secrets and any unfinished authorization for that entry. |
-| `codex.mcp.auth`, `codex.mcp.logout` (planned) | Authorize a connection or delete saved local access. Revocation at the provider depends on its API. |
+| `codex.mcp.authorize`, `codex.mcp.authorize.complete` | Begin authorization and exchange a copied redirect URL for an HTTP MCP token. |
+| `codex.mcp.authorize.status`, `codex.mcp.authorize.disconnect` | Check stored authorization or remove it locally. Manage revocation at the provider. |
 | `codex.mcp.test` | Check connectivity, MCP initialization and tool discovery without executing an arbitrary tool. |
 
-For PROFILE `test` and a future `auth` operation, a launched program or network request must be allowed by both the **caller** and the **target PROFILE**. The call has no assigned APP worker whose rights it can borrow. Operations on APP-owned entries use the caller's and target APP's permissions. The controller identifies the caller and target from the active call. The request cannot nominate another APP to lend permissions.
+For PROFILE `mcp.test`, `mcp.authorize`, and `mcp.authorize.complete`, a launched program or network request must be allowed by both the **caller** and the **target PROFILE**. The call has no assigned APP worker whose rights it can borrow. Operations on APP-owned entries use the caller's and target APP's permissions. The controller identifies the caller and target from the active call. The request cannot nominate another APP to lend permissions.
 
-In the stdio probe, native `codex mcp login` on 0.170.0 returned “OAuth login is only supported for streamable HTTP servers” without starting the command. An `auth` method can report this unsupported login mode immediately. Any future runner-specific stdio setup procedure must apply the same permits and sandbox.
+In the stdio probe, native `codex mcp login` on 0.170.0 returned “OAuth login is only supported for streamable HTTP servers” without starting the command. The PROFILE OAuth methods support Streamable HTTP. A future runner-specific stdio setup procedure would need the same permits and sandbox.
 
 ## Trust boundary
 
@@ -39,7 +40,13 @@ In the stdio probe, native `codex mcp login` on 0.170.0 returned “OAuth login 
 - **Codex settings.** The trusted runner builds a server list and protected constraints for each worker. Codex reads trusted project settings as well as `CODEX_HOME`. The probe successfully used a worker-private `/etc/codex/requirements.toml` to permit specific names and HTTP addresses. For stdio, the wrapper invocation must be bound to the controller assignment. Matching a command name alone cannot authenticate its arguments, environment or working directory. User-supplied executable configuration helpers also require controlled execution.
 - **stdio shutdown.** The runner owns the stdio sandbox and closes it when access is revoked, the worker stops or the control connection drops. EOF may stop the server gracefully. The sandbox owner must also be able to terminate a server that ignores EOF.
 
-## Shared OAuth and token rotation (prototype)
+## Shared OAuth and token rotation
+
+The runner uses authorization code with S256 PKCE. The protected resource metadata must be on the MCP origin. Configure `oauth.issuer` explicitly when the authorization server uses a different origin. Discovery endpoints must stay on the selected issuer origin and redirects are rejected. The default return address is `http://127.0.0.1:65459/callback`. The user pastes the URL through a standard method form. The runner binds the one-use state to the initiating user, PROFILE and saved configuration revision.
+
+OAuth tokens remain in the private runner storage. The broker reads the grant and serializes refreshes under the PROFILE lock before forwarding requests. Revoking the saved grant or replacing the entry invalidates existing broker access to the OAuth connection. A pending browser attempt must be restarted after a runner restart. Existing static Bearer configurations continue to use their configured headers.
+
+### Earlier prototype
 
 Each shared grant needs one owner for its refresh token. In the prototype a profile app-server stores native credentials in its isolated `CODEX_HOME`. Two separate worker app-servers access it through an authenticated local gateway. Each keeps its own local MCP credentials in its own directory. MCP OAuth with Codex file storage uses a separate `.credentials.json` file. Importing Codex's own credentials from `auth.json` is documented under [runner profiles](profiles.md).
 
