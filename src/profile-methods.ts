@@ -1,12 +1,13 @@
 import type { FileView } from './file-delegations.ts';
 import type { PermissionContext } from './store.ts';
+import type { Sandbox } from './runner.ts';
 import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 
 type Host = EventEmitter & { profileSend:(message:object)=>void };
 export type ProfileReader=(actor:string,path:string,workerId?:string,callerView?:FileView,context?:PermissionContext)=>Buffer|Promise<Buffer>;
 type Pending = {
-  host:Host; actor:string; workerId?:string; callerView?:FileView; context?:PermissionContext;
+  host:Host; actor:string; workerId?:string; callerView?:FileView; context?:PermissionContext; cancellation?:boolean;
   resolve:(value:unknown)=>void; reject:(error:Error)=>void; timer:NodeJS.Timeout; cleanup:()=>void;
 };
 
@@ -58,7 +59,7 @@ export class ProfileMethods {
     for (const [key,owner] of this.methods) if (owner===host) this.methods.delete(key);
     for (const [id,call] of this.pending) if (call.host===host) this.finish(id,undefined,Error('Runner unavailable'));
   }
-  async call(actor:string,profileId:string,method:string,data:unknown,workerId?:string,signal?:AbortSignal,timeoutMs=30_000,callerView?:FileView,context?:PermissionContext,authorize?:()=>void) {
+  async call(actor:string,profileId:string,method:string,data:unknown,workerId?:string,signal?:AbortSignal,timeoutMs=30_000,callerView?:FileView,context?:PermissionContext,authorize?:()=>void,policy?:NonNullable<Sandbox>) {
     if (signal?.aborted) throw Error('Profile operation cancelled');
     if (!Number.isInteger(timeoutMs) || timeoutMs<1 || timeoutMs>86_400_000) throw Error('Invalid timeout');
     const starting=this.starting.get(method.split('.')[0]);
@@ -70,16 +71,16 @@ export class ProfileMethods {
       const dispatch=()=>{
         if (this.methods.get(method)!==host) return this.finish(id,undefined,Error('Profile method unavailable'));
         try { authorize?.(); } catch (error) { return this.finish(id,undefined,error as Error); }
-        try { host.profileSend({type:'profileCall',id,caller:actor,profileId,method:method.slice(method.indexOf('.')+1),data}); }
+        try { host.profileSend({type:'profileCall',id,caller:actor,profileId,method:method.slice(method.indexOf('.')+1),data,policy}); }
         catch { this.finish(id,undefined,Error('Runner unavailable')); }
       };
       const cleanup=()=>{
         signal?.removeEventListener('abort',cancel);
         starting?.waiters.delete(dispatch);
       };
-      const timer=setTimeout(()=>this.finish(id,undefined,Error('Profile operation timed out')),Math.min(timeoutMs,30_000));
+      const timer=setTimeout(()=>this.finish(id,undefined,Error('Profile operation timed out')),Math.min(timeoutMs,policy ? 125_000 : 30_000));
       timer.unref();
-      this.pending.set(id,{host,actor,workerId,callerView,context,resolve,reject,timer,cleanup});
+      this.pending.set(id,{host,actor,workerId,callerView,context,resolve,reject,timer,cleanup,cancellation:policy!==undefined});
       signal?.addEventListener('abort',cancel,{once:true});
       if (starting) starting.waiters.add(dispatch); else dispatch();
     });
@@ -90,6 +91,9 @@ export class ProfileMethods {
     clearTimeout(call.timer);
     call.cleanup();
     this.pending.delete(id);
-    if (issue) call.reject(issue); else call.resolve(result);
+    if (issue) {
+      if (call.cancellation) try { call.host.profileSend({type:'profileCancel',id}); } catch {}
+      call.reject(issue);
+    } else call.resolve(result);
   }
 }

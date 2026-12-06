@@ -69,6 +69,21 @@ Select the model and effort below the chat composer to edit them. This control r
 
 The same settings are available through `agent.model.get`, `agent.model.list` and `agent.model.set`. Changing only the model keeps the current effort when the new model supports it. To change to a model with incompatible effort, send a supported pair. [Chat method contract](dev/agent-chat.md#model-settings)
 
+## Choose shared MCP servers
+
+Open the runner’s **mcp** group on the PROFILE. Use `codex.mcp.set` to save a server and
+`codex.mcp.test` with its name to check initialization and tool discovery.
+`codex.mcp.list` returns the names and test statuses. Saving replaces the configured entry.
+
+For HTTP, supply the endpoint URL and optional `http_headers`. For stdio, set `transport` to
+`"stdio"` and supply an absolute `command`, with optional `args`, `cwd` and `env`.
+The stdio process runs in a separate sandbox. The rights of the APP or terminal and the PROFILE
+determine access to files and the network.
+
+Pick servers in **MCP** when starting the PROFILE terminal. The built-in pappai connection is
+selected by default. An APP selects shared names in `run.settings.mcp.profile`.
+Changes to a saved server apply to new sessions and workers.
+
 ## Working directory and shell commands
 
 Enable **Generate images** in the Persistent Agent template or on a specific method or event handler in Agent Tasks. New templates select it by default. Existing configurations enable it by setting `imagegen: true` on the corresponding persistent settings, method or event handler.

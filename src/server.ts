@@ -79,7 +79,8 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     executorView:id=>files.executorView(id),
     manifestChanged:id=>sources.manifestChanged(id), beforeRestart:id=>sources.applyPending(id),
     profileFeatures:()=>runner.profileFeatures(),
-    profileCliFeatures:()=>runner.profileCliFeatures(),
+    profileCliFeatures:node=>runner.profileCliFeatures(node),
+    supportsProfileMcp:name=>runner.supportsProfileMcp(name),
     workspaceFeatures:()=>runner.workspaceFeatures(),
     workspaceCall:(...args)=>runner.workspaceCall(...args),
     hasRunnerAppMethod:(...args)=>runner.hasAppMethod(...args),
@@ -159,6 +160,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
   runner.on('restarted',name=>{ sources.restore(); controller.runnerRestarted(name); });
   runner.on('configurationsChanged',()=>{ sources.restore(); controller.runnerCatalogChanged(); });
   runner.on('catalogChanged',()=>controller.runnerCatalogChanged());
+  runner.on('profileMcpChanged',node=>controller.emitSystem(node,'$.node.contractChanged',{}));
   const initialized=runner.initialized.then(()=>{
     sources.restore();
     controller.runnerCatalogChanged();
@@ -291,6 +293,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
   });
   const terminals = attachTerminals(server, address, store, auth.user, {
     prepareCli:runner.prepareCli.bind(runner),
+    supportsProfileMcp:method=>runner.supportsProfileMcp(method.split('.')[0]),
     prepareCodexTerminal:runner.prepareCodexTerminal.bind(runner),
     watchStream:controller.watchStream.bind(controller),
     track:controller.trackStream.bind(controller),

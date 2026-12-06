@@ -1,6 +1,6 @@
 # MCP connections for the Codex runner
 
-The released runner supports shared HTTP MCP servers selected from a PROFILE and HTTP servers defined by an APP. The PROFILE methods `codex.mcp.get`, `codex.mcp.set` and `codex.mcp.delete` manage shared entries. A caller can import a bearer token from a file it can read. The runner filters servers before initialization according to their source and the network permissions below. OAuth, stdio and their management operations are planned. Separate probes tested those protocols with Codex CLI 0.170.0. [HTTP MCP configuration](https://github.com/flinbein/pappai-runner-codex#http-mcp)
+The runner supports shared Streamable HTTP and sandboxed stdio MCP servers on a PROFILE. An APP or PROFILE terminal can select them by name. PROFILE exposes `codex.mcp.list`, `codex.mcp.set`, `codex.mcp.test` and `codex.mcp.delete`. Set HTTP headers directly or supply an executable and arguments for stdio. APP-owned HTTP entries still accept their own URL. MCP OAuth remains planned. Separate probes tested those protocols with Codex CLI 0.170.0. [HTTP MCP configuration](https://github.com/flinbein/pappai-runner-codex#http-mcp)
 
 ## Connection sources and permissions
 
@@ -11,7 +11,7 @@ A PROFILE holds shared MCP definitions and credentials for each server. An APP s
 | APP-defined HTTP server | Requires the APP's effective network permission. |
 | Profile-provided HTTP server | Requires network permission for **both** the APP and the selected PROFILE. The controller passes their combined network decision in `job.profileMcpNetwork` for a profiled job. |
 | APP-defined stdio server (planned) | The subprocess uses the APP's effective permissions. |
-| Profile-provided stdio server (planned) | The subprocess uses the intersection of the APP's and the selected PROFILE's effective permissions, including filesystem and network access. |
+| Profile-provided stdio server | The subprocess uses the intersection of the APP's and the selected PROFILE's effective permissions, including filesystem and network access. |
 
 These limits apply to the individual server. When computing the PROFILE network decision, the controller matches node selectors in the PROFILE's permission rules against the APP that will use the connection. If the result denies access, the controller also clears the profile server selection in the dispatched settings so runners that read the selection directly enforce the same decision. APP-defined servers stay in the settings and are subject to the APP's network permission. The worker's own sandbox and ordinary controller calls use the [APP's permissions](profiles.md#worker-permissions).
 
@@ -23,21 +23,21 @@ The proposed management interface targets the PROFILE or APP that owns the entry
 
 | Method | Effect |
 |---|---|
-| `codex.mcp.get` | Lists connection settings and status with secrets omitted. Reading settings does not start MCP. |
+| `codex.mcp.list` | Lists names and the last explicit test status (`untested`, `ok` or `error`). |
 | `codex.mcp.set`, `codex.mcp.delete` | Change an entry for its owner. Deletion also clears local secrets and any unfinished authorization for that entry. |
 | `codex.mcp.auth`, `codex.mcp.logout` (planned) | Authorize a connection or delete saved local access. Revocation at the provider depends on its API. |
-| `codex.mcp.test` (planned) | Check connectivity, MCP initialization and tool discovery without executing an arbitrary tool. |
+| `codex.mcp.test` | Check connectivity, MCP initialization and tool discovery without executing an arbitrary tool. |
 
-For planned PROFILE `auth` and `test` operations, a launched program or network request must be allowed by both the **caller** and the **target PROFILE**. The call has no assigned APP worker whose rights it can borrow. Operations on APP-owned entries use the caller's and target APP's permissions. The controller identifies the caller and target from the active call. The request cannot nominate another APP to lend permissions.
+For PROFILE `test` and a future `auth` operation, a launched program or network request must be allowed by both the **caller** and the **target PROFILE**. The call has no assigned APP worker whose rights it can borrow. Operations on APP-owned entries use the caller's and target APP's permissions. The controller identifies the caller and target from the active call. The request cannot nominate another APP to lend permissions.
 
 In the stdio probe, native `codex mcp login` on 0.170.0 returned “OAuth login is only supported for streamable HTTP servers” without starting the command. An `auth` method can report this unsupported login mode immediately. Any future runner-specific stdio setup procedure must apply the same permits and sandbox.
 
 ## Trust boundary
 
 - **HTTP MCP.** The runner excludes a server before initialization when the network decision for its source is false, including a local gateway for profile credentials. The same principle applies to MCP test and authorization under the management permissions above. The connection between Codex and its model uses a separate service channel.
-- **stdio MCP (planned).** A trusted wrapper runs each user-supplied command inside bubblewrap, including launches for `auth` and `test`. It builds mounts, network access and the environment from the actual assignment. Launch must fail if isolation cannot be established. Profile service directories, configuration, launchers and gateway keys must stay out of reach even when the command has broad access to a parent directory.
+- **stdio MCP.** A trusted wrapper runs each user-supplied command inside bubblewrap, including launches for `auth` and `test`. It builds mounts, network access and the environment from the actual assignment. Launch must fail if isolation cannot be established. Profile service directories, configuration, launchers and gateway keys must stay out of reach even when the command has broad access to a parent directory.
 - **Codex settings.** The trusted runner builds a server list and protected constraints for each worker. Codex reads trusted project settings as well as `CODEX_HOME`. The probe successfully used a worker-private `/etc/codex/requirements.toml` to permit specific names and HTTP addresses. For stdio, the wrapper invocation must be bound to the controller assignment. Matching a command name alone cannot authenticate its arguments, environment or working directory. User-supplied executable configuration helpers also require controlled execution.
-- **Shutdown (planned stdio).** The runner owns the stdio sandbox and closes it when access is revoked, the worker stops or the control connection drops. EOF may stop the server gracefully. The sandbox owner must also be able to terminate a server that ignores EOF.
+- **stdio shutdown.** The runner owns the stdio sandbox and closes it when access is revoked, the worker stops or the control connection drops. EOF may stop the server gracefully. The sandbox owner must also be able to terminate a server that ignores EOF.
 
 ## Shared OAuth and token rotation (prototype)
 

@@ -2,6 +2,7 @@ import { callerFileView, type FileView } from './file-delegations.ts';
 import { checkAppDirectory, runAppShell } from './app-shell.ts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import {pinProfileMcpPolicy} from './sandbox.ts';
 import type { EventEmitter } from 'node:events';
 import { MethodStream,packet } from './method-stream.ts';
 import { prepare } from './manifest.ts';
@@ -23,7 +24,7 @@ type Pending = {
   resolve:(value:unknown)=>void; reject:(issue:Error)=>void; timer:NodeJS.Timeout;
 };
 type Worker = {
-  id:string; appId:string; profileId?:string; profileMcpNetwork?:boolean; runnerType:string; persistent:boolean; started:boolean;
+  id:string; appId:string; profileId?:string; profileMcpNetwork?:boolean; profileMcpPolicy?:Assignment['profileMcpPolicy']; runnerType:string; persistent:boolean; started:boolean;
   shellCwd?:string; retiring:boolean; profileRevoked?:boolean; stopRequested?:boolean; writing?:string; calls:Set<string>; requests:number; abort:AbortController;
   chatControls?:boolean; chatSender?:string; steering?:string; steerDeclined?:boolean;
   idleTimeoutMs?:number|null; idle?:NodeJS.Timeout; first?:Work; maxRestarts:number;
@@ -58,8 +59,9 @@ export type ControllerHooks = {
   nodesRemoved?:(ids:string[],retained:Set<string>)=>void;
   cleanupNodes?:(apps:string[],profiles:string[],defer:boolean)=>Promise<string[]>;
   profileCall?:(actor:string,profileId:string,method:string,data:any,callerWorkerId?:string,signal?:AbortSignal,timeoutMs?:number,callerView?:FileView,context?:PermissionContext,authorize?:()=>void)=>Promise<unknown>;
-  profileCliFeatures?:()=>Map<string,{type:'method';terminal:true;version:string;description:string;doc?:string;schema?:{input?:unknown}}>;
+  profileCliFeatures?:(node?:string)=>Map<string,{type:'method';terminal:true;version:string;description:string;doc?:string;schema?:{input?:unknown}}>;
   profileFeatures?:()=>Map<string,AdvertisedFeature>;
+  supportsProfileMcp?:(runner:string)=>boolean;
   workspaceFeatures?:()=>Map<string,{type:string;description:string;version:string;schema?:unknown}>;
   workspaceCall?:(actor:string,method:string,data:unknown,signal?:AbortSignal,timeoutMs?:number)=>Promise<unknown>;
   isCodex?:(name:string)=>boolean;
@@ -410,8 +412,11 @@ export class Controller {
       let denied=false;
       try {
         this.store.profileFor(app);
-        if (!changed && (worker.profileMcpNetwork===undefined ||
-          worker.profileMcpNetwork===this.store.profileMcpNetwork(app,this.store.sandbox(app.id)?.network ?? true))) continue;
+        const sameNetwork=worker.profileMcpNetwork===undefined ||
+          worker.profileMcpNetwork===this.store.profileMcpNetwork(app,this.store.sandbox(app.id)?.network ?? true);
+        const samePolicy=!worker.profileMcpPolicy || isDeepStrictEqual(worker.profileMcpPolicy,
+          this.store.profileMcpPolicy(worker.profileId!,app.id));
+        if (!changed && sameNetwork && samePolicy) continue;
       } catch { denied=true; }
       if (!worker.profileRevoked) {
         worker.profileRevoked=true;
@@ -602,7 +607,9 @@ export class Controller {
           if (mcp && typeof mcp==='object' && 'profile' in mcp && Array.isArray(mcp.profile) && mcp.profile.length) {
             worker.profileMcpNetwork=job.profileMcpNetwork;
             // Older runners use the selection directly. Keep their input bounded, including when registered under an alias.
-            if (!job.profileMcpNetwork) job.settings.mcp={...mcp,profile:[]};
+            if (this.hooks.supportsProfileMcp?.(worker.runnerType)) {
+              job.profileMcpPolicy=worker.profileMcpPolicy=this.store.profileMcpPolicy(worker.profileId,app.id);
+            } else if (!job.profileMcpNetwork) job.settings.mcp={...mcp,profile:[]};
           }
         }
         this.hooks.executorStart?.(job);
@@ -631,7 +638,10 @@ export class Controller {
       const [runner,feature,...tail]=method.split('.');
       if (feature!=='terminal' || tail.length || !this.hooks.isCodex?.(runner)) return 'profile';
       if (!input || typeof input!=='object' || Array.isArray(input) ||
-          Object.keys(input).some(key=>key!=='asAdministrator') ||
+          Object.keys(input).some(key=>key!=='asAdministrator' && (key!=='mcp' || !this.hooks.supportsProfileMcp?.(runner))) ||
+          ('mcp' in input && (!input.mcp || typeof input.mcp!=='object' || Array.isArray(input.mcp) ||
+            Object.keys(input.mcp).length>65 || Object.entries(input.mcp).some(([key,value])=>
+              !/^[a-z][a-z0-9_-]{0,47}$/.test(key) || typeof value!=='boolean'))) ||
           ('asAdministrator' in input && typeof input.asAdministrator!=='boolean'))
         throw Error('Invalid Codex terminal input');
       if (app.status!=='working' || this.store.get(actor)?.type!=='user' ||
@@ -695,8 +705,24 @@ export class Controller {
     if (!app) throw Error('Node not found');
     if (this.deleting.has(appId)) throw Error('Node is being deleted');
     if (app.type==='profile' && this.hooks.profileCliFeatures?.().has(method)) throw Error('Method requires a stream');
-    if (app.type==='profile' && !method.startsWith('$.') && this.hooks.profileCall)
-      return this.hooks.profileCall(actor,app.id,method,data,worker?.id,signal,params.timeoutMs,callerView,context,authorize);
+    if (app.type==='profile' && !method.startsWith('$.') && this.hooks.profileCall) {
+      const [runner,...parts]=method.split('.');
+      if (parts.join('.')!=='mcp.test' || !this.hooks.supportsProfileMcp?.(runner))
+        return this.hooks.profileCall(actor,app.id,method,data,worker?.id,signal,params.timeoutMs,callerView,context,authorize);
+      const policy=()=>pinProfileMcpPolicy(this.store.profileMcpPolicy(app.id,actor,context,callerView?.sandbox ?? undefined),callerView?.mountSources);
+      const initial=policy(), lifecycle=app.status;
+      const cancellation=new AbortController();
+      const unwatch=this.watchStream(()=>{
+        try {
+          authorize();
+          if (this.store.get(app.id)?.status!==lifecycle || !isDeepStrictEqual(initial,policy())) cancellation.abort();
+        } catch { cancellation.abort(); }
+      });
+      const life=signal ? AbortSignal.any([signal,cancellation.signal]) : cancellation.signal;
+      try {
+        return await this.hooks.profileCall(actor,app.id,method,data,worker?.id,life,params.timeoutMs,callerView,context,authorize);
+      } finally { unwatch(); }
+    }
     if (app.type==='workspace' && method.startsWith('runners.') && this.hooks.workspaceCall) {
       if (!this.store.contextAdmin(actor,context)) throw Error('Permission denied');
       return this.hooks.workspaceCall(actor,method,data,signal,params.timeoutMs);
@@ -879,9 +905,9 @@ export class Controller {
       if (node.type==='profile') this.emitSystem(node.id,'$.node.contractChanged',{});
     }
   }
-  private profileCatalog() {
+  private profileCatalog(node?:string) {
     const entries = new Map(this.hooks.profileFeatures?.());
-    for (const [name, feature] of this.hooks.profileCliFeatures?.() ?? []) {
+    for (const [name, feature] of this.hooks.profileCliFeatures?.(node) ?? []) {
       if (entries.get(name)?.type!=='method') entries.set(name,feature);
     }
     return entries;
@@ -1304,7 +1330,7 @@ export class Controller {
       for (const [name,feature] of this.hooks.workspaceFeatures?.() ?? []) entries.set(name,feature);
     }
     for (const [name,feature] of systemContract(app.type)) entries.set(name,feature);
-    if (app.type==='profile') for (const [name,feature] of this.profileCatalog()) entries.set(name,feature);
+    if (app.type==='profile') for (const [name,feature] of this.profileCatalog(app.id)) entries.set(name,feature);
     const provides = new Map<string, Record<string, number>>();
     const nested = new Set<string>();
     for (const [name, entry] of entries) {
