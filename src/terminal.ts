@@ -11,10 +11,12 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Socket } from 'node:net';
 import { basename, join, posix } from 'node:path';
 import type { Readable } from 'node:stream';
+import { isDeepStrictEqual } from 'node:util';
+import type { Sandbox } from './runner.ts';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { PermissionContext, Store } from './store.ts';
 import type { TerminalOrigin } from './controller.ts';
-import { sandboxPrivateTmp, terminalSandboxArgs } from './sandbox.ts';
+import { pinProfileMcpPolicy, sandboxPrivateTmp, terminalSandboxArgs, verifyMountsCode } from './sandbox.ts';
 import { isWebRpcSocket } from './events.ts';
 import { adminBroker, controlFrame, terminalBroker, type BrokerRequest } from './terminal-broker.ts';
 import { openDirectory, openRegularFile } from './file-view.ts';
@@ -22,13 +24,13 @@ import type { FileView } from './file-delegations.ts';
 import { fileLevel } from './permits.ts';
 import { readOnlyMountChecker } from './runner-installation.ts';
 
-const bridge = readFileSync(new URL('./terminal-pty.py', import.meta.url), 'utf8');
+const bridge = verifyMountsCode + readFileSync(new URL('./terminal-pty.py', import.meta.url), 'utf8');
 const limit = 1024 * 1024;
 type SessionUser = (req: IncomingMessage, touch?: boolean, expectedBrowserSession?: string) => string | null;
 const validDimension = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 1000;
 export type TerminalView = FileView;
 type CliAction = {files: string[]; argv: string[]; env?: Record<string,string>; node?:string; calls?:string[];template?:boolean};
-type CodexTerminal = {admin:boolean;binary:string;bootstrap:string;codeModeHost:string;socket:string;close():void};
+type CodexTerminal = ReturnType<typeof import('./runner-installation.ts').codexTerminalPlan> & {admin:boolean;close():void};
 export type TerminalHooks = {
   watchStream?(check:()=>void):()=>void;
   track?(stream:MethodStream,node:string,method:string):void;
@@ -38,8 +40,11 @@ export type TerminalHooks = {
   queue?(actor:string,node:string,method:string,input:unknown,stream:MethodStream,context?:PermissionContext,view?:TerminalView):Promise<unknown>;
   response?(worker:string,id:string):{stream:MethodStream;complete:(result:unknown,error?:Error)=>void};
   prepareCli(actor: string, node: string, method: string, input: any, signal: AbortSignal): Promise<CliAction>;
-  prepareCodexTerminal?(user:string,node:string,method:string,admin:boolean,signal:AbortSignal):Promise<CodexTerminal>;
-  rpc(actor: string, method: string, params: any, view: TerminalView, signal: AbortSignal, ctx?:PermissionContext): Promise<any>;
+  supportsProfileMcp?(method:string):boolean;
+  prepareCodexTerminal?(user:string,node:string,method:string,admin:boolean,signal:AbortSignal,
+    mcp?:Record<string,boolean>,mcpPolicy?:NonNullable<Sandbox>):Promise<CodexTerminal>;
+  rpc(actor: string, method: string, params: any, view: TerminalView, signal: AbortSignal, ctx?:PermissionContext,
+    onCallAllocated?:(callId:string)=>void): Promise<any>;
 };
 type Command = {command?: string; argv?: string[]; env?: Record<string,string>};
 type Run = {argv:string[]; cwd:string; withRpc:boolean; tty:boolean; appCommand?:boolean; caller?:string; reportStdinClosed?:boolean; env?:Record<string,string>};
@@ -141,9 +146,17 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number) 
   const kind=feature();
   const codex=kind==='codexUser' || kind==='codexAdmin';
   if (codex && context.scope) throw Error('Operation outside the CLI launch permissions');
+  const terminalPermissions=codex && kind==='codexUser' && context.store.contextAdmin(actor,permissions)
+    ? context.store.restrict(actor,permissions,undefined,[{write:'/workspace',network:true}]) : permissions;
+    const wantsMcp=codex && Object.entries(input.mcp ?? {}).some(([name,selected])=>name!=='pappai' && selected===true);
+  const mcpPolicy=()=>pinProfileMcpPolicy(
+    context.store.profileMcpPolicy(node,actor,terminalPermissions,context.mounted?.sandbox ?? undefined,kind==='codexAdmin'),
+    wantsMcp ? context.mounted?.mountSources : undefined);
+  const preparedMcp=codex && hooks.supportsProfileMcp?.(method) ? mcpPolicy() : undefined;
   const check=()=>{
     context.signal.throwIfAborted();
     if (!context.authorized() || feature()!==kind) throw Error('Stream authorization expired');
+    if (preparedMcp && wantsMcp && !isDeepStrictEqual(preparedMcp,mcpPolicy())) throw Error('Profile MCP permissions changed');
   };
   const stream=new MethodStream(mode,cols,rows,check);
   stream.sandboxed=kind!=='codexAdmin';
@@ -182,7 +195,8 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number) 
           if (kind==='codexAdmin') checkAdminRuntime(context.store);
           if (context.budget.preparing+context.children.size>=16) throw Error('Too many terminal processes');
           context.budget.preparing++;
-          try {session=await hooks!.prepareCodexTerminal(actor,node,method,kind==='codexAdmin',stream.life.signal);}
+          try {session=await hooks!.prepareCodexTerminal(actor,node,method,kind==='codexAdmin',stream.life.signal,input.mcp,
+            preparedMcp && {...preparedMcp,cwd:kind==='codexAdmin' ? '/workspace' : context.store.userEnv(actor).HOME ?? '/tmp'});}
           finally {context.budget.preparing--;}
           stream.check();
           const argv=session.admin
@@ -190,9 +204,7 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number) 
             : ['/usr/local/bin/node','/run/pappai/cli/1','/run/pappai/cli/0','/run/pappai/model.sock'];
           if (kind==='codexUser') {
             running.forceSandbox=true;
-            // An unrestricted administrator has no narrower USER rules to inherit.
-            if (context.store.contextAdmin(actor,permissions))
-              running.permissions=context.store.restrict(actor,permissions,undefined,[{write:'/workspace',network:true}]);
+            running.permissions=terminalPermissions;
           }
           process=launch(running,{argv},cols,rows,undefined,undefined,session);
         } else if (kind==='profile') {
@@ -512,6 +524,10 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
         view.privateTmp = ownedTmp = mkdtempSync('/run/pappai-run-');
       codexHome=mkdtempSync('/run/pappai-codex-home-');
       for (const file of [codex.binary,codex.bootstrap,codex.codeModeHost]) fds.push(openRegularFile(file,'read'));
+      if (codex.mcp) {
+        if (!codex.mcp.requirements) throw Error('Missing terminal MCP requirements');
+        for (const file of [codex.mcp.client,codex.mcp.requirements]) fds.push(openRegularFile(file,'read'));
+      }
     }
     if (action) {
       if (!sandbox || !Array.isArray(action.files) || action.files.length > 64) throw Error('Invalid terminal CLI files');
@@ -527,13 +543,18 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
     const childFds = [...fds,...(view.sharedCwd ? [view.sharedCwd.fd] : [])];
     const verifyMounts: {path:string; mode:string; inode?:string; dev?:string}[] = [];
     const options = sandbox && terminalSandboxArgs({appId: actor, sandbox, settings}, {
-      socket: broker?.path, modelSocket:codex?.socket, codexHome, files: fds.length, scratch: view.scratch,
+      socket:broker?.path,modelSocket:codex?.socket,mcpSocket:codex?.mcp?.socket,mcpRequirements:!!codex?.mcp,
+      codexHome,files:fds.length,scratch:view.scratch,
       privateTmp:view.privateTmp,sharedCwd:view.sharedCwd?.path,
       sources:view.mountSources = new Map(),parentSources:context.mounted?.mountSources,setupFds,verifyMounts,
       parentAllowsWrite:context.mounted && (path => context.mounted!.allows(path,true)),
       passFd:fd => 4 + childFds.push(fd)});
     const defaults=(sandbox && !codex && !run && !action && context.depth===0) ? store.userEnv(actor) : {};
+    const mcp=codex?.mcp && {pappai:codex.mcp.pappai,servers:codex.mcp.servers,
+      client:codex.admin ? codex.mcp.client : '/run/pappai/cli/3',
+      socket:codex.admin ? codex.mcp.socket : '/run/pappai/mcp.sock'};
     const childEnv = {...defaults,...command.env,
+      ...(mcp && {PAPPAI_TERMINAL_MCP:JSON.stringify(mcp)}),
       ...(codexCwd && sandbox && {HOME:codexCwd}),
       ...(!sandbox && broker && {PAPPAI_RPC_SOCKET:broker.path}),
       ...(view.scratch && {PAPPAI_CLI_TMP: view.scratch.path})};

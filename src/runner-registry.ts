@@ -1,6 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
 import {processTemplates,processTemplateForm,generateProcessTemplate} from './process-templates.ts';
 import { processRunConfigurationSchema } from './manifest.ts';
 import type { FileView } from './file-delegations.ts';
+import {pinProfileMcpPolicy} from './sandbox.ts';
 import { EventEmitter } from 'node:events';
 import { existsSync, renameSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +10,7 @@ import { join, resolve, sep } from 'node:path';
 import { checkedEntrypoint, cliLaunchPlan, codexTerminalPlan, installationDirectory, preparedRelease, runnerContract, type ProfileCli, type RunnerDocument, type RunnerMethod } from './runner-installation.ts';
 import { withRunnerLock } from '../scripts/runner-storage.mjs';
 import { pathToFileURL } from 'node:url';
-import { ProcessRunner, type Assignment, type InputRecord } from './runner.ts';
+import { ProcessRunner, type Assignment, type InputRecord, type Sandbox } from './runner.ts';
 import type { PermissionContext, Store } from './store.ts';
 import { compilePolicySchema } from './policy-schema.ts';
 import { ProfileMethods, type ProfileReader } from './profile-methods.ts';
@@ -34,14 +36,27 @@ export class RunnerRegistry extends EventEmitter {
     }
     return features;
   }
-  profileCliFeatures() {
+  private profileMcpCatalogs=new WeakMap<ProcessRunner,Map<string,string[]>>();
+  supportsProfileMcp(name:string) { return this.contracts.get(name)?.profileMcp === true; }
+  profileCliFeatures(node?:string) {
     const features=new Map<string,ProfileCli>();
     const methods=new Set(this.profiles.names());
     for (const [runner,contract] of this.contracts) {
       if (!this.available(runner)) continue;
       for (const [key,feature] of contract.profileCli) {
         const name=runner+'.'+key;
-        if (!methods.has(name)) features.set(name,feature);
+        if (methods.has(name)) continue;
+        if (!node || key!=='terminal' || !contract.profileMcp) { features.set(name,feature); continue; }
+        const host=this.hosts.get(runner)!;
+        const names=this.profileMcpCatalogs.get(host)?.get(node) ?? [];
+        const pappai={type:'boolean',title:'pappai',default:true};
+        const choices=Object.fromEntries(names.map(name=>[name,{type:'boolean',title:name,default:false}]));
+        const input={type:'object',additionalProperties:false,properties:{
+          asAdministrator:{type:'boolean',title:'Run as administrator',default:false},
+          mcp:{type:'object',title:'MCP',default:{pappai:true},additionalProperties:false,
+            properties:{pappai,...choices}},
+        }};
+        features.set(name,{...feature,schema:{input}});
       }
     }
     return features;
@@ -87,7 +102,8 @@ export class RunnerRegistry extends EventEmitter {
     const calls=plan.calls ?? (key==='authorize' ? ['setup','status'] : []);
     return {...plan, calls:calls.map(key=>name+'.'+key), node};
   }
-  async prepareCodexTerminal(user:string,node:string,method:string,admin:boolean,signal:AbortSignal) {
+  async prepareCodexTerminal(user:string,node:string,method:string,admin:boolean,signal:AbortSignal,
+    mcp?:Record<string,boolean>,mcpPolicy?:NonNullable<Sandbox>) {
     const name=method.split('.')[0],host=this.hosts.get(name);
     const entry=this.entries().find(entry=>entry.name===name);
     if (method!==name+'.terminal' || !host || !entry?.managed || !entry.entrypoint ||
@@ -105,14 +121,19 @@ export class RunnerRegistry extends EventEmitter {
     signal.throwIfAborted();
     signal.addEventListener('abort',close,{once:true});
     try {
-      const reply=await host.adminCall('@terminal.prepare',{node,user,admin,session},signal,15000);
+      const managed=this.supportsProfileMcp(name);
+      if (managed && !mcpPolicy) throw Error('Profile MCP policy unavailable');
+      const reply=await host.adminCall('@terminal.prepare',{node,user,admin,session,...(managed && {mcp,mcpPolicy})},signal,15000);
       signal.throwIfAborted();
       if (this.hosts.get(name)!==host || !this.available(name)) throw Error('Codex terminal unavailable');
       return {...codexTerminalPlan(entry.entrypoint,reply,session),admin,close};
     } catch(error) {close();throw error;}
   }
   profileCall(actor:string,profileId:string,method:string,data:unknown,workerId?:string,signal?:AbortSignal,timeoutMs?:number,callerView?:FileView,context?:PermissionContext,authorize?:()=>void) {
-    return this.profiles.call(actor,profileId,method,data,workerId,signal,timeoutMs,callerView,context,authorize);
+    const [runner,...parts]=method.split('.');
+    const policy=this.supportsProfileMcp(runner) && parts.join('.')==='mcp.test'
+      ? pinProfileMcpPolicy(this.store.profileMcpPolicy(profileId,actor,context,callerView?.sandbox ?? undefined),callerView?.mountSources) : undefined;
+    return this.profiles.call(actor,profileId,method,data,workerId,signal,timeoutMs,callerView,context,authorize,policy);
   }
   private store:Store;
   private hosts=new Map<string,ProcessRunner>();
@@ -166,6 +187,18 @@ export class RunnerRegistry extends EventEmitter {
     if (entry.managed) checkedEntrypoint(this.root,entry.name,entry.entrypoint);
     const host=new ProcessRunner(entry.entrypoint ? pathToFileURL(entry.entrypoint) : undefined,String(row?.config ?? '{}'),entry.name,directory);
     this.hosts.set(entry.name,host);
+    const mcpCatalog=new Map<string,string[]>();
+    this.profileMcpCatalogs.set(host,mcpCatalog);
+    host.on('profileMcpCatalog',payload=>{
+      const {node,names}=payload ?? {};
+      if (this.hosts.get(entry.name)!==host || !this.supportsProfileMcp(entry.name) || typeof node!=='string' ||
+          this.store.get(node)?.type!=='profile' || !Array.isArray(names) || names.length>64 ||
+          !names.every(name=>typeof name==='string' && name!=='pappai' && name!=='constructor' && /^[a-z][a-z0-9_-]{0,47}$/.test(name))) return;
+      const sorted=[...new Set<string>(names)].sort();
+      if (isDeepStrictEqual(mcpCatalog.get(node) ?? [],sorted)) return;
+      if (sorted.length) mcpCatalog.set(node,sorted); else mcpCatalog.delete(node);
+      this.emit('profileMcpChanged',node);
+    });
     if (entry.entrypoint) {
       this.profiles.attach(entry.name,host);
       host.once('profileMethods',()=>{

@@ -24,7 +24,7 @@ For ordinary work the controller uses the APP's effective permissions. These gov
 
 For example, an APP with write access to `/projects` can still write there when its PROFILE allows only reads under `/projects/team`. An APP with network access can connect to an APP-defined HTTP MCP server even when its PROFILE denies network access. An APP without network access does not acquire it by selecting a profile.
 
-Profile-provided MCP servers have additional restrictions. A profile HTTP server requires both APP and PROFILE network permission. For a planned profile stdio server, only its subprocess will run with the intersection of the APP's and PROFILE's effective permissions. Each subject's rule ordering and membership grants are resolved independently. APP-defined MCP servers use the APP's permissions. [MCP connections and management operations](mcp.md)
+Profile-provided MCP servers have additional restrictions. A profile HTTP server requires both APP and PROFILE network permission. For a profile stdio server, only its subprocess runs with the intersection of the APP's and PROFILE's effective permissions. Each subject's rule ordering and membership grants are resolved independently. APP-defined MCP servers use the APP's permissions. [MCP connections and management operations](mcp.md)
 
 ## Changes in access
 

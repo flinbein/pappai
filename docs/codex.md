@@ -63,6 +63,21 @@ The PROFILE selects the authorization the APP can use. The APP's effective permi
 
 **Upgrading from shared permission limits:** Review APP permissions before upgrading the controller. A PROFILE which previously limited an APP to read-only access will no longer restrict the APP's own writes. Move required restrictions to the APP or its TEAM.
 
+## Choose shared MCP servers
+
+Open the runner’s **mcp** group on the PROFILE. Use `codex.mcp.set` to save a server and
+`codex.mcp.test` with its name to check initialization and tool discovery.
+`codex.mcp.list` returns the names and test statuses. Saving replaces the configured entry.
+
+For HTTP, supply the endpoint URL and optional `http_headers`. For stdio, set `transport` to
+`"stdio"` and supply an absolute `command`, with optional `args`, `cwd` and `env`.
+The stdio process runs in a separate sandbox. The rights of the APP or terminal and the PROFILE
+determine access to files and the network.
+
+Pick servers in **MCP** when starting the PROFILE terminal. The built-in pappai connection is
+selected by default. An APP selects shared names in `run.settings.mcp.profile`.
+Changes to a saved server apply to new sessions and workers.
+
 ## Working directory and shell commands
 
 For inline manifests set an absolute working directory on each launch: on persistent settings, on each task method, and on the incoming event handler if enabled. A file manifest can use paths relative to its directory and defaults to that directory. The APP needs access to the directory.

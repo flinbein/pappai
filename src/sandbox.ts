@@ -1,11 +1,12 @@
-import { closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, readlinkSync } from 'node:fs';
+import { closeSync, existsSync as fileExists, fstatSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, readlinkSync, rmSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'node:path';
 import { spawn } from 'node:child_process';
-import type { Writable } from 'node:stream';
+import type { Readable, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import type { Assignment, ProcessSettings } from './runner.ts';
 import { enclosingMount, openMountSource } from './file-view.ts';
 
+export const verifyMountsCode=readFileSync(new URL('./verify-mounts.py',import.meta.url),'utf8')+'\n';
 const baseEnvironment = {PATH: '/usr/local/bin:/usr/bin:/bin', TMPDIR: '/tmp'};
 export function initTempRoot() {
   return process.env.PAPPAI_TEMP_ROOT ||= mkdtempSync(join(tmpdir(), 'pappai-apps-'));
@@ -34,6 +35,9 @@ type TerminalMounts = {
   syntheticCwd?:boolean;
   socket?: string;
   modelSocket?: string;
+  mcpSocket?: string;
+  mcpRequirements?: boolean;
+  expectedSources?: NonNullable<Assignment['sandbox']>['sources'];
   codexHome?: string;
   files: number;
   scratch?: {source: string; path: string};
@@ -119,6 +123,9 @@ function buildSandboxArgs(job: SandboxJob, terminal?: TerminalMounts): string[] 
       const info = fstatSync(fd,{bigint:true});
       directory = info.isDirectory();
       if (!directory && !info.isFile()) throw Error('Expected a regular mount file or directory');
+      const expected=terminal.expectedSources?.[path];
+      if (expected && (expected.dev!==String(info.dev) || expected.ino!==String(info.ino)))
+        throw Error('MCP mount source changed');
       if (terminal.parentSources) {
         let name = path;
         let parent = enclosingMount(terminal.parentSources,name);
@@ -172,11 +179,13 @@ function buildSandboxArgs(job: SandboxJob, terminal?: TerminalMounts): string[] 
     bind(privateTmp,'/tmp');
     if (terminal.socket) bind(terminal.socket,'/run/pappai/terminal.sock',true,true);
     if (terminal.modelSocket) bind(terminal.modelSocket,'/run/pappai/model.sock',true,true);
+    if (terminal.mcpSocket) bind(terminal.mcpSocket,'/run/pappai/mcp.sock',true,true);
     if (terminal.codexHome) bind(terminal.codexHome,'/run/pappai/codex-home');
     for (let i = 0; i < terminal.files; i++) {
       // Native Codex resolves its code-mode helper beside the executable.
       const name=terminal.codexHome && i===2 ? 'codex-code-mode-host' : String(i);
-      args.push('--ro-bind-fd',String(5+i),'/run/pappai/cli/'+name);
+      const target=terminal.mcpRequirements && i===4 ? '/etc/codex/requirements.toml' : '/run/pappai/cli/'+name;
+      args.push('--ro-bind-fd',String(5+i),target);
     }
     if (terminal.scratch) bind(terminal.scratch.source, terminal.scratch.path);
     if (terminal.sharedCwd) args.push('--bind-fd', String(5 + terminal.files), terminal.sharedCwd);
@@ -193,16 +202,63 @@ function buildSandboxArgs(job: SandboxJob, terminal?: TerminalMounts): string[] 
 
 // Pin caller-selected paths before handing them to bubblewrap. Working directory
 // lookup takes place inside the final namespace, including the APP-private /tmp.
-export function spawnAppCommand(job:SandboxJob,syntheticCwd=false) {
+export function pinProfileMcpPolicy(policy:NonNullable<Assignment['sandbox']>,parent?:ReadonlyMap<string,number>) {
+  if (!parent) return policy;
+  const expand=(paths:string[])=>[...new Set(paths.flatMap(path=>path==='/'
+    ? [...parent.keys()].filter(name=>name.split('/').length===2) : [path]))];
+  const read=expand(policy.read),write=expand(policy.write),hide=expand(policy.hide ?? []);
+  const sources:NonNullable<NonNullable<Assignment['sandbox']>['sources']>=Object.create(null);
+  for (const path of new Set([...read,...write,...hide])) {
+    const source=enclosingMount(parent,path);
+    if (!source) throw Error('MCP path is outside the terminal file view');
+    const fd=openMountSource(path.slice(source.name.length) || '/',source.fd);
+    try {
+      const info=fstatSync(fd,{bigint:true});
+      sources[path]={dev:String(info.dev),ino:String(info.ino)};
+    } finally { closeSync(fd); }
+  }
+  return {...policy,read,write,hide,sources};
+}
+
+export function spawnProfileMcp(policy:NonNullable<Assignment['sandbox']>,settings:ProcessSettings) {
+  const {cwd,command,args,env}=settings;
+  if (!isAbsolute(command) || !isAbsolute(cwd)) throw Error('Invalid MCP process settings');
+  const root=initTempRoot();
+  const scratch=mkdtempSync(join(root,'mcp-'));
+  // Mounts at a parent can otherwise expose the controller's persistent storage.
+  const protectedPaths=[...new Set(['/var/lib/pappai','/opt/pappai',root])].filter(path=>
+    !['/run','/tmp'].some(parent=>path===parent || path.startsWith(parent+'/')) && fileExists(path));
+  const belowProtected=(path:string)=>protectedPaths.some(parent=>path===parent || path.startsWith(parent+'/'));
+  const read=policy.read.filter(path=>!belowProtected(path)), write=policy.write.filter(path=>!belowProtected(path));
+  const hide=[...new Set([...(policy.hide ?? []).filter(path=>!belowProtected(path)),...protectedPaths.filter(path=>
+    [...read,...write].some(grant=>grant==='/' || path.startsWith(grant+'/')))])];
+  const cleanup=()=>rmSync(scratch,{recursive:true,force:true});
+  try {
+    const child=spawnAppCommand({appId:'mcp',sandbox:{...policy,read,write,hide},settings:{cwd,command,args,env:{HOME:'/tmp',...env}}},false,scratch);
+    (child.stdio[4] as Readable | null)?.resume();
+    child.once('close',cleanup);
+    return child;
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+export function spawnAppCommand(job:SandboxJob,syntheticCwd=false,privateTmp?:string) {
   if (!job.sandbox) throw Error('APP sandbox required');
   const fds:number[]=[];
   const sources=new Map<string,number>();
   const setupFds:number[]=[];
   try {
+    const verifyMounts:TerminalMounts['verifyMounts']=[];
     const args=buildSandboxArgs(job,{
-      files:0,syntheticCwd,sources,setupFds,verifyMounts:[],passFd:fd=>4+fds.push(fd),
+      files:0,syntheticCwd,privateTmp,sources,expectedSources:job.sandbox.sources,setupFds,verifyMounts,passFd:fd=>4+fds.push(fd),
     });
-    const child=spawn('/usr/bin/bwrap',['--args','3','--',job.settings.command,...(job.settings.args ?? [])],{
+    const target=[job.settings.command,...(job.settings.args ?? [])];
+    const command=privateTmp && verifyMounts.length ? ['/usr/bin/python3','-I','-c',
+      verifyMountsCode+'import json,sys\nverify_mounts(json.loads(sys.argv[1]))\nos.execv(sys.argv[2],sys.argv[2:])\n',
+      JSON.stringify(verifyMounts),...target] : target;
+    const child=spawn('/usr/bin/bwrap',['--args','3','--',...command],{
       stdio:['pipe','pipe','pipe','pipe','pipe',...fds],env:{PATH:'/usr/bin:/bin'},
     });
     const config=child.stdio[3] as Writable;

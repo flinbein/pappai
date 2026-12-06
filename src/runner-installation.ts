@@ -135,7 +135,7 @@ export function runnerContract(payload:any) {
   const conditionalPersistentFeatures=payload.conditionalPersistentFeatures;
   if (conditionalPersistentFeatures!==undefined && (!record(conditionalPersistentFeatures) ||
       !Object.values(conditionalPersistentFeatures).every(record))) throw Error('Invalid conditional persistent features');
-  return {templates,methods,appMethods,appDocuments,persistentAppMethods,profileDocuments,profileMethodDocs,profileCli,runConfigurationSchema,conditionalPersistentFeatures,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined,nodeCleanup:payload.nodeCleanup===true};
+  return {templates,methods,appMethods,appDocuments,persistentAppMethods,profileDocuments,profileMethodDocs,profileCli,runConfigurationSchema,conditionalPersistentFeatures,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined,profileMcp:payload.kind==='codex' && payload.profileMcp===true,nodeCleanup:payload.nodeCleanup===true};
 }
 
 // Only files in this administrator-installed runner's directory may become private mounts.
@@ -183,5 +183,22 @@ export function codexTerminalPlan(entrypoint:string,reply:unknown,session:string
   if (typeof socket!=='string' || socket!=='/run/pappai/private/terminals/'+session+'/model.sock' ||
       realpathSync(socket)!==socket || !lstatSync(socket).isSocket())
     throw Error('Invalid terminal model socket');
-  return {binary,bootstrap,codeModeHost,socket};
+  let mcp:{pappai:boolean;servers:unknown[];socket?:string;client:string;requirements?:string}|undefined;
+  if (reply.mcp!==undefined) {
+    const value=reply.mcp;
+    const directory='/run/pappai/private/terminals/'+session;
+    if (!record(value) || typeof value.pappai!=='boolean' || !Array.isArray(value.servers) || value.servers.length>64 ||
+        value.servers.some(server=>!record(server) || typeof server.name!=='string' ||
+          !/^[a-z][a-z0-9_-]{0,47}$/.test(server.name) || server.name==='pappai' ||
+          !['http','stdio'].includes(String(server.transport)) ||
+          Object.keys(server).some(key=>!['name','transport','startup_timeout_sec','tool_timeout_sec'].includes(key))) ||
+        !artifact(value.client) || basename(value.client)!=='mcp-client.mjs' ||
+        (value.socket!==undefined && (value.socket!==directory+'/mcp.sock' || realpathSync(value.socket)!==value.socket ||
+          !lstatSync(value.socket).isSocket())) ||
+        (value.requirements!==undefined && (value.requirements!==directory+'/requirements.toml' || !artifact(value.requirements))))
+      throw Error('Invalid terminal MCP launch plan');
+    mcp={pappai:value.pappai,servers:value.servers,client:value.client,
+      socket:value.socket as string|undefined,requirements:value.requirements as string|undefined};
+  }
+  return {binary,bootstrap,codeModeHost,socket,mcp};
 }

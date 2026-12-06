@@ -2,14 +2,14 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 
-export type Sandbox = {read: string[]; write: string[]; network: boolean} | null;
+export type Sandbox = {read: string[]; write: string[]; network: boolean; hide?:string[]; cwd?:string; sources?:Record<string,{dev:string;ino:string}>} | null;
 export type InputRecord = {from:string; streamMode?:'pipe'|'terminal'; method?:string; event?:string; id?:string; data?:unknown; subscription?:string; outputSchema?:unknown};
 export type RunnerSettings = Record<string,unknown> & {env?: Record<string,string>};
 export type ProcessSettings = RunnerSettings & {cwd:string;command:string;args?:string[]};
 export type Assignment<Settings extends RunnerSettings = RunnerSettings> = {
   appId: string; id: string; from: string; method?: string; event?:string; data: unknown; subscription?:string;
   settings: Settings;
-  profileId?: string; profileMcpNetwork?: boolean; outputSchema?:unknown;
+  profileId?: string; profileMcpNetwork?: boolean; profileMcpPolicy?:NonNullable<Sandbox>; outputSchema?:unknown;
   sandbox: Sandbox; maxLifetimeMs?: number; mode?: 'oneShot'|'persistent'; runnerType?:string;
   holdFirst?: boolean; sensitiveSettings?:boolean;
   runtimeMounts?:Array<{source:string;target:string;readonly:boolean}>;
@@ -24,14 +24,15 @@ export class ProcessRunner extends EventEmitter {
     super();
     this.#host = fork(entrypoint, [], {
       env:{...process.env,PAPPAI_RUNNER_CONFIG:config,PAPPAI_RUNNER_NAME:name,PAPPAI_RUNNER_DIR:directory,
-        PAPPAI_EXEC_ENVIRONMENT_MODULE:new URL('./exec-environment.ts',import.meta.url).href},
+        PAPPAI_EXEC_ENVIRONMENT_MODULE:new URL('./exec-environment.ts',import.meta.url).href,
+        PAPPAI_MCP_SANDBOX_MODULE:new URL('./sandbox.ts',import.meta.url).href},
       execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });
     this.#closed = new Promise(resolve => this.#host.once('close', () => resolve()));
     this.#host.on('message', (msg: any) => {
       if (msg?.type === 'runnerReply' && typeof msg.payload?.id === 'string') {
         this.emit('adminReply:'+msg.payload.id,msg.payload);
-      } else if (['reply','exit','started','written','steered','stderr','request','profileMethods','profileRead','profileReply','runnerReady'].includes(msg?.type) && msg.payload) this.emit(msg.type, msg.payload);
+      } else if (['reply','exit','started','written','steered','stderr','request','profileMcpCatalog','profileMethods','profileRead','profileReply','runnerReady'].includes(msg?.type) && msg.payload) this.emit(msg.type, msg.payload);
     });
     this.#host.once('error', error => this.#reportLoss(error.message));
     this.#host.once('disconnect', () => this.#reportLoss('IPC disconnected'));

@@ -295,6 +295,17 @@ export class Store {
     return !!profile && appNetwork && networkAllowed(this.filePolicies(profile,app));
   }
 
+  profileMcpPolicy(profileId:string,actorId:string,context?:PermissionContext,ceiling?:ReturnType<typeof filesystemProfile>,admin=false) {
+    this.validateContext(actorId,context);
+    const profile=this.get(profileId), actor=this.get(actorId);
+    if (profile?.type!=='profile' || !actor) throw Error('Profile MCP policy unavailable');
+    const rules=this.filePolicies(profile,actor);
+    const sandbox=admin
+      ? filesystemProfile(rules) ?? filesystemProfile([[appFileCeiling]])!
+      : this.subjectFileSnapshot(actorId,actorId,context,ceiling,true,rules).sandbox!;
+    return {...sandbox,network:sandbox.network && networkAllowed(rules)};
+  }
+
   private principalFilePolicies(id:string) {
     const node=this.get(id);
     if (!node || node.type === 'profile') throw Error('Unknown filesystem principal');
@@ -319,8 +330,9 @@ export class Store {
   }
 
   private subjectFileSnapshot(actorId:string, subjectId:string, ctx?:PermissionContext, ceiling?:ReturnType<typeof filesystemProfile>,
-    forceAppSandbox=false) {
+    forceAppSandbox=false, profileRules?:Permissions[][]) {
     const subjects=[this.principalFilePolicies(subjectId)];
+    if (profileRules) subjects.push(profileRules);
     const actor=this.get(actorId)!;
     const actorIds=this.chain(actor).map(n=>n.id);
     for (const layer of ctx ?? []) {
