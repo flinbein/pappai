@@ -6,6 +6,10 @@ Use **+** again to open another terminal. Each terminal has its own process, inp
 
 Quote arguments containing spaces, use `''` for an empty argument and escape literal quotes or backslashes. To set a variable for one command, use `env MODE=test node /workspace/script.js`. Open **Theme** to preview a palette in the launch form. The selected palette also applies to the new terminal.
 
+Open **stdio** to choose an input and output for a command or a method that supports pipes. For `stdin`, choose **Keyboard**, **Local file**, or **Server file**. For `stdout`, choose **Screen**, **Download**, or **Server file**. Enter an absolute path for a server file. A file input consumes the file through EOF. Redirected commands use pipes, while an ordinary command with **Keyboard** and **Screen** uses a PTY. The tab shows `stderr` and the exit code. Use **Stop** to interrupt a redirected process.
+
+The signed-in USER needs read access to the server input and write access to the server output, including when starting an administrator command or an APP method. The paths must refer to ordinary files and use directories without symlinks. When the output already exists, choose **Replace**, **Append**, or **Cancel** in the new tab before the process starts. Input and output must identify different files. Server output is written directly, so bytes already written remain on failure or cancellation.
+
 In **Files**, **Open shell here** starts a sandboxed shell in the selected directory. **Run** on an executable file opens a launch form with the command and working directory filled in. Drop a single file onto the executable to fill in `stdin` as well. **Edit** opens the selected file in a sandboxed terminal using the saved `EDITOR` setting and defaults to `nano`. To insert a file path or a workspace node ID into a terminal, drag its tree row onto the terminal screen.
 
 A node can advertise an interactive action in its help with `type:"method"` and `terminal:true` or `pipe:true`. Open that action to see its terminals and fill in the input, then choose **Run**. The method takes JSON input. Pipe mode supports separate standard input, output and error channels. The sidebar groups these sessions by node and method. The **Terminals** root counts every session. Use a group’s context menu to close all sessions or only those with no running process. **New command** opens the method’s form. Close a starting or running terminal with **×** and confirm, or use **Shift+click** to close it immediately. [Try interactive Codex login](codex.md)
@@ -19,6 +23,8 @@ Run `pappai me` to see the calling node's ID, parent ID, type and name. A sandbo
 `pappai discover` lists visible nodes and `pappai help --doc NODE_ID` displays their help. Use `pappai call NODE_ID METHOD '{}'` to call a method and `pappai cli NODE_ID FEATURE` for an interactive action. An action can have narrower RPC access than its caller. [Command reference](dev/terminal-cli.md)
 
 Choose a theme on **+**, or use **🎨** in the tools row to change the active terminal. The theme colors its ANSI output, tab and toolbar. The browser remembers the last choice for new terminals. Each open tab keeps its own theme.
+
+HTTP and HTTPS URLs in terminal output are clickable. The web terminal displays inline images sent as SIXEL or iTerm2 graphics. The container includes `viu`. Run `TERM_PROGRAM=iTerm.app viu /workspace/image.png` to select iTerm2 graphics for that command, or run `viu /workspace/image.png` for colored blocks. Inline images are visible in windows receiving the live output. Opening or reloading a window restores text history from the shared session without its images.
 
 | Icon | Meaning |
 | --- | --- |

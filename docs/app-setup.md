@@ -2,7 +2,7 @@
 
 Choose an APP in the tree. Its details include lifecycle controls, the runner configuration and the authentication profile. The profile can be changed independently of the manifest.
 
-Under **Manifest**, choose a file, edit JSON or open a template advertised by an installed runner. A file picker displays paths available to the signed-in USER. The APP also needs access to the source and to its working directory. Relative working directories in a file manifest resolve from the containing directory.
+Under **Manifest**, choose a file, select **Custom JSON** to edit the manifest directly, or open a template advertised by an installed runner. The manifest editor shows known fields as a form and supports switching to the full JSON document. A file picker displays paths available to the signed-in USER. The APP also needs access to the source and to its working directory. Relative working directories in a file manifest resolve from the containing directory.
 
 A form template can prefill values from the current manifest. Read the warnings before applying a replacement. Generating a preview leaves the APP unchanged. Applying it requires permission to set the manifest. On a running APP, check whether a restart is needed to pick up the new configuration. Where several runner configurations match, choose the desired pair.
 

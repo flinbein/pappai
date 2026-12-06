@@ -208,12 +208,14 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       res.setHeader('Referrer-Policy', 'no-referrer');
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    // The embedded terminal creates style elements in whichever page opened the workspace.
-    const terminalStyles = req.method === 'GET' && isWebPage(path) ? "; style-src 'self' 'unsafe-inline'" : '';
+    // The terminal injects styles and uses Wasm and blob URLs for inline images.
+    const workspacePolicy = req.method === 'GET' && isWebPage(path)
+      ? "; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob:"
+      : '';
     const formAction = path === '/terminal' ? "'none'" : "'self'";
     res.setHeader('Content-Security-Policy',
       "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action " +
-      formAction + terminalStyles);
+      formAction + workspacePolicy);
 
     let id = null;
     try {

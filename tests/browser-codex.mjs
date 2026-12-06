@@ -92,7 +92,11 @@ export async function exerciseRunnerInstaller(page, exec, detached, codex, captu
     await page.getByRole('button',{name:'Features',exact:true}).click();
     await page.locator('[data-action="methods/'+method+'"]').click();
   }
-  await page.locator('#arguments').fill(JSON.stringify(codex ? {} : {value:'terminal release'}));
+  await page.locator('#method-call').waitFor();
+  const raw=page.locator('#method-call').getByRole('button',{name:'JSON',exact:true});
+  if (await raw.count()) await raw.click();
+  const argumentsInput=page.locator('#arguments');
+  if (!codex || await argumentsInput.count()) await argumentsInput.fill(JSON.stringify(codex ? {} : {value:'terminal release'}));
   await page.locator('#method-call [type="submit"]').click();
   await page.locator('#method-result').filter({hasText:codex ? 'configured' : 'terminal release'}).waitFor();
   const result = JSON.parse(await page.locator('#method-result').textContent());

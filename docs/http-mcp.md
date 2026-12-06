@@ -17,4 +17,4 @@ Each authorized installation has its own CLIENT and streams. Stop the CLIENT to 
 
 USER nodes currently declare no application events. Publishing as a USER is rejected on every transport. System events are emitted by the controller.
 
-When a process APP call fails after the controller allocates it, `pappai_call` returns `structuredContent.callId`. This value matches the worker’s call ID. Errors before allocation may omit it.
+When a process APP call fails after the controller allocates it, `pappai_call` returns `structuredContent.callId`. This value matches the worker’s call ID. When the APP returns an object with ok: false, the result fields appear beside the ID. Errors before allocation may omit it.

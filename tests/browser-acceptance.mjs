@@ -19,7 +19,8 @@ import {exerciseUiTree} from './browser-ui-tree.mjs';
 // Run explicitly from a host with Docker and Chrome. The test owns the container and its data.
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL("../examples/extract-text/manifest.json", import.meta.url)));
-manifest.run.settings.cwd = '/opt/pappai/examples/extract-text';
+const examplePath = '/workspace/extract-text';
+manifest.run.settings.cwd = examplePath;
 const runId = "pappai-browser-" + randomUUID();
 const require = createRequire(import.meta.url);
 const webPackage = process.env.PAPPAI_BROWSER_WEB_PACKAGE
@@ -402,8 +403,8 @@ async function checkSharedTerminal(owner, first, second, socket) {
   // takes the PTY. This exercises the fallback with trusted key and mouse input.
   const identity = await (await viewer.request.get(origin+'/api/session')).json();
   await viewer.evaluate(({user,browserSession}) => {
-    window.otherTerminalWindow = new SharedWorker('/api/web-worker-v1.js',{
-      type:'module', name:JSON.stringify([user,browserSession]), extendedLifetime:true,
+    window.otherTerminalWindow = new SharedWorker('/api/web-worker-v2.js',{
+      type:'module', name:JSON.stringify([user,browserSession,2]), extendedLifetime:true,
     });
     const port = window.otherTerminalWindow.port;
     port.onmessage = ({data}) => {
@@ -493,7 +494,8 @@ async function checkMethodLink(context, origin, app) {
   const form = page.locator('#method-call');
   await form.waitFor();
   const draft = '{"text":"  bookmarked  "}';
-  await page.locator('#arguments').fill(draft);
+  const input=form.getByRole('textbox',{name:'text',exact:true});
+  await input.fill('  bookmarked  ');
   const historyLength = await page.evaluate(() => history.length);
   for (const [index, pane] of ['tree','node','action'].entries()) {
     await page.locator('.breadcrumbs button').nth(index).click();
@@ -504,14 +506,18 @@ async function checkMethodLink(context, origin, app) {
     assert.deepEqual(visible, [0,1,2].map(n => n === index));
   }
   assert.equal(await page.evaluate(() => history.length), historyLength);
-  assert.equal(await page.locator('#arguments').inputValue(), draft);
+  assert.equal(await input.inputValue(), '  bookmarked  ');
   assert.equal(calls.length, 0);
+  await form.getByRole('button',{name:'JSON',exact:true}).click();
+  assert.deepEqual(JSON.parse(await page.locator('#arguments').inputValue()),JSON.parse(draft));
   await page.locator('#arguments').fill('{');
-  await form.getByRole('button').click();
+  await form.getByRole('button',{name:'Call method',exact:true}).click();
   await page.locator('#method-result').filter({hasText:'Invalid JSON'}).waitFor();
   assert.equal(calls.length, 0);
   await page.locator('#arguments').fill(draft);
-  await form.getByRole('button').click();
+  await form.getByRole('button',{name:'Form',exact:true}).click();
+  assert.equal(await input.inputValue(),'  bookmarked  ');
+  await form.getByRole('button',{name:'Call method',exact:true}).click();
   await page.locator('#method-result').filter({hasText:'bookmarked'}).waitFor();
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].params.data, JSON.parse(draft));
@@ -676,6 +682,156 @@ acceptance: try {
   await accountAction(admin, '#logout');
   await admin.locator("#login").click();
   await admin.locator("#workspace").waitFor({state:"visible"});
+  if (process.argv.includes('--terminal-media')) {
+    const pageErrors = [];
+    admin.on('pageerror', error => pageErrors.push(error.message));
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgCPgPAAGjAVC5lHV2AAAAAElFTkSuQmCC';
+    docker('exec',runId,'node','-e',
+      'require("node:fs").writeFileSync("/workspace/terminal-media.png",Buffer.from(process.argv[1],"base64"))',png);
+    await admin.goto(origin+'/terminal');
+    const shell = await terminal(admin,{sandbox:false,canChooseSandbox:true});
+    await shell.command('TERM_PROGRAM=iTerm.app viu -w 4 -h 3 /workspace/terminal-media.png');
+    const canvas = '.terminal-frame:not([hidden]) canvas.xterm-image-layer';
+    await admin.waitForFunction(selector => {
+      const layer = document.querySelector(selector);
+      return layer && layer.getContext('2d').getImageData(0,0,layer.width,layer.height).data.some(value => value > 0);
+    },canvas,{timeout:10_000});
+
+    const link = origin+'/terminal-link-test';
+    await admin.context().route(link, route => route.fulfill({body:'Terminal link opened'}));
+    await shell.command(String.raw`printf '\033P0;0q"1;1;24;6#1;2;100;0;0#1!24~\033\134\n%s\n' '${link}'`);
+    await admin.waitForFunction(selector => {
+      const layer = document.querySelector(selector);
+      if (!layer) return false;
+      const rgba = layer.getContext('2d').getImageData(0,0,layer.width,layer.height).data;
+      return rgba.some((value, i) => i % 4 === 0 && value === 255 && rgba[i+1] === 0 && rgba[i+2] === 0 && rgba[i+3] === 255);
+    },canvas,{timeout:10_000}).catch(error => {
+      throw new Error('SIXEL output did not draw red pixels. '+pageErrors.join('; '), {cause:error});
+    });
+    const printedLink = admin.locator('.terminal-frame:not([hidden]) .xterm-rows').getByText(link,{exact:true});
+    const bounds = await printedLink.boundingBox();
+    assert.ok(bounds,'Terminal output contains the URL');
+    const x = bounds.x + bounds.width/2, y = bounds.y + bounds.height/2;
+    await admin.mouse.move(x,y);
+    const [popup] = await Promise.all([admin.context().waitForEvent('page',{timeout:10_000}),admin.mouse.click(x,y)]);
+    await popup.waitForURL(link);
+    await popup.close();
+    console.log('PASS: viu inline PNG, SIXEL and clickable HTTP links in the web terminal');
+    break acceptance;
+  }
+  if (process.argv.includes('--terminal-stdio')) {
+    const input='/workspace/stdio-input.bin',output='/workspace/stdio-output.bin';
+    const data=Buffer.from([65,0,66,255]);
+    docker('exec',runId,'node','-e',`const fs=require('node:fs');fs.writeFileSync('${input}',Buffer.from([65,0,66,255]));fs.writeFileSync('${output}','old');`);
+    const saved=path=>Buffer.from(docker('exec',runId,'node','-e',`process.stdout.write(require('node:fs').readFileSync(process.argv[1]).toString('base64'))`,path),'base64');
+    const spec=String.raw`/bin/sh -c 'cat; printf "diagnostic\n" >&2'`;
+    await admin.goto(origin+'/terminal');
+    const launch=admin.locator('#terminal-launch');
+    const active=admin.locator('.terminal-frame:not([hidden])');
+    async function route(direction,choice,path) {
+      const row=launch.locator('.stdio-row').nth(direction==='stdin'?0:1);
+      await row.locator('summary').click();
+      await row.getByRole('button',{name:choice}).click();
+      if (path) await launch.getByLabel(direction==='stdin'?'Server input path':'Server output path').fill(path);
+    }
+    async function setup() {
+      await admin.locator('#new-terminal').click();
+      await launch.getByLabel('Command',{exact:true}).fill(spec);
+      await launch.locator('.terminal-stdio > summary').click();
+    }
+    async function serverFiles(target=output) {
+      await setup();await route('stdin','Server file',input);await route('stdout','Server file',target);
+    }
+    const prompt=active.getByRole('group',{name:'Output file already exists'});
+    await serverFiles();
+    await launch.getByRole('button',{name:'Run',exact:true}).click();
+    await prompt.waitFor(); assert.equal(saved(output).toString(),'old');
+    await prompt.getByRole('button',{name:'Cancel'}).click();
+    await launch.waitFor(); assert.equal(saved(output).toString(),'old');
+    await serverFiles();
+    await launch.getByRole('button',{name:'Run as administrator',exact:true}).click();
+    await prompt.getByRole('button',{name:'Append'}).click();
+    await active.getByText('diagnostic',{exact:false}).first().waitFor();
+    await admin.locator('[role=tab][data-state=closed][aria-selected=true]').waitFor();
+    assert.deepEqual(saved(output),Buffer.concat([Buffer.from('old'),data]));
+    await serverFiles();
+    await launch.getByRole('button',{name:'Run',exact:true}).click();
+    await prompt.getByRole('button',{name:'Replace'}).click();
+    await admin.locator('[role=tab][data-state=closed][aria-selected=true]').waitFor();
+    assert.deepEqual(saved(output),data);
+    await serverFiles(input);
+    await launch.getByRole('button',{name:'Run',exact:true}).click();
+    await active.getByRole('alert').filter({hasText:'same file'}).waitFor();
+    assert.deepEqual(saved(input),data);
+    await setup();
+    await launch.getByLabel('Local input file').setInputFiles({name:'from-browser.bin',mimeType:'application/octet-stream',buffer:data});
+    await route('stdout','Download');
+    const download=admin.waitForEvent('download');
+    await launch.getByRole('button',{name:'Run',exact:true}).click();
+    assert.deepEqual(readFileSync(await (await download).path()),data);
+    await active.getByText('diagnostic',{exact:false}).first().waitFor();
+    await setup();
+    await launch.getByLabel('Command',{exact:true}).fill(String.raw`/bin/sh -c 'printf partial; printf waiting >&2; sleep 20'`);
+    const partial='/workspace/stdio-partial.bin';
+    await route('stdout','Server file',partial);
+    await launch.getByRole('button',{name:'Run',exact:true}).click();
+    await active.getByText('waiting',{exact:false}).first().waitFor();
+    await active.getByRole('button',{name:'Stop',exact:true}).click();
+    await admin.locator('[role=tab][data-state=nonzero][aria-selected=true]').waitFor();
+    assert.equal(saved(partial).toString(),'partial');
+    const call=(node,method,data)=>rpc(admin,'call',{node,method,data});
+    const {id:app}=await configuredApp(call,'~',{name:'Stdio APP',permissions:[],source:{manifest:{
+      run:{type:'process',settings:{cwd:'/tmp',command:'sh',features:{relay:{type:'method',version:'1',description:'Relay files',pipe:true,
+        schema:{input:{const:{}}},command:{command:'sh',args:['-c','cat; printf app-diagnostic >&2']}}}}},executors:{mode:'oneShot'}}}});
+    await call(app,'$.lifecycle.start',{});
+    await admin.goto(origin+'/nodes/'+app+'/features/relay');
+    await launch.locator('.terminal-stdio > summary').click();
+    await route('stdin','Server file',input);
+    const appOutput='/workspace/stdio-app.bin';
+    await route('stdout','Server file',appOutput);
+    await launch.getByRole('button',{name:'Run',exact:true}).click();
+    await active.getByText('app-diagnostic',{exact:false}).first().waitFor();
+    await admin.locator('[role=tab][data-state=closed][aria-selected=true]').waitFor();
+    assert.deepEqual(saved(appOutput),data);
+    console.log('PASS: terminal stdio, binary transfer, server files, cancellation, and USER file access for an APP method');
+    break acceptance;
+  }
+  if (process.argv.includes('--schema-forms')) {
+    await admin.setViewportSize({width:390,height:760});
+    await admin.goto(origin+'/nodes/~/features/%24.children.createApp');
+    const form=admin.locator('#method-call');
+    const name=form.getByRole('textbox',{name:'name',exact:true});
+    await name.fill('From schema form');
+    await form.getByRole('button',{name:'JSON',exact:true}).click();
+    assert.deepEqual(JSON.parse(await form.locator('#arguments').inputValue()),{name:'From schema form'});
+    await form.locator('#arguments').fill('{');
+    await form.getByRole('button',{name:'Call method',exact:true}).click();
+    await admin.locator('#method-result').filter({hasText:'Invalid JSON'}).waitFor();
+    await form.locator('#arguments').fill('{"name":"Created from schema"}');
+    await form.getByRole('button',{name:'Form',exact:true}).click();
+    assert.equal(await name.inputValue(),'Created from schema');
+    await form.getByRole('button',{name:'Call method',exact:true}).click();
+    const id=await admin.waitForFunction(()=>{
+      try{return JSON.parse(document.querySelector('#method-result').textContent).id;}catch{return null;}
+    });
+    const node=await id.jsonValue();
+    await admin.goto(origin+'/nodes/'+node+'/features/%24.node.get');
+    const read=admin.locator('#method-call');
+    await read.getByRole('button',{name:'Call method',exact:true}).waitFor();
+    assert.equal(await read.locator('.schema-input').count(),0);
+    await read.getByRole('button',{name:'Call method',exact:true}).click();
+    await admin.locator('#method-result').filter({hasText:'Created from schema'}).waitFor();
+    await admin.goto(origin+'/nodes/'+node+'/permissions');
+    const permissions=admin.locator('#edit-permissions');
+    await permissions.getByRole('button',{name:'No restrictions',exact:true}).click();
+    await permissions.getByRole('button',{name:'Save permissions',exact:true}).click();
+    await permissions.getByRole('button',{name:'Edit rules',exact:true}).click();
+    await permissions.getByRole('button',{name:'Save permissions',exact:true}).click();
+    const saved=await rpc(admin,'call',{node,method:'$.permissions.get'});
+    assert.deepEqual(saved.permissions,[]);
+    console.log('PASS: mobile schema form, JSON round-trip and permission rules via the controller');
+    break acceptance;
+  }
   const inContainer = (...args) => docker("exec",runId,...args);
   const background = (...args) => docker("exec","-d",runId,...args);
   const call = (node,method,data)=>rpc(admin,"call",{node,method,data});
@@ -758,8 +914,9 @@ acceptance: try {
   await observer.page.locator(`[data-node="${team}"]`).waitFor();
   const userEmail = "limited@example.test";
   const {id:user} = await call(team,"$.children.createUser",{name:userEmail,email:userEmail});
+  inContainer('cp','-R','/opt/pappai/examples/extract-text',examplePath);
   const {id:app} = await configuredApp(call,team,{
-    name:"Extract",permissions:[{read:"/opt/pappai/examples/extract-text"}],source:{manifest},
+    name:"Extract",permissions:[{read:examplePath}],source:{manifest},
   });
   assert.equal((await rpc(admin,"discover",{})).find(n=>n.id===app).status,"stopped");
   await observer.page.locator(`[data-node="${app}"]`).click();
@@ -797,7 +954,7 @@ acceptance: try {
   await admin.getByRole('button',{name:'Extract',exact:true}).click({timeout:3000});
   const management = admin.locator('#app-management');
   await management.locator('#manifest-details summary').click();
-  const file = '/opt/pappai/examples/extract-text/manifest.json';
+  const file = examplePath+'/manifest.json';
   await offlineCall(app,'$.app.manifest.set',{source:{file,override:{run:{settings:{env:{DEMO:{secret:'browser-test'}}}}}}});
   await management.getByRole('link',{name:'From file'}).click();
   await admin.waitForFunction(expected=>document.querySelector('.manifest-editor input')?.value===expected,file);
@@ -817,6 +974,7 @@ acceptance: try {
   assert.ok(preview.run.persistentProcess);
   assert.equal((await offlineCall(app,'$.app.manifest.get',{})).file,file,'Preview must preserve the file source');
   await management.getByRole('link',{name:'Custom JSON'}).click();
+  await admin.locator('.manifest-editor').getByRole('button',{name:'JSON',exact:true}).click();
   await admin.locator('.json-editor .monaco-editor .view-lines').filter({hasText:'run'}).waitFor();
   const delayed = structuredClone(manifest);
   delayed.run.settings.args = ['-e', `process.stdin.once('data',bytes=>{
@@ -826,7 +984,7 @@ acceptance: try {
   });`];
   async function save(manifest) {
     await admin.setViewportSize({width:390,height:760});
-    await admin.getByRole('textbox',{name:'Manifest JSON',exact:true}).fill(JSON.stringify(manifest,null,2));
+    await admin.getByRole('textbox',{name:'Manifest',exact:true}).fill(JSON.stringify(manifest,null,2));
     if((await management.locator('#app-status').textContent())==='Running') admin.once('dialog',dialog=>dialog.accept());
     await admin.locator('#app-save').click();
     const feedback=admin.locator('#app-feedback');
@@ -906,7 +1064,7 @@ acceptance: try {
   await direct.page.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent.includes('#'));
   // This is the only interactive shell in the disposable controller. Read its
   // PID independently, then ask the original tab for $$ after switching releases.
-  const originalShell = docker('exec', runId, 'pgrep', '-xf', '(/bin/)?sh -i');
+  const originalShell = docker('exec', runId, 'pgrep', '-xf', '(/bin/)?sh( -i)?');
   assert.match(originalShell, /^[1-9]\d*$/);
   const nextVersion = '0.0.0-browser-acceptance';
   activateWebRelease(nextVersion);
