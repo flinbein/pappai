@@ -245,6 +245,6 @@ export async function exerciseProfileTerminal(page, profile, administrator=false
   } catch (error) {
     throw new Error('Disposable PROFILE terminal: '+(await screen.allTextContents()).join('').slice(-3000),{cause:error});
   }
-  const tab = page.locator('.terminal-tab[data-terminal][aria-selected=true]');
+  const tab = page.locator('.terminal-tab[data-terminal]:is([aria-selected=true],[aria-current=true])');
   await page.locator('[data-close-terminal="'+await tab.getAttribute('data-terminal')+'"]').click();
 }

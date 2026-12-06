@@ -157,10 +157,10 @@ async function accountAction(page, selector) {
 }
 async function launchTerminal(page, commandLine, administrator = false) {
   const launcher = page.locator('#new-terminal');
-  if (await launcher.getAttribute('aria-selected') !== 'true') await launcher.click();
+  if (!await page.locator('#terminal-launch').isVisible()) await launcher.click();
   if (commandLine !== undefined) await page.locator('#terminal-command').fill(commandLine);
   await page.locator(administrator ? '#start-admin-terminal' : '#start-terminal').click();
-  const selected = page.locator('.terminal-tab[data-terminal][aria-selected=true]');
+  const selected = page.locator('.terminal-tab[data-terminal]:is([aria-selected=true],[aria-current=true])');
   await selected.waitFor();
   const id = await selected.getAttribute('data-terminal');
   const tab = page.locator(`.terminal-tab[data-terminal="${id}"]`);
@@ -222,7 +222,7 @@ async function sendTerminalLine(page, line) {
 async function terminal(page, {sandbox, canChooseSandbox}) {
   if (new URL(page.url()).pathname !== '/terminal') await page.locator('#nav-terminal').click();
   const launcher = page.locator('#new-terminal');
-  if (await launcher.getAttribute('aria-selected') !== 'true') await launcher.click();
+  if (!await page.locator('#terminal-launch').isVisible()) await launcher.click();
   assert.equal(await page.locator('#terminal-command').inputValue(), '/bin/sh');
   assert.equal(await page.locator('#start-admin-terminal').isVisible(), canChooseSandbox);
   const {tab, close} = await launchTerminal(page, undefined, !sandbox);
@@ -231,7 +231,7 @@ async function terminal(page, {sandbox, canChooseSandbox}) {
   assert.equal(await page.locator('.terminal-statusbar').count(), 0);
   await page.waitForFunction(() => /[#$]\s*$/.test(document.querySelector('.terminal-frame:not([hidden]) .xterm-rows')?.textContent ?? ''));
   async function command(line) {
-    if (await tab.getAttribute('aria-selected') !== 'true') await tab.click();
+    if (await tab.getAttribute('aria-current') !== 'true' && await tab.getAttribute('aria-selected') !== 'true') await tab.click();
     await sendTerminalLine(page, line);
   }
   return {page, tab, close, command};
@@ -295,7 +295,7 @@ async function checkLegacyWorkerReload(owner, first) {
     await tab.click();
     await viewer.waitForFunction(id => history.state?.pappaiView?.terminal?.id === Number(id), id);
     await viewer.reload();
-    await tab.and(viewer.locator('[aria-selected=true]')).waitFor();
+    await tab.and(viewer.locator(':is([aria-selected=true],[aria-current=true])')).waitFor();
     await viewer.locator('.terminal-frame:not([hidden]) .xterm-rows').getByText('sharedhistory',{exact:true}).waitFor();
     console.log('PASS: selected terminal and its scrollback survive reload with a legacy registry');
   } finally {
@@ -347,7 +347,7 @@ async function checkSharedTerminal(owner, first, second, socket) {
   const area = await viewer.locator(screen).boundingBox();
   await viewer.mouse.move(area.x+area.width/2,area.y+area.height/2);
   await viewer.mouse.wheel(150,0);
-  await tab(secondId).and(viewer.locator('[aria-selected=true]')).waitFor();
+  await tab(secondId).and(viewer.locator(':is([aria-selected=true],[aria-current=true])')).waitFor();
   await active(viewer).waitFor({timeout:3000});
 
   // Record every ownership request, including a transient one before a click.
@@ -375,7 +375,7 @@ async function checkSharedTerminal(owner, first, second, socket) {
     await viewer.mouse.down();
     await sleep(350); // The click can finish after the focus delay expires.
     await viewer.mouse.up();
-    await target.and(viewer.locator('[aria-selected=true]')).waitFor();
+    await target.and(viewer.locator(':is([aria-selected=true],[aria-current=true])')).waitFor();
     await sleep(300);
     const requests = await viewer.evaluate(() => window.takeRequests);
     assert.ok(!requests.includes(Number(firstId)), 'Raising the window to choose another tab must preserve ownership of A');
@@ -393,7 +393,7 @@ async function checkSharedTerminal(owner, first, second, socket) {
           await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
           await page.mouse.wheel(delta,0);
         } else await touchStroke(page,screen,-delta,0,2);
-        await page.locator(`.terminal-tab[data-terminal="${id}"][aria-selected=true]`).waitFor({timeout:3000});
+        await page.locator(`.terminal-tab[data-terminal="${id}"]:is([aria-selected=true],[aria-current=true])`).waitFor({timeout:3000});
         await active(page).waitFor();
       }
     }
@@ -464,7 +464,7 @@ async function checkSharedTerminal(owner, first, second, socket) {
   await active(viewer).waitFor();
   await viewer.evaluate(() => window.otherTerminalWindow.port.postMessage({type:'panel.detach'}));
   await viewer.reload();
-  await tab(firstId).and(viewer.locator('[aria-selected=true]')).waitFor();
+  await tab(firstId).and(viewer.locator(':is([aria-selected=true],[aria-current=true])')).waitFor();
   await active(viewer).waitFor();
   await viewer.locator(frame+' .xterm-rows').getByText('newowner',{exact:true}).waitFor();
   await sendTerminalLine(viewer,"printf 'reload%s\\n' survived");
@@ -726,7 +726,7 @@ acceptance: try {
     const saved=path=>Buffer.from(docker('exec',runId,'node','-e',`process.stdout.write(require('node:fs').readFileSync(process.argv[1]).toString('base64'))`,path),'base64');
     const spec=String.raw`/bin/sh -c 'cat; printf "diagnostic\n" >&2'`;
     await admin.goto(origin+'/terminal');
-    const launch=admin.locator('#terminal-launch');
+    let launch=admin.locator('#terminal-launch');
     const active=admin.locator('.terminal-frame:not([hidden])');
     async function route(direction,choice,path) {
       const row=launch.locator('.stdio-row').nth(direction==='stdin'?0:1);
@@ -737,7 +737,7 @@ acceptance: try {
     async function setup() {
       await admin.locator('#new-terminal').click();
       await launch.getByLabel('Command',{exact:true}).fill(spec);
-      await launch.locator('.terminal-stdio > summary').click();
+      await launch.locator('summary').filter({hasText:/^stdio$/}).click();
     }
     async function serverFiles(target=output) {
       await setup();await route('stdin','Server file',input);await route('stdout','Server file',target);
@@ -747,17 +747,17 @@ acceptance: try {
     await launch.getByRole('button',{name:'Run',exact:true}).click();
     await prompt.waitFor(); assert.equal(saved(output).toString(),'old');
     await prompt.getByRole('button',{name:'Cancel'}).click();
-    await launch.waitFor(); assert.equal(saved(output).toString(),'old');
+    await prompt.waitFor({state:'hidden'}); assert.equal(saved(output).toString(),'old');
     await serverFiles();
     await launch.getByRole('button',{name:'Run as administrator',exact:true}).click();
     await prompt.getByRole('button',{name:'Append'}).click();
     await active.getByText('diagnostic',{exact:false}).first().waitFor();
-    await admin.locator('[role=tab][data-state=closed][aria-selected=true]').waitFor();
+    await admin.locator('.terminal-drawer-status[data-state=closed]').waitFor();
     assert.deepEqual(saved(output),Buffer.concat([Buffer.from('old'),data]));
     await serverFiles();
     await launch.getByRole('button',{name:'Run',exact:true}).click();
     await prompt.getByRole('button',{name:'Replace'}).click();
-    await admin.locator('[role=tab][data-state=closed][aria-selected=true]').waitFor();
+    await admin.locator('.terminal-drawer-status[data-state=closed]').waitFor();
     assert.deepEqual(saved(output),data);
     await serverFiles(input);
     await launch.getByRole('button',{name:'Run',exact:true}).click();
@@ -777,7 +777,7 @@ acceptance: try {
     await launch.getByRole('button',{name:'Run',exact:true}).click();
     await active.getByText('waiting',{exact:false}).first().waitFor();
     await active.getByRole('button',{name:'Stop',exact:true}).click();
-    await admin.locator('[role=tab][data-state=nonzero][aria-selected=true]').waitFor();
+    await admin.locator('.terminal-drawer-status[data-state=nonzero]').waitFor();
     assert.equal(saved(partial).toString(),'partial');
     const call=(node,method,data)=>rpc(admin,'call',{node,method,data});
     const {id:app}=await configuredApp(call,'~',{name:'Stdio APP',permissions:[],source:{manifest:{
@@ -785,13 +785,14 @@ acceptance: try {
         schema:{input:{const:{}}},command:{command:'sh',args:['-c','cat; printf app-diagnostic >&2']}}}}},executors:{mode:'oneShot'}}}});
     await call(app,'$.lifecycle.start',{});
     await admin.goto(origin+'/nodes/'+app+'/features/relay');
-    await launch.locator('.terminal-stdio > summary').click();
+    launch=admin.locator('.terminal-cli-form');
+    await launch.locator('summary').filter({hasText:/^stdio$/}).click();
     await route('stdin','Server file',input);
     const appOutput='/workspace/stdio-app.bin';
     await route('stdout','Server file',appOutput);
     await launch.getByRole('button',{name:'Run',exact:true}).click();
     await active.getByText('app-diagnostic',{exact:false}).first().waitFor();
-    await admin.locator('[role=tab][data-state=closed][aria-selected=true]').waitFor();
+    await admin.locator('.terminal-drawer-status[data-state=closed]').waitFor();
     assert.deepEqual(saved(appOutput),data);
     console.log('PASS: terminal stdio, binary transfer, server files, cancellation, and USER file access for an APP method');
     break acceptance;
@@ -881,10 +882,10 @@ acceptance: try {
     await admin.locator('[data-node="'+id+'"]').click();
     await admin.locator('[data-cli-method="probe.verify"]').click();
     await admin.getByRole('button',{name:'Run',exact:true}).click();
-    await assertTerminalState(admin.locator('.terminal-tab[data-terminal][aria-selected=true]'),'closed');
+    await assertTerminalState(admin.locator('.terminal-tab[data-terminal]:is([aria-selected=true],[aria-current=true])'),'closed');
     await admin.locator('.terminal-frame:not([hidden]) .xterm-rows').getByText(/probe.verify/).first().waitFor();
-    const terminalId = await admin.locator('.terminal-tab[aria-selected=true]').getAttribute('data-terminal');
-    const selectedTerminal = admin.locator('.terminal-tab[data-terminal="'+terminalId+'"][aria-selected=true]');
+    const terminalId = await admin.locator('.terminal-tab:is([aria-selected=true],[aria-current=true])').getAttribute('data-terminal');
+    const selectedTerminal = admin.locator('.terminal-tab[data-terminal="'+terminalId+'"]:is([aria-selected=true],[aria-current=true])');
     await admin.setViewportSize({width:390,height:760});
     await admin.locator('.breadcrumbs button').first().click();
     await admin.reload();
@@ -903,7 +904,7 @@ acceptance: try {
     assert.equal(await group.getAttribute('aria-expanded'),'true');
     await group.click();
     await admin.reload();
-    await admin.locator('#new-terminal[aria-selected=true]').waitFor();
+    await admin.locator('#terminal-launch').waitFor();
     await admin.locator('[data-close-group]').click();
     await group.waitFor({state:'detached'});
     console.log('PASS: PROFILE CLI launch, mobile pane restoration, closed PTY history, expanded terminal group and [+] across reload');
@@ -1124,7 +1125,7 @@ acceptance: try {
   await admin.locator('[data-node="~"]').click();
   await admin.locator('#nav-terminal .online-dot').waitFor();
   await admin.locator('#nav-terminal').click();
-  await optional.tab.and(admin.locator('[aria-selected=true]')).waitFor();
+  await optional.tab.and(admin.locator(':is([aria-selected=true],[aria-current=true])')).waitFor();
   await admin.locator('.terminal-frame:not([hidden]) .xterm-rows').getByText('closedscrollback',{exact:true}).waitFor();
   assert.ok(await admin.locator('.terminal-frame:not([hidden]) #ctrl').isDisabled());
   const completed = await launchTerminal(admin,
@@ -1141,11 +1142,11 @@ acceptance: try {
   const box = await admin.locator(errorFrame).boundingBox();
   await admin.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await admin.mouse.wheel(-150, 0);
-  await completed.tab.and(admin.locator('[aria-selected=true]')).waitFor({timeout:3000});
+  await completed.tab.and(admin.locator(':is([aria-selected=true],[aria-current=true])')).waitFor({timeout:3000});
   await failed.tab.click();
   await admin.locator('.terminal-track:not([data-moving])').waitFor();
   await touchStroke(admin, errorFrame, -150, 0, 2);
-  await admin.locator('#new-terminal[aria-selected=true]').waitFor({timeout:3000});
+  await admin.locator('#terminal-launch').waitFor({timeout:3000});
   await completed.tab.click();
   await admin.locator('.terminal-frame:not([hidden]) .xterm-rows').getByText('[two words][][$HOME]', {exact:true}).waitFor();
   for (const session of [failed, completed, optional]) {
@@ -1361,7 +1362,7 @@ acceptance: try {
   admin.once('dialog',dialog => dialog.accept());
   await remaining.locator('..').locator('[data-close-terminal]').click();
   await remaining.waitFor({state:'detached'});
-  await admin.locator('#new-terminal[aria-selected=true]').waitFor();
+  await admin.locator('#terminal-launch').waitFor();
   assert.equal(await admin.locator('.terminal-tab[data-terminal]').count(),0);
   await admin.locator('[data-node="~"]').click();
   assert.equal(await admin.locator('#nav-terminal .online-dot').count(),0);
