@@ -3,6 +3,7 @@ import { checkAppDirectory, runAppShell } from './app-shell.ts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {pinProfileMcpPolicy} from './sandbox.ts';
+import {profileMcpNetworkMethod} from './profile-methods.ts';
 import type { EventEmitter } from 'node:events';
 import { MethodStream,packet } from './method-stream.ts';
 import { prepare } from './manifest.ts';
@@ -661,7 +662,7 @@ export class Controller {
     if (app.type==='profile' && this.hooks.profileCliFeatures?.().has(method)) throw Error('Method requires a stream');
     if (app.type==='profile' && !method.startsWith('$.') && this.hooks.profileCall) {
       const [runner,...parts]=method.split('.');
-      if (parts.join('.')!=='mcp.test' || !this.hooks.supportsProfileMcp?.(runner))
+      if (!profileMcpNetworkMethod(parts.join('.')) || !this.hooks.supportsProfileMcp?.(runner))
         return this.hooks.profileCall(actor,app.id,method,data,worker?.id,signal,params.timeoutMs,callerView,context,authorize);
       const policy=()=>pinProfileMcpPolicy(this.store.profileMcpPolicy(app.id,actor,context,callerView?.sandbox ?? undefined),callerView?.mountSources);
       const initial=policy(), lifecycle=app.status;

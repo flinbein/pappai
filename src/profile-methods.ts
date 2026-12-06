@@ -4,6 +4,9 @@ import type { Sandbox } from './runner.ts';
 import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 
+const mcpNetworkMethods=new Set(['mcp.test','mcp.authorize','mcp.authorize.complete']);
+export const profileMcpNetworkMethod=(method:string)=>mcpNetworkMethods.has(method);
+
 type Host = EventEmitter & { profileSend:(message:object)=>void };
 export type ProfileReader=(actor:string,path:string,workerId?:string,callerView?:FileView,context?:PermissionContext)=>Buffer|Promise<Buffer>;
 type Pending = {

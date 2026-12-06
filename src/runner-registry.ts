@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 import { ProcessRunner, type Assignment, type InputRecord, type Sandbox } from './runner.ts';
 import type { PermissionContext, Store } from './store.ts';
 import { compilePolicySchema } from './policy-schema.ts';
-import { ProfileMethods, type ProfileReader } from './profile-methods.ts';
+import { ProfileMethods, profileMcpNetworkMethod, type ProfileReader } from './profile-methods.ts';
 
 const operations = ['list','add','disable','enable','restart','delete'];
 const registryMethods = operations.map(op=>'$.runners.'+op);
@@ -131,7 +131,7 @@ export class RunnerRegistry extends EventEmitter {
   }
   profileCall(actor:string,profileId:string,method:string,data:unknown,workerId?:string,signal?:AbortSignal,timeoutMs?:number,callerView?:FileView,context?:PermissionContext,authorize?:()=>void) {
     const [runner,...parts]=method.split('.');
-    const policy=this.supportsProfileMcp(runner) && parts.join('.')==='mcp.test'
+    const policy=this.supportsProfileMcp(runner) && profileMcpNetworkMethod(parts.join('.'))
       ? pinProfileMcpPolicy(this.store.profileMcpPolicy(profileId,actor,context,callerView?.sandbox ?? undefined),callerView?.mountSources) : undefined;
     return this.profiles.call(actor,profileId,method,data,workerId,signal,timeoutMs,callerView,context,authorize,policy);
   }

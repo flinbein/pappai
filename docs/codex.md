@@ -78,6 +78,15 @@ Pick servers in **MCP** when starting the PROFILE terminal. The built-in pappai 
 selected by default. An APP selects shared names in `run.settings.mcp.profile`.
 Changes to a saved server apply to new sessions and workers.
 
+### Sign in to an HTTP MCP server
+
+1. Save the server with an `oauth` object, for example `{"name":"tasks","url":"https://tasks.example.org/mcp","oauth":{}}`. The empty object requests dynamic registration. For a registered client, set `oauth.client_id` and supply `oauth.client_secret` if required. The provider must allow the registered HTTP loopback callback.
+2. Run `codex.mcp.authorize` with `{"name":"tasks"}` and open the returned `authorization_url`. Sign in and approve access.
+3. Copy the full final URL from the address bar, even if the loopback page cannot load. Pass it as `redirect_url` to `codex.mcp.authorize.complete` from the same PROFILE and pappai user.
+4. Call `codex.mcp.test` with the MCP name before selecting it for an APP or terminal.
+
+The OAuth account is shared by the consumers permitted to use this PROFILE entry. The runner refreshes the access token when the provider issues a refresh token. Use `codex.mcp.authorize.status` to check the stored grant and `codex.mcp.authorize.disconnect` to clear it.
+
 ## Working directory and shell commands
 
 For inline manifests set an absolute working directory on each launch: on persistent settings, on each task method, and on the incoming event handler if enabled. A file manifest can use paths relative to its directory and defaults to that directory. The APP needs access to the directory.
