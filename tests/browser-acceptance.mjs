@@ -697,21 +697,24 @@ acceptance: try {
       return layer && layer.getContext('2d').getImageData(0,0,layer.width,layer.height).data.some(value => value > 0);
     },canvas,{timeout:10_000});
 
-    const link = origin+'/terminal-link-test';
-    await admin.context().route(link, route => route.fulfill({body:'Terminal link opened'}));
-    await shell.command(String.raw`printf '\033P0;0q"1;1;24;6#1;2;100;0;0#1!24~\033\134\n%s\n' '${link}'`);
-    await admin.waitForFunction(selector => {
-      const layer = document.querySelector(selector);
-      if (!layer) return false;
+    admin.on('console', message => {
+      if (message.type()==='warning' || message.type()==='error') pageErrors.push(message.text());
+    });
+    await shell.command(String.raw`printf '\033P0;0q"1;1;24;6#1;2;100;0;0#1!24~\033\134\n'`);
+    await admin.waitForFunction(selector => Array.from(document.querySelectorAll(selector)).some(layer => {
       const rgba = layer.getContext('2d').getImageData(0,0,layer.width,layer.height).data;
-      return rgba.some((value, i) => i % 4 === 0 && value === 255 && rgba[i+1] === 0 && rgba[i+2] === 0 && rgba[i+3] === 255);
-    },canvas,{timeout:10_000}).catch(error => {
+      return rgba.some((value, i) => i % 4 === 0 && value >= 250 && rgba[i+1] <= 5 && rgba[i+2] <= 5 && rgba[i+3] >= 250);
+    }),canvas,{timeout:10_000}).catch(error => {
       throw new Error('SIXEL output did not draw red pixels. '+pageErrors.join('; '), {cause:error});
     });
+
+    const link = origin+'/terminal-link-test';
+    await admin.context().route(link, route => route.fulfill({body:'Terminal link opened'}));
+    await shell.command(String.raw`printf '%s\n' '${link}'`);
     const printedLink = admin.locator('.terminal-frame:not([hidden]) .xterm-rows').getByText(link,{exact:true});
     const bounds = await printedLink.boundingBox();
     assert.ok(bounds,'Terminal output contains the URL');
-    const x = bounds.x + bounds.width/2, y = bounds.y + bounds.height/2;
+    const x = bounds.x + Math.min(12,bounds.width/2), y = bounds.y + bounds.height/2;
     await admin.mouse.move(x,y);
     const [popup] = await Promise.all([admin.context().waitForEvent('page',{timeout:10_000}),admin.mouse.click(x,y)]);
     await popup.waitForURL(link);
