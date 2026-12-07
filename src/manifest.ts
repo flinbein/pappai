@@ -5,6 +5,7 @@ import { isAbsolute } from 'node:path';
 import { compilePolicySchema } from './policy-schema.ts';
 import { compileSubscriptions } from './subscriptions.ts';
 import type { RunnerSettings } from './runner.ts';
+import { processInstanceConfigurationSchema } from './process-configuration.ts';
 
 const ajv = new Ajv2020({ strict: true, addUsedSchema: false, ownProperties: true });
 addFormats(ajv);
@@ -96,8 +97,8 @@ type Manifest = {
   subscriptions?: unknown[];
   executors: { mode: 'oneShot'|'persistent'; poolSize?: number; maxLifetimeMs?: number; idleTimeoutMs?: number|null; maxRestarts?: number };
 };
-export const processRunConfigurationSchema = {
-  type:'object',additionalProperties:false,required:['settings','executors'],$defs:{pattern:patternDefinition},
+const previousProcessRunConfigurationSchema = {
+  type:'object',additionalProperties:false,required:['settings','executors'],
   properties:{executors:{...schema.properties.executors,allOf:[
     {if:{properties:{mode:{const:'oneShot'}}},then:{properties:{idleTimeoutMs:false,maxRestarts:false}}},
     {if:{properties:{mode:{const:'persistent'}}},then:{properties:{poolSize:false,maxLifetimeMs:false}}},
@@ -108,6 +109,10 @@ export const processRunConfigurationSchema = {
     },required:['features'],
   }},
 };
+export const processRunConfigurationSchema = {
+  $defs:{pattern:patternDefinition},
+  oneOf:[previousProcessRunConfigurationSchema,processInstanceConfigurationSchema(sharedSettings.features)],
+};
 const validate = ajv.compile<Manifest>(schema);
 const checkProcessSettings = ajv.compile<ManifestSettings & {command:string;cwd:string;args?:string[]}>({...processSettings,$defs:{pattern:patternDefinition}});
 
@@ -116,6 +121,7 @@ export function compileSchema(value: any) {
 }
 export function prepare(source: any) {
   const named = typeof source?.configuration === 'string';
+  const instance = named && !!source.template && !source.template.executors;
   if (named) {
     const {configuration,template,...applied}=source;
     source=applied;
@@ -173,7 +179,7 @@ export function prepare(source: any) {
       throw Error('NUL is not allowed in process settings');
     runtime.args = args;
   }
-  return {features, settings:runtime,
+  return {features, settings:runtime, instance,
     runnerType: source.run.type, mode, poolSize, maxLifetimeMs, idleTimeoutMs, maxRestarts:source.executors.maxRestarts ?? 0,
     subscriptions: compileSubscriptions(source.subscriptions ?? [])};
 }

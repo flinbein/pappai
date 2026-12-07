@@ -11,6 +11,45 @@ import test from 'node:test';
 import { WebSocket } from 'ws';
 import { createService } from '../src/server.ts';
 import { cliLaunchPlan } from '../src/runner-installation.ts';
+import { configuredApp } from './configured-app.mjs';
+
+test('a registered Codex alias inherits via PROFILE scope and stops the APP on revocation', async t => {
+  const root=mkdtempSync(join(tmpdir(),'pappai-inheritance-'));
+  const runner='codex-stable';
+  const directory=join(root,runner);
+  mkdirSync(directory);
+  const entrypoint=join(directory,'runner.cjs');
+  writeFileSync(entrypoint,`
+    process.on('message',message=>{if(message.type==='close')process.disconnect()});
+    process.send({type:'runnerReady',payload:{kind:'codex',runConfigurationSchema:{
+      type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false}},required:['settings'],
+    }}});
+  `);
+  const db=new DatabaseSync(':memory:');
+  const {store,controller,close,initialized}=createService({db,origin:'http://localhost',runnerRoot:root});
+  t.after(async()=>{await close();db.close();rmSync(root,{recursive:true,force:true});});
+  await initialized;
+  const admin=store.ensureAdmin('owner@example.test');
+  const call=(node:string,method:string,data:unknown={})=>controller.call(admin.id,{node,method,data,timeoutMs:3000});
+  await call('~','$.runners.add',{name:runner,entrypoint});
+  const source=store.create('~','profile',{name:'Public'}).id;
+  const child=store.create('~','profile',{name:'Personal'}).id;
+  await call(source,'$.lifecycle.start');
+  await call(child,'$.lifecycle.start');
+  const inherit=runner+'.authorize.inherit';
+  assert.equal(controller.help(admin.id,{node:child,features:inherit})[inherit].type,'method');
+  await assert.rejects(call(child,inherit,{profile:source}),/unavailable/);
+  await call(source,'$.profile.scope.set',{scope:[child]});
+  await call(child,inherit,{profile:source});
+  const {id}=await configuredApp(call,'~',{name:'Agent',profile:child,source:{manifest:{
+    run:{type:runner,settings:{cwd:process.cwd(),features:{}}},executors:{mode:'oneShot'},
+  }}});
+  await call(child,'$.profile.scope.set',{scope:[id]});
+  await call(id,'$.lifecycle.start');
+  assert.deepEqual(await call(id,'$.lifecycle.get'),{status:'working'});
+  await call(source,'$.profile.scope.set',{scope:[]});
+  assert.deepEqual(await call(id,'$.lifecycle.get'),{status:'error'});
+});
 
 test('PROFILE CLI discovery, method permits and interactive credential import', {timeout:30_000}, async t=>{
   const root=mkdtempSync(join(tmpdir(),'pappai-profile-cli-'));

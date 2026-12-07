@@ -48,6 +48,12 @@ The runner declares methods under its registered name, such as `codex.setup`, `c
 
 Each connection has a private service directory, for example `$PAPPAI_PROFILES_DIR/{profileId}/{runnerName}/`. The runner defines the supported setup methods, validates the input and stores its connection files. A failed import preserves the previous working connection. Status can report a completed import and a successful access check separately. Responses and help omit secrets.
 
+### Inherited Codex connections
+
+On the consuming PROFILE, call `<runner>.authorize.inherit({"profile":"SOURCE_PROFILE_ID"})`, using the installed runner name. The source PROFILE's scope must select the consuming PROFILE. The consuming PROFILE's scope selects its APPs or terminal users. The controller checks each link in a chain and rejects cycles when saving a link.
+
+Codex uses the authorization of the last PROFILE in the chain. An MCP server declared closer to the consumer wins when two PROFILEs declare the same name. The selected server uses its owner's credentials and resource policy. Turning off an upstream PROFILE or withdrawing its scope stops dependent APPs and closes affected terminals.
+
 A USER or agent can import a file prepared in advance.
 
 ```json

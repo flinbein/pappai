@@ -1,49 +1,63 @@
-# The process runner
+# Process Runner
 
-The `process` runner executes methods and receives subscribed events. The controller maintains the queue, validates the contract and reserves a slot before starting a process. [Configuring pools and subscriptions](../../app-exchange.md)
+Each configuration can declare temporary triggers and named permanent processes. The runner schedules work inside the APP instance. The controller checks method and event permissions and validates the public feature contract.
 
-## stdin and stdout
+## Configuration
 
-Each record ends with a newline. Events, incoming calls and replies to the process's own requests all arrive on the same stdin stream. A single pipe read can contain several lines or part of a line. In Node.js, use `readline.createInterface({input:process.stdin})`.
-
-An incoming call on stdin and its reply on stdout look like this.
-
-```jsonl
-{"from":"chat-agent","id":"call-7","method":"message.extractText","data":{"text":"  Hello  "}}
-{"id":"call-7","result":"Hello"}
+```json
+{
+  "inbox": {
+    "settings": {
+      "cwd": "/workspace",
+      "queue": {"slots": 4},
+      "features": {
+        "inbox": {"type": "document", "description": "Operations on the inbox."},
+        "inbox.status": {"type": "method", "description": "Read the inbox status.", "version": "1"}
+      },
+      "persistent": {
+        "reader": {
+          "command": "/workspace/inbox-server",
+          "autorun": true,
+          "methods": ["inbox.status"],
+          "subscriptions": {"mail": {"node": "mailbox-id", "events": "mail.received"}}
+        }
+      },
+      "triggers": [
+        {
+          "events": {"mail.received": {"type": "object", "required": ["text"]}},
+          "node": "mailbox-id",
+          "run": {"command": "/workspace/index-mail"},
+          "input": {"stdin": {"from": "parameters", "select": "/data"}}
+        }
+      ]
+    }
+  }
+}
 ```
 
-An event occupies one line on stdin. Delivery under a personal subscription rule includes the rule's ID.
+Each advertised method has one handler. Every matching event trigger can schedule a launch. A named process wakes for a bound method or a matching baseline subscription. `autorun` starts the process without an input record. A process designated with `http: true` owns the [APP HTTP socket](../manifest-http.md). The HTTP proxy does not wake it.
+
+Temporary executions share the configured slot limit. Waiting work is bounded to 100 records per APP. Temporary work is selected by descending priority and then arrival order. A full queue rejects calls that cannot be assigned immediately and drops new events that would have to wait.
+
+## Process RPC and stdio
+
+The `PAPPAI_PROCESS_SOCKET` environment variable points to the executor's Unix socket. Send and receive one JSON object per line. A process can send APP RPC requests on the same connection. Reply IDs are scoped to this executor.
 
 ```jsonl
-{"from":"mailbox","event":"mail.received","subscription":"inbox","data":{"text":"Hello"}}
+{"from":"chat-agent","id":"call-7","method":"inbox.status","data":{}}
+{"id":"call-7","result":{"unread":2}}
+{"from":"mailbox-id","id":"event-8","event":"mail.received","data":{"text":"Hello"},"subscriptionIds":["mail"]}
+{"id":"request-1","method":"publish","params":{"event":"inbox.changed","data":{}}}
+{"id":"request-1","result":{}}
 ```
 
-The process sends its own requests on stdout. The reply returns to the same worker's stdin with the same local ID.
+Run `process.subscriptions.get` on this connection to read the current subscription map. Use `process.subscriptions.set` with `{"subscriptions":{...}}` to replace it. Each event arrives once per executor with the IDs of all matching subscriptions. A restart of the process restores the manifest defaults. An event that starts a temporary process follows the trigger's input settings. That process can receive later events through its own subscriptions.
 
-```jsonl
-{"id":"request-1","method":"call","params":{"node":"extract","method":"message.extractText","data":{"text":"  Hello  "},"timeoutMs":5000}}
-{"id":"request-1","result":"Hello"}
-```
+A trigger can set `input.stdin` to a literal, a Pattern, or an array of literals and Patterns. The runner concatenates the expanded values, writes them to stdin and closes it. `input.rpc: true` sends the triggering record through the socket. Arguments and environment values can use the same Patterns.
 
-`discover` and `help` use the same APP permissions as outgoing calls. To publish, the process names an event from its current contract.
+A JSON method can return `{"stdout":"text"}`, `{"stdout":"json"}`, or respond over RPC by selecting `"rpc"` in `response`. CLI methods can use `"stdio"` to attach the client directly, or `"rpc"` to open response channels with `pappai response`. A process can obtain the call ID from an incoming RPC record or a Pattern such as `{"from":"parameters","select":"/id"}`. See [streaming methods](../terminal-cli.md#streaming-methods).
 
-```jsonl
-{"id":"request-2","method":"publish","params":{"event":"mail.received","data":{"text":"Hello"}}}
-{"id":"request-2","result":{}}
-```
-
-The controller identifies the source from the host's private IPC channel. It matches every reply to the APP, worker instance and open call. A result that fails the output schema returns an error on stdin. The worker can correct its result using the same system ID. Completion, cancellation or expiry of a call ends the handler's authority to reply. The controller does not replay side effects automatically. The process writes diagnostics to stderr. On an abnormal exit the host logs the last 2 KiB. [Example handler](../../../examples/extract-text/extract.cjs)
-
-## Work delivery
-
-The **Event handler** template sets `settings.eventInput` in a named variant. In this mode a one-shot command receives one complete event record followed by EOF. A persistent command reads one line per event until shutdown. Both can write ordinary text to stdout, which the host drains. Use stderr for live diagnostics through `$.app.executors.stderr`.
-
-**Command methods** creates a separate stream or terminal command per method. Each takes an empty object as its method input and receives the caller's node ID in `PAPPAI_CALLER`. A secret ENV entry refers to an APP option by name. Set the secret value in Options. **Persistent process** uses the regular JSONL protocol and can add a local autorun subscription for `$.node.init`, `$.lifecycle.statusChanged`, `$.app.restarted` and `$.app.executors.failed`.
-
-In `oneShot` mode the process receives one work record. Its stdin stays open for replies to its own requests, and the slot remains occupied until the process exits. In `persistent` mode one process gets the next record as soon as the previous line has been written to stdin. When the pipe fills, remaining work waits in the controller's bounded queue. The host accepts up to 32 concurrent open requests from a process. Local request IDs must be nonempty strings of up to 255 characters, unique among that process's open requests.
-
-Starting an APP enables it to accept work. The first matching record starts a process. A background service can subscribe to `$.lifecycle.statusChanged`, `$.node.init` and `$.app.restarted`. When a persistent process fails and a retry is available, the controller publishes the local `$.app.executors.failed` event. Once retries are exhausted, the APP enters `error` and its queue is cleared. A manual restart preserves queue order, deadlines and accepted events. Calls already delivered to a process fail if it exits without replying. One-shot workers finish their accepted work. When the contract changes, queued calls are checked against the new input and version. Results are checked against the current output schema.
+The legacy manifest shape continues to use the original stdin/stdout JSONL protocol. Use the named configuration dictionary for new APPs.
 
 ## Starting the sandbox
 

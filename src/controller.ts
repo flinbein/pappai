@@ -5,13 +5,11 @@ import { isDeepStrictEqual } from 'node:util';
 import {pinProfileMcpPolicy} from './sandbox.ts';
 import {profileMcpNetworkMethod} from './profile-methods.ts';
 import type { EventEmitter } from 'node:events';
-import { MethodStream,packet } from './method-stream.ts';
+import { MethodStream,packet,writeBytes } from './method-stream.ts';
 import { prepare } from './manifest.ts';
 import { mask as maskSource } from './manifest-sources.ts';
-import { matchesName, validNames, validNodes, type Rule } from './permits.ts';
-import { compileSubscriptions, changeSubscriptions } from './subscriptions.ts';
+import { matchesName, validNames, validNodes, validatePermissions, type Rule } from './permits.ts';
 import { systemContract } from './system-contract/index.ts';
-import { DeliveryReports, type DeliveryNotice } from './delivery-reports.ts';
 import { isProcessApp, normalizeCallData, type EventGraph, type NodeRecord, type PermissionContext, type Store } from './store.ts';
 import { cloneNode } from './node-clone.ts';
 import { NodeStopUnconfirmed } from './node-rpc-errors.ts';
@@ -26,11 +24,26 @@ type Pending = {
 };
 type Worker = {
   id:string; appId:string; profileId?:string; profileMcpNetwork?:boolean; profileMcpPolicy?:Assignment['profileMcpPolicy']; runnerType:string; persistent:boolean; started:boolean;
+  profileChain?:string[]; profileMcpChain?:Assignment['profileMcpChain'];
+  instanceId?:string;
   shellCwd?:string; retiring:boolean; profileRevoked?:boolean; stopRequested?:boolean; writing?:string; calls:Set<string>; requests:number; abort:AbortController;
   chatControls?:boolean; chatSender?:string; steering?:string; steerDeclined?:boolean;
   idleTimeoutMs?:number|null; idle?:NodeJS.Timeout; first?:Work; maxRestarts:number;
 };
 type Config = ReturnType<typeof prepare>;
+type InstanceConfiguration={settings:any;options:Record<string,string>|undefined;directory?:string};
+type AppInstance = {id:string;runner:string;life:AbortController;ready:boolean;configuring?:Promise<unknown>;
+  nodeSelectors?:Rule['node'][]; subscriptionSelectors:[string,Rule['node']][]; rpcMethods:Set<string>;
+  configuration:InstanceConfiguration;
+  pending?:boolean; updating?:Promise<void>;
+  executorSelectors:Map<string,[string,Rule['node']][]>;
+  sessionSelectors:Map<string,[string,Rule['node']][]>;security:InstanceSecurity};
+type InstanceSecurity = {sandbox:Assignment['sandbox'];profileId?:string;profileAuthId?:string;
+  profileMcpChain?:Assignment['profileMcpChain']};
+type InstanceCall = {appId:string;method:string;instance:AppInstance;worker?:string;stream?:MethodStream;authorize:()=>void;
+  rpc:boolean;
+  life:AbortSignal;output?:Feature['output'];
+  resolve:(value:unknown)=>void;reject:(error:Error)=>void};
 type Feature = Config['features'] extends Map<string, infer T> ? T : never;
 type AdvertisedFeature = Pick<Feature,'type'|'version'|'description'|'terminal'|'pipe'|'doc'|'schema'>;
 function featureReference(entry:AdvertisedFeature,description=true,doc=true,schema=true) {
@@ -67,7 +80,12 @@ export type ControllerHooks = {
   workspaceCall?:(actor:string,method:string,data:unknown,signal?:AbortSignal,timeoutMs?:number)=>Promise<unknown>;
   isCodex?:(name:string)=>boolean;
   manifestChanged?:(appId:string)=>boolean;
+  manifestSelection?:(appId:string)=>{selected:{configuration:string;runner:string}|null;applied:{configuration:string;runner:string}|null};
   beforeRestart?:(appId:string)=>void;
+  instanceConfiguration?:(appId:string,runner:string)=>InstanceConfiguration;
+  desiredInstance?:(appId:string)=>{manifest:any;configuration?:InstanceConfiguration};
+  instanceApplied?:(appId:string,manifest:unknown)=>void;
+  instanceRequest?:(runner:string,operation:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number)=>Promise<unknown>;
   diagnosticSecrets?:(id:string)=>string[];
   hasRunnerAppMethod?:(runner:string,method:string,persistent:boolean)=>boolean;
   runnerAppCall?:(runner:string,appId:string,method:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number,persistent:boolean)=>Promise<unknown>;
@@ -148,14 +166,15 @@ export class Controller {
   private queues = new Map<string,Work[]>();
   private steerDuring = new WeakMap<Work,string>();
   private workers = new Map<string,Worker>();
+  private appInstances = new Map<string,AppInstance>();
+  private instanceCalls=new Map<string,InstanceCall>();
+  private manifestUpdateErrors=new Map<string,string>();
   private runnersDown = new Map<string,string>();
   private runnersRestarting = new Set<string>();
   private restarting = new Set<string>();
   private releasing = new Set<string>();
   private failures = new Map<string,number>();
-  private personal = new Map<string,ReturnType<typeof compileSubscriptions>>();
   private unconfirmed = new Set<string>();
-  private reports = new DeliveryReports();
   private userSinks = new Map<string, Set<UserEventSink>>();
   private deleting = new Set<string>();
   private deletingBranches = new Set<string>();
@@ -224,23 +243,49 @@ export class Controller {
     runner.on('written', ({workerId,id,appId}) => {
       const worker = this.workers.get(workerId);
       if (!worker || worker.appId !== appId || worker.writing !== id) return;
-      this.reports.finish(id,'delivered');
       worker.writing = undefined;
       worker.chatSender = undefined;
       if (worker.persistent) this.next(appId);
       this.armIdle(worker);
     });
     runner.on('request', msg => { void this.request(msg); });
+    runner.on('instanceExecutor',(name:string,msg:any,reply:(result:unknown,error?:string)=>void)=>{
+      try { reply(this.openInstanceExecutor(name,msg)); }
+      catch (error) { reply(undefined,(error as Error).message); }
+    });
+    runner.on('instanceSelectors',(name:string,msg:any,reply:(result:unknown,error?:string)=>void)=>{
+      try {
+        const {appId,instanceId,session,selectors}=msg;
+        const instance=this.appInstances.get(appId);
+        if (!instance?.ready || instance.id!==instanceId || instance.runner!==name || typeof session!=='string' ||
+            !session || session.length>4096) throw Error('APP instance subscription scope is unavailable');
+        this.checkInstanceSecurity(appId,instance);
+        if (selectors===null) instance.sessionSelectors.delete(session);
+        else instance.sessionSelectors.set(session,this.namedSelectors('session',session,selectors));
+        reply({});
+      } catch (error) { reply(undefined,(error as Error).message); }
+    });
+    runner.on('instanceCallAssign',(name:string,msg:any,reply:(result:unknown,error?:string)=>void)=>{
+      try {
+        this.assignInstanceCall(name,msg.appId,msg.instanceId,msg.workerId,msg.callId);
+        reply({});
+      } catch (error) { reply(undefined,(error as Error).message); }
+    });
     runner.on('appEvent',(name:string,msg:unknown)=>{
       if (!msg || typeof msg!=='object') return;
-      const {appId,event,data}=msg as {appId:unknown;event:string;data:unknown};
+      const {appId,event,data,instanceId,includeSelf}=msg as {
+        appId:unknown;event:string;data:unknown;instanceId?:string;includeSelf?:boolean};
       if (typeof appId!=='string' || typeof event!=='string' || this.store.get(appId)?.type!=='app') return;
       const config=this.config(appId);
-      if (config.runnerType!==name || config.mode!=='persistent') return;
+      if (config.runnerType!==name) return;
+      if (config.instance) {
+        const instance=this.appInstances.get(appId);
+        if (!instance?.ready || instance.id!==instanceId || instance.runner!==name) return;
+      } else if (config.mode!=='persistent') return;
       const feature=config.features.get(event);
       if (feature?.type!=='event' || feature.data && !feature.data(data) ||
           Buffer.byteLength(JSON.stringify({event,data}))>10*1024) return;
-      this.route(appId,event,data);
+      this.route(appId,event,data,config.instance && !includeSelf ? ['!.',true] : undefined);
     });
     runner.on('exit', msg => this.exited(msg));
     runner.on('restarting', (name:string) => {
@@ -278,9 +323,10 @@ export class Controller {
   }
   shutdown() {
     this.closing = true;
+    for (const instance of this.appInstances.values()) instance.life.abort();
+    this.appInstances.clear();
     for (const stream of this.readers.keys()) stream.cancel();
     this.stopStreams();
-    this.reports.close();
     for (const id of this.pending.keys()) this.finish(id,Error('Controller shutting down'));
     this.queues.clear();
     for (const worker of this.workers.values()) this.retire(worker,false);
@@ -297,12 +343,12 @@ export class Controller {
   private instances(appId:string) {
     return [...this.workers.values()].filter(worker=>worker.appId === appId);
   }
-  isPersistentRunning(appId:string) { return this.instances(appId).some(w=>w.persistent); }
+  isPersistentRunning(appId:string) { return this.appInstances.has(appId) || this.instances(appId).some(w=>w.persistent); }
   isCurrentExecutor(appId:string,id:string) {
     const w = this.workers.get(id);
     return w?.appId === appId && w.started && !w.retiring && this.store.get(appId)?.status === 'working';
   }
-  runnerRestarted(name:string) {
+  async runnerRestarted(name:string) {
     this.runnersDown.delete(name);
     this.runnersRestarting.delete(name);
     for (const w of [...this.workers.values()]) if (w.runnerType === name && w.retiring) {
@@ -311,6 +357,21 @@ export class Controller {
         this.next(w.appId);
     }
     for (const app of this.store.workingApps()) if (this.config(app.id).runnerType === name) {
+      if (this.config(app.id).instance) {
+        const previous=this.appInstances.get(app.id);
+        if (previous?.runner===name) {
+          previous.life.abort();
+          this.appInstances.delete(app.id);
+        }
+        try {
+          await this.startInstance(app,this.config(app.id),undefined,previous?.configuration);
+          const current=this.appInstances.get(app.id);
+          if (current) current.pending=previous?.pending;
+        } catch (error) {
+          this.failApp(app.id,(error as Error).message);
+          continue;
+        }
+      }
       this.emitSystem(app.id,'$.app.restarted',{});
       this.next(app.id);
     }
@@ -344,7 +405,6 @@ export class Controller {
     const queue = this.queues.get(id) ?? [];
     this.queues.delete(id);
     for (const item of queue) {
-      this.reports.finish(item.id,'rejected');
       this.finish(item.id,Error(issue));
     }
   }
@@ -369,6 +429,7 @@ export class Controller {
     }
   }
   private failApp(id:string,issue:string) {
+    void this.stopInstance(id).catch(()=>{});
     this.restarting.delete(id);
     this.clearQueue(id,issue);
     const status = this.store.get(id)?.status;
@@ -378,7 +439,204 @@ export class Controller {
       this.retire(worker,true);
     }
   }
+
+  private instanceSelectors(configuration:InstanceConfiguration,runner:string) {
+    const nodeSelectors=configuration.settings.triggers?.map((rule:any)=>rule.node);
+    const subscriptionSelectors=Object.entries<any>(configuration.settings.subscriptions ?? {}).map(
+      ([id,rule]):[string,Rule['node']]=>[id,rule.node]);
+    const rpcMethods=new Set<string>();
+    if (runner==='process') {
+      for (const [id,worker] of Object.entries<any>(configuration.settings.persistent ?? {}))
+        for (const [name,filter] of Object.entries<any>(worker.subscriptions ?? {}))
+          subscriptionSelectors.push([JSON.stringify(['persistent',id,name]),filter.node]);
+      for (const worker of Object.values<any>(configuration.settings.persistent ?? {}))
+        for (const method of worker.methods ?? []) rpcMethods.add(method);
+      for (const trigger of configuration.settings.triggers ?? [])
+        if (trigger.method && trigger.response==='rpc') rpcMethods.add(trigger.method);
+    }
+    return {nodeSelectors,subscriptionSelectors,rpcMethods};
+  }
+
+  private async startInstance(node:NodeRecord,config:Config,replacement?:{configuration:InstanceConfiguration;manifest:any},
+      restored?:InstanceConfiguration) {
+    if (!this.hooks.instanceRequest || !this.hooks.instanceConfiguration) throw Error('APP instances are unavailable');
+    if (this.appInstances.has(node.id)) throw Error('APP instance is already starting');
+    const previous=this.config(node.id);
+    const configuration=replacement?.configuration ?? restored ?? this.hooks.instanceConfiguration(node.id,config.runnerType);
+    const life=new AbortController();
+    const security=this.instanceSecurity(node,config.runnerType);
+    const instance:AppInstance={id:randomUUID(),runner:config.runnerType,life,ready:false,configuration,
+      ...this.instanceSelectors(configuration,config.runnerType),executorSelectors:new Map(),sessionSelectors:new Map(),security};
+    this.appInstances.set(node.id,instance);
+    try {
+      instance.configuring=this.hooks.instanceRequest(instance.runner,'configure',{
+        appId:node.id,instanceId:instance.id,configuration,...security,
+      },undefined,15_000);
+      const result=await instance.configuring as {resume?:boolean} | undefined;
+      life.signal.throwIfAborted();
+      this.checkInstanceSecurity(node.id,instance);
+      if (this.config(node.id)!==previous) throw Error('APP configuration changed during startup');
+      instance.ready=true;
+      if (result?.resume) await this.hooks.instanceRequest(instance.runner,'resume',{appId:node.id},life.signal,5000);
+      if (replacement) {
+        this.applyManifest(node.id,replacement.manifest);
+        this.hooks.instanceApplied?.(node.id,replacement.manifest);
+      }
+      this.status(node.id,'working');
+      return {};
+    } catch (error) {
+      if (this.appInstances.get(node.id)===instance) await this.stopInstance(node.id).catch(()=>{});
+      throw error;
+    }
+  }
+
+  private async restartInstance(node:NodeRecord,instance:AppInstance) {
+    if (this.restarting.has(node.id)) return {};
+    let sameRunner=true;
+    this.restarting.add(node.id);
+    try {
+      await instance.updating;
+      const desired=this.hooks.desiredInstance?.(node.id);
+      if (!desired?.configuration || !this.hooks.instanceRequest) throw Error('Select an APP instance configuration');
+      const prepared=prepare(desired.manifest);
+      sameRunner=prepared.runnerType===instance.runner;
+      if (sameRunner) {
+        await this.hooks.instanceRequest(instance.runner,'restart',{appId:node.id,configuration:desired.configuration},
+          instance.life.signal,15_000);
+        Object.assign(instance,this.instanceSelectors(desired.configuration,instance.runner));
+        instance.configuration=desired.configuration;
+        this.applyManifest(node.id,desired.manifest);
+        this.hooks.instanceApplied?.(node.id,desired.manifest);
+        instance.pending=false;
+      } else {
+        await this.stopInstance(node.id,true);
+        await this.startInstance(node,prepared,{configuration:desired.configuration,manifest:desired.manifest});
+      }
+      this.completeRestart(node.id);
+      return {};
+    } catch (error) {
+      this.manifestUpdateErrors.set(node.id,(error as Error).message);
+      if (!sameRunner && !this.appInstances.has(node.id)) this.failApp(node.id,(error as Error).message);
+      throw error;
+    } finally { this.restarting.delete(node.id); }
+  }
+
+  refreshInstance(id:string) {
+    const instance=this.appInstances.get(id);
+    if (!instance?.ready || this.restarting.has(id) || !this.hooks.instanceRequest) return;
+    const previous=instance.updating;
+    const update=Promise.resolve(previous).then(async ()=>{
+      if (this.appInstances.get(id)!==instance || this.restarting.has(id)) return;
+      const desired=this.hooks.desiredInstance?.(id);
+      if (!desired?.configuration || desired.manifest.run.type!==instance.runner) return;
+      const reply=await this.hooks.instanceRequest!(instance.runner,'update',{appId:id,configuration:desired.configuration},
+        instance.life.signal,5000) as {configuration:InstanceConfiguration};
+      if (this.appInstances.get(id)!==instance) return;
+      const applied=this.store.get(id)!.manifest as any;
+      const complete=isDeepStrictEqual(reply.configuration,desired.configuration);
+      let manifest=desired.manifest;
+      if (!complete) {
+        const {settings}=reply.configuration;
+        const features=Object.fromEntries(Object.entries(applied.run.settings.features)
+          .filter(([name])=>!Object.hasOwn(applied.template.settings.features ?? {},name)));
+        manifest={...desired.manifest,configuration:applied.configuration,
+          template:{...applied.template,settings},
+          run:{...desired.manifest.run,settings:{features:{...features,...settings.features}}}};
+      }
+      instance.pending=!complete;
+      Object.assign(instance,this.instanceSelectors(reply.configuration,instance.runner));
+      instance.configuration=reply.configuration;
+      if (!isDeepStrictEqual(applied,manifest)) this.applyManifest(id,manifest);
+      if (complete) this.hooks.instanceApplied?.(id,manifest);
+      this.manifestUpdateErrors.delete(id);
+    }).catch(error=>{
+      if (this.appInstances.get(id)===instance) this.manifestUpdateErrors.set(id,(error as Error).message);
+    });
+    instance.updating=update;
+    void update.finally(()=>{ if (instance.updating===update) instance.updating=undefined; });
+  }
+
+  async restoreAppInstances() {
+    await Promise.all(this.store.workingApps().map(async node=>{
+      if (this.appInstances.has(node.id) || !this.config(node.id).instance) return;
+      try { await this.startInstance(node,this.config(node.id)); }
+      catch (error) { this.failApp(node.id,(error as Error).message); }
+    }));
+  }
+
+  private openInstanceExecutor(runner:string,msg:any) {
+    const {appId,instanceId,id,cwd,http,callId,selectors}=msg;
+    const instance=this.appInstances.get(appId);
+    if (!instance?.ready || instance.runner!==runner || instance.id!==instanceId ||
+        typeof id!=='string' || !/^[a-f0-9-]{36}$/i.test(id) || this.workers.has(id) ||
+        typeof cwd!=='string' || !cwd.startsWith('/') || cwd.includes('\0'))
+      throw Error('APP instance cannot open this executor');
+    this.checkInstanceSecurity(appId,instance);
+    if (cwd!=='/' && !this.store.allowsFile(appId,cwd)) throw Error('APP working directory is unavailable');
+    if (process.platform==='linux') checkAppDirectory(appId,cwd);
+    const {profileId,profileMcpChain}=instance.security;
+    const worker:Worker={id,appId,runnerType:runner,instanceId,profileId,profileMcpChain,
+      profileChain:profileMcpChain?.map(entry=>entry.id),persistent:false,started:true,shellCwd:cwd,
+      retiring:false,calls:new Set(),requests:0,abort:new AbortController(),maxRestarts:0};
+    if (http!==undefined && (runner!=='process' || http!==true)) throw Error('Invalid APP HTTP executor');
+    const job:Assignment={...instance.security,id,appId,runnerType:runner,from:appId,data:null,settings:{cwd},
+      ...(http && {mode:'persistent'})};
+    this.workers.set(id,worker);
+    try {
+      this.hooks.executorStart?.(job);
+      if (callId!==undefined) this.assignInstanceCall(runner,appId,instanceId,id,callId);
+      if (selectors!==undefined) instance.executorSelectors.set(id,this.namedSelectors('executor',id,selectors));
+    }
+    catch (error) { this.release(worker,'Executor setup failed'); throw error; }
+    return {sandbox:job.sandbox,runtimeMounts:job.runtimeMounts,executorEnv:job.settings.env};
+  }
+
+  private assignInstanceCall(runner:string,appId:string,instanceId:string,workerId:string,callId:string) {
+    const call=this.instanceCalls.get(callId);
+    const worker=this.workers.get(workerId);
+    if (!call || call.appId!==appId || call.instance.id!==instanceId || call.instance.runner!==runner ||
+        call.instance!==this.appInstances.get(appId) || worker?.appId!==appId || worker.instanceId!==instanceId ||
+        call.worker && call.worker!==workerId || worker.retiring)
+      throw Error('APP call is unavailable for this executor');
+    call.life.throwIfAborted();
+    call.authorize();
+    if (!call.worker) {
+      call.output=this.config(appId).features.get(call.method)?.output;
+      call.rpc=call.instance.rpcMethods.has(call.method);
+    }
+    call.worker=workerId;
+    this.hooks.callAssigned?.(callId,workerId);
+  }
+
+  private instanceSecurity(node:NodeRecord,runner:string):InstanceSecurity {
+    const sandbox=this.store.sandbox(node.id);
+    const profile=this.store.profileFor(node);
+    if (!profile) return {sandbox};
+    const chain=this.store.profileChain(profile.id,runner);
+    return {sandbox,profileId:profile.id,profileAuthId:chain.at(-1),
+      profileMcpChain:chain.map(id=>({id,policy:this.store.profileMcpPolicy(id,node.id)}))};
+  }
+
+  private checkInstanceSecurity(appId:string,instance:AppInstance) {
+    const node=this.store.get(appId);
+    if (!node || !isDeepStrictEqual(instance.security,this.instanceSecurity(node,instance.runner)))
+      throw Error('APP execution permissions changed');
+  }
+
+  private async stopInstance(appId:string,discardPending=false) {
+    const instance=this.appInstances.get(appId);
+    if (!instance) return;
+    this.appInstances.delete(appId);
+    instance.life.abort();
+    if (!instance.ready) await instance.configuring?.catch(()=>{});
+    await this.hooks.instanceRequest?.(instance.runner,'stop',{appId,discardPending},undefined,15_000);
+  }
   manifestFailed(id:string,issue:string) {
+    if (this.appInstances.get(id)?.ready) {
+      this.manifestUpdateErrors.set(id,issue);
+      this.emitSystem(id,'$.app.manifest.sourceChanged',{},id);
+      return;
+    }
     if (this.store.get(id)?.status !== 'working') {
       const app = this.store.get(id);
       if (app) this.status(id,app.status,issue);
@@ -401,6 +659,10 @@ export class Controller {
   }
   private revalidateProfiles(refresh=true,stopIneligible=false) {
     if (refresh) this.refreshStreams();
+    for (const [id,instance] of this.appInstances) {
+      try { this.checkInstanceSecurity(id,instance); }
+      catch { this.failApp(id,'APP execution permissions changed'); }
+    }
     if (stopIneligible) for (const app of this.store.workingApps()) {
       if (!app.profile || isProcessApp(app)) continue;
       try { this.store.profileFor(app); }
@@ -417,7 +679,10 @@ export class Controller {
           worker.profileMcpNetwork===this.store.profileMcpNetwork(app,this.store.sandbox(app.id)?.network ?? true);
         const samePolicy=!worker.profileMcpPolicy || isDeepStrictEqual(worker.profileMcpPolicy,
           this.store.profileMcpPolicy(worker.profileId!,app.id));
-        if (!changed && sameNetwork && samePolicy) continue;
+        const sameChain=!worker.profileChain || isDeepStrictEqual(worker.profileChain,this.store.profileChain(worker.profileId!,worker.runnerType));
+        const sameInheritedPolicies=!worker.profileMcpChain || isDeepStrictEqual(worker.profileMcpChain,
+          worker.profileMcpChain.map(({id})=>({id,policy:this.store.profileMcpPolicy(id,app.id)})));
+        if (!changed && sameNetwork && samePolicy && sameChain && sameInheritedPolicies) continue;
       } catch { denied=true; }
       if (!worker.profileRevoked) {
         worker.profileRevoked=true;
@@ -430,10 +695,10 @@ export class Controller {
   private release(worker:Worker,issue:string) {
     for (const [stream,reader] of this.readers) if (reader.executor===worker.id) stream.finish(0);
     this.workers.delete(worker.id);
+    this.appInstances.get(worker.appId)?.executorSelectors.delete(worker.id);
     if (this.executorChanges.has(worker.appId)) queueMicrotask(()=>this.executorChanges.get(worker.appId)?.());
     // A disconnected worker may already have submitted this input to Codex.
     if (worker.steering) this.removeQueued(worker.appId,worker.steering);
-    this.reports.finish(worker.writing,worker.first ? 'rejected' : 'unknown');
     worker.abort.abort();
     clearTimeout(worker.idle);
     for (const id of worker.calls) this.finish(id,Error(issue));
@@ -461,6 +726,7 @@ export class Controller {
     const app = this.store.get(appId);
     if (!app) return;
     if (stopFailed) { this.unconfirmed.add(appId); this.failApp(appId,reason ?? 'Executor stop failed'); return; }
+    if (worker.instanceId) return;
     if (app.status === 'stopping') {
       if (!this.instances(appId).length) this.status(appId,'stopped');
       return;
@@ -493,7 +759,6 @@ export class Controller {
       const last = queue.findLast(other=>other.id !== steering);
       if (!last || last.priority > item.priority) return false;
       const [dropped] = queue.splice(queue.findIndex(other=>other.id !== steering && other.priority === last.priority),1);
-      this.reports.finish(dropped.id,'rejected');
       this.finish(dropped.id,Error('Call evicted from queue'));
     }
     const offset = queue.findIndex(other=>other.priority < item.priority);
@@ -603,6 +868,10 @@ export class Controller {
           job.sensitiveSettings=true;
         }
         if (worker.profileId) {
+          if (this.hooks.isCodex?.(worker.runnerType)) {
+            worker.profileChain=this.store.profileChain(worker.profileId,worker.runnerType);
+            job.profileAuthId=worker.profileChain.at(-1);
+          }
           job.profileMcpNetwork=this.store.profileMcpNetwork(app,job.sandbox?.network ?? true);
           const mcp=job.settings.mcp;
           if (mcp && typeof mcp==='object' && 'profile' in mcp && Array.isArray(mcp.profile) && mcp.profile.length) {
@@ -610,6 +879,9 @@ export class Controller {
             // Older runners use the selection directly. Keep their input bounded, including when registered under an alias.
             if (this.hooks.supportsProfileMcp?.(worker.runnerType)) {
               job.profileMcpPolicy=worker.profileMcpPolicy=this.store.profileMcpPolicy(worker.profileId,app.id);
+              if (worker.profileChain && worker.profileChain.length>1) {
+                job.profileMcpChain=worker.profileMcpChain=worker.profileChain.map(id=>({id,policy:this.store.profileMcpPolicy(id,app.id)}));
+              }
             } else if (!job.profileMcpNetwork) job.settings.mcp={...mcp,profile:[]};
           }
         }
@@ -648,6 +920,7 @@ export class Controller {
       if (app.status!=='working' || this.store.get(actor)?.type!=='user' ||
           !origin || origin==='executor')
         throw Error('Codex terminal requires an active USER session and PROFILE');
+      this.store.profileChain(node,runner);
       if ('asAdministrator' in input && input.asAdministrator) {
         if (viaMcp || origin==='oauth' || context?.some(layer=>layer.clientId))
           throw Error('Administrative Codex terminal unavailable through MCP');
@@ -673,6 +946,25 @@ export class Controller {
     return this.invoke(actor,{node,method,data},stream.life.signal,undefined,callerView,context,stream);
   }
   responseStream(worker:string,id:string) {
+    const instanceCall=this.instanceCalls.get(id);
+    if (instanceCall) {
+      if (!instanceCall.rpc || instanceCall.worker!==worker || !this.isCurrentExecutor(instanceCall.appId,worker))
+        throw Error('Unknown APP call');
+      instanceCall.life.throwIfAborted();
+      instanceCall.authorize();
+      instanceCall.stream?.check();
+      return {stream:instanceCall.stream,complete:(value:unknown,error?:Error)=>{
+        if (!error && !instanceCall.stream?.accepted && instanceCall.output && !instanceCall.output(value))
+          throw Error('Result does not match output schema');
+        if (this.hooks.unfinished?.(id)) throw Error('File upload unfinished');
+        if (Buffer.byteLength(JSON.stringify(value ?? null))>1024*1024) throw Error('Method result exceeds 1 MiB');
+        this.instanceCalls.delete(id);
+        const {instance,appId}=instanceCall;
+        if (error) instanceCall.reject(error); else instanceCall.resolve(value);
+        void this.hooks.instanceRequest?.(instance.runner,'completeCall',{appId,workerId:worker,callId:id,value,error:error?.message},
+          instance.life.signal,5000).catch(()=>{});
+      }};
+    }
     const call=this.pending.get(id);
     if (!call?.stream || call.worker!==worker || !this.isCurrentExecutor(call.appId,worker)) throw Error('Unknown stream call');
     call.authorize(); call.stream.check();
@@ -708,6 +1000,11 @@ export class Controller {
     if (app.type==='profile' && this.hooks.profileCliFeatures?.().has(method)) throw Error('Method requires a stream');
     if (app.type==='profile' && !method.startsWith('$.') && this.hooks.profileCall) {
       const [runner,...parts]=method.split('.');
+      if (parts.join('.')==='authorize.inherit' && this.hooks.isCodex?.(runner)) {
+        const result=await this.hooks.profileCall(actor,app.id,method,data,worker?.id,signal,params.timeoutMs,callerView,context,authorize);
+        this.revalidateProfiles(true,true);
+        return result;
+      }
       if (!profileMcpNetworkMethod(parts.join('.')) || !this.hooks.supportsProfileMcp?.(runner))
         return this.hooks.profileCall(actor,app.id,method,data,worker?.id,signal,params.timeoutMs,callerView,context,authorize);
       const policy=()=>pinProfileMcpPolicy(this.store.profileMcpPolicy(app.id,actor,context,callerView?.sandbox ?? undefined),callerView?.mountSources);
@@ -753,6 +1050,56 @@ export class Controller {
       const result=await this.hooks.runnerAppCall(config.runnerType,appId,method,data,signal,timeout,persistent);
       if (streamFeature.output && !streamFeature.output(result)) throw Error('Result does not match schema');
       return result;
+    }
+    if (config.instance) {
+      const instance=this.appInstances.get(appId);
+      if (!instance?.ready || !this.hooks.instanceRequest) throw Error('APP instance is unavailable');
+      if (this.restarting.has(appId)) throw Error('APP is restarting');
+      this.checkInstanceSecurity(appId,instance);
+      const id=randomUUID();
+      onCallAllocated?.(id);
+      const deadline=AbortSignal.timeout(timeout);
+      const permissions=new AbortController();
+      const unwatch=this.watchStream(()=>{
+        try {authorize();}
+        catch {permissions.abort();}
+      });
+      const life=AbortSignal.any([instance.life.signal,deadline,permissions.signal,...(signal ? [signal] : [])]);
+      const rpc=instance.rpcMethods.has(method);
+      let resolveCallback!:(value:unknown)=>void;
+      let rejectCallback!:(error:Error)=>void;
+      const callback=new Promise<unknown>((resolve,reject)=>{ resolveCallback=resolve; rejectCallback=reject; });
+      const binding:InstanceCall={appId,method,instance,stream,authorize,life,rpc,output:streamFeature.output,
+        resolve:resolveCallback,reject:rejectCallback};
+      try {
+        const input={id,from:actor,method,data,version,outputSchema:streamFeature.schema?.output};
+        this.hooks.callOpened?.(id,actor,appId,params,worker?.id,callerView,context);
+        this.instanceCalls.set(id,binding);
+        if (stream && !rpc) {
+          await this.hooks.instanceRequest(instance.runner,'openPipe',{
+            appId,input:{...input,streamMode:stream.mode},deadline:Date.now()+timeout,
+            ...(stream.mode==='terminal' && {geometry:stream.term()}),
+          },life,timeout);
+          await this.instancePipe(appId,instance.runner,input.id,stream,life,timeout);
+          return;
+        }
+        const task=this.hooks.instanceRequest(instance.runner,'call',{
+          appId,input:{...input,streamMode:stream?.mode},deadline:Date.now()+timeout,
+        },life,timeout);
+        const result=await Promise.race([task,callback]);
+        authorize();
+        if (this.hooks.unfinished?.(id)) throw Error('File upload unfinished');
+        if (!stream?.accepted && binding.output && !binding.output(result)) throw Error('Result does not match schema');
+        return result;
+      } finally {
+        unwatch();
+        this.instanceCalls.delete(id);
+        this.hooks.callClosed?.(id);
+        if (life.aborted && !instance.life.signal.aborted) {
+          try { void this.hooks.instanceRequest(instance.runner,'cancel',{appId,id},undefined,3000).catch(()=>{}); }
+          catch { /* The runner may have disconnected after cancellation. */ }
+        }
+      }
     }
     const persistentCodex=config.mode==='persistent' && (this.hooks.isCodex?.(config.runnerType) ?? config.runnerType==='codex');
     if (method === 'agent.sendMessage' && persistentCodex) {
@@ -800,6 +1147,48 @@ export class Controller {
       });
     } finally { signal?.removeEventListener('abort',abort); }
   }
+
+  private async instancePipe(appId:string,runner:string,id:string,stream:MethodStream,life:AbortSignal,timeout:number) {
+    type Batch={started?:boolean;frames:{kind:1|2;data:string}[];code?:number;error?:string};
+    const send=(op:string,data:object={})=>this.hooks.instanceRequest!(runner,op,{appId,id,...data},life,timeout);
+    const reading=new AbortController();
+    const write=async()=>{
+      const {input}=stream;
+      for await (const bytes of input) {
+        for (let offset=0;offset<bytes.length;offset+=32_768) {
+          reading.signal.throwIfAborted();
+          await send('writePipe',{chunk:bytes.subarray(offset,offset+32_768).toString('base64')});
+        }
+      }
+      if (!reading.signal.aborted) await send('writePipe');
+    };
+    let fail!:(error:unknown)=>void;
+    const failed=new Promise<never>((_,reject)=>{ fail=reject; });
+    const resize=()=>{ if (stream.accepted) void send('resizePipe',{geometry:stream.term()}).catch(fail); };
+    if (stream.mode==='terminal') stream.on('resize',resize);
+    try {
+      for (;;) {
+        const batch=await Promise.race([send('readPipe') as Promise<Batch>,failed]);
+        if (batch.started) {
+          stream.accept('runner');
+          stream.ready();
+          if (stream.mode==='terminal') resize();
+          void write().catch(error=>{ if (!reading.signal.aborted) fail(error); });
+        }
+        for (const {kind,data} of batch.frames) {
+          stream.check();
+          await writeBytes(stream.output,packet(kind,Buffer.from(data,'base64')));
+        }
+        if (batch.error) throw Error(batch.error);
+        if (batch.code!==undefined) { stream.finish(batch.code); return; }
+      }
+    } finally {
+      stream.off('resize',resize);
+      reading.abort();
+      stream.endInput(true);
+      await this.hooks.instanceRequest!(runner,'closePipe',{appId,id},undefined,3000).catch(()=>{});
+    }
+  }
   private async request({workerId,appId,id,method,params}:any) {
     const worker = this.workers.get(workerId);
     if (!worker || worker.appId !== appId) return;
@@ -812,6 +1201,14 @@ export class Controller {
       if (worker.profileId) this.store.profileFor(this.store.get(appId)!);
       let result;
       switch (method) {
+        case 'instance.subscriptions.replace': {
+          const instance=this.appInstances.get(appId);
+          if (!worker.instanceId || instance?.id!==worker.instanceId || worker.retiring || !instance.ready)
+            throw Error('APP instance subscription scope is unavailable');
+          instance.executorSelectors.set(workerId,this.namedSelectors('executor',workerId,params?.selectors));
+          result={};
+          break;
+        }
         case 'shell': {
           if (!worker.shellCwd || worker.retiring || worker.requests>8) throw Error('APP shell unavailable');
           const mounted=this.hooks.executorView?.(workerId);
@@ -827,12 +1224,7 @@ export class Controller {
           break;
         }
         case 'call': result = await this.invoke(appId,params,worker.abort.signal,worker); break;
-        case 'publish':
-          result = await this.sendEvent(appId,params,update=>{
-            if (this.workers.get(workerId) !== worker) return;
-            try { this.runner.notify(workerId,{delivery:update}); } catch { /* Publisher disconnected. */ }
-          },worker.abort.signal,worker);
-          break;
+        case 'publish': result=this.sendEvent(appId,params,worker); break;
         case 'help': result = this.help(appId,params); break;
         case 'discover': result = this.discover(appId,params); break;
         case 'checkPermissions': result = this.checkPermissions(appId,params,undefined,this.hooks.executorView?.(workerId)); break;
@@ -849,13 +1241,22 @@ export class Controller {
     try { this.runner.respond(workerId,id,response); } catch { /* Transport loss is handled by the runner. */ }
     this.armIdle(worker);
   }
-  publish(actor:string,params:any,notify?:(update:DeliveryNotice)=>void,signal?:AbortSignal,context?:PermissionContext) {
-    return this.sendEvent(actor,params,notify,signal,undefined,context);
+  private namedSelectors(scope:string,id:string,selectors:unknown):[string,Rule['node']][] {
+    if (!selectors || typeof selectors!=='object' || Array.isArray(selectors) || Object.keys(selectors).length>512)
+      throw Error('Invalid named subscription selectors');
+    return Object.entries(selectors as Record<string,Rule['node']>).map(([name,node])=>{
+      if (!name || name.length>255) throw Error('Invalid subscription name');
+      validatePermissions([{node}],false);
+      return [JSON.stringify([scope,id,name]),node];
+    });
   }
-  private sendEvent(actor:string,params:any,notify?:(update:DeliveryNotice)=>void,signal?:AbortSignal,worker?:Worker,inherited?:PermissionContext) {
-    if(this.closing) throw Error('Controller shutting down');
-    const context=this.requestContext(actor,params,inherited);
-    const {event,data,version,to,delivery='none'} = params;
+  publish(actor:string,params:any,context?:PermissionContext) {
+    return this.sendEvent(actor,params,undefined,context);
+  }
+  private sendEvent(actor:string,params:any,worker?:Worker,inherited?:PermissionContext) {
+    if (this.closing) throw Error('Controller shutting down');
+    this.requestContext(actor,params,inherited);
+    const {event,data,version,to} = params;
     const app = this.store.get(actor);
     if (typeof event !== 'string' || !/^[\w-]+(?:\.[\w-]+)*$/.test(event) || !app ||
         !['app','user','team','workspace'].includes(app.type) || (app.status !== 'working' && (!worker || this.workers.get(worker.id) !== worker)))
@@ -869,17 +1270,9 @@ export class Controller {
     }
     if (to !== undefined && !validNodes(to)) throw Error('Invalid event recipient');
     if (Buffer.byteLength(JSON.stringify({event,data})) > 10 * 1024) throw Error('Event too large');
-    if (!['none','status','track'].includes(delivery)) throw Error('Invalid delivery mode');
-    const timeout = params.timeoutMs ?? DAY;
-    if (!Number.isInteger(timeout) || timeout < 1 || timeout > DAY) throw Error('Invalid delivery timeout');
-    const visible=(node:string)=>{
-      if (!context) return this.store.allowsDelivery(actor,node);
-      try { return this.store.contextAllows(actor,context,node,'delivery'); }
-      catch { return false; } // A pending delivery report may outlive access to a subject.
-    };
-    const report = delivery === 'none' ? undefined : this.reports.begin(randomUUID(),delivery,timeout,visible,notify,signal);
-    this.route(actor,event,data,to,report);
-    return report?.result() ?? {};
+    if (Object.hasOwn(params,'delivery')) throw Error('Event publication no longer accepts a delivery mode');
+    this.route(actor,event,data,to);
+    return {};
   }
   private invalidatePermissions(ownerId?:string) {
     this.refreshStreams();
@@ -913,7 +1306,7 @@ export class Controller {
     }
     return entries;
   }
-  private route(from:string,event:string,data:unknown,to?:Rule['node'],report?:ReturnType<DeliveryReports['begin']>,view?:EventGraph,dispatch?:Set<string>) {
+  private route(from:string,event:string,data:unknown,to?:Rule['node'],view?:EventGraph,dispatch?:Set<string>) {
     if (this.closing) return;
     if (event==='$.node.init' && to!==from) return;
     const local = event==='$.node.init' ? this.store.get(from) : undefined;
@@ -922,47 +1315,38 @@ export class Controller {
       (to === undefined || app.id === to || graph.selects?.(from,app.id,to)) &&
       (!view || this.store.get(app.id)?.status==='working'));
 
-    const accepted = new Map<string,boolean>();
-    const deliver = (appId:string):boolean => {
-      if (accepted.has(appId)) return accepted.get(appId)!;
-      // A dependency cycle treats the in-progress recipient as uncaught.
-      accepted.set(appId,false);
-      report?.set(appId,'rejected');
-      if (this.deleting.has(appId) && !event.startsWith('$.lifecycle.') || !graph.allowsEvent?.(appId,from,event,data)) return false;
+    for (const {id:appId} of apps) {
+      if (this.deleting.has(appId) && !event.startsWith('$.lifecycle.') || !graph.allowsEvent?.(appId,from,event,data)) continue;
       if (this.store.get(appId)?.type === 'user') {
-        let received = false;
-        for (const receive of this.userSinks.get(appId) ?? []) if (receive({from,event,data},view?.selects)) received = true;
-        accepted.set(appId,received);
-        if (received) report?.set(appId,'delivered');
-        return received;
+        for (const receive of this.userSinks.get(appId) ?? []) receive({from,event,data},view?.selects);
+        continue;
       }
-      let personal = this.personal.get(appId);
-      if (!personal) {
-        personal = compileSubscriptions(this.store.getSubscriptions(appId),true);
-        this.personal.set(appId,personal);
+      const instance=this.appInstances.get(appId);
+      if (instance?.ready && this.hooks.instanceRequest) {
+        try {
+          this.checkInstanceSecurity(appId,instance);
+          const nodeMatches=instance.nodeSelectors?.map(selector=>selector===undefined || graph.selects(appId,from,selector));
+          const subscriptionMatches=[...instance.subscriptionSelectors,...[...instance.executorSelectors.values()].flat(),
+            ...[...instance.sessionSelectors.values()].flat()]
+            .filter(([,selector])=>selector===undefined ||
+            graph.selects(appId,from,selector)).map(([id])=>id);
+          void this.hooks.instanceRequest(instance.runner,'event',{appId,input:{id:randomUUID(),from,event,data,nodeMatches,subscriptionMatches}},
+            instance.life.signal,5000).catch(()=>{});
+        } catch { /* Publication does not depend on runner availability. */ }
+        continue;
       }
-      for (const rule of [...this.config(appId).subscriptions,...personal]) {
+      if (this.config(appId).instance) continue;
+      for (const rule of this.config(appId).subscriptions) {
         if (!rule.enabled || !rule.matches(event,data) || !graph.selects(appId,from,rule.node ?? true,rule.nodeType)) continue;
-        if (rule.caughtBy !== undefined && !apps.some(other=>other.id !== appId &&
-            graph.selects(appId,other.id,rule.caughtBy) && graph.allowsDelivery(appId,other.id) && deliver(other.id))) continue;
         if (rule.deny) break;
-        if (event === '$.app.manifest.sourceChanged' && this.queues.get(appId)?.some(item=>item.event === event && item.from === from)) {
-          accepted.set(appId,true);
-          return true;
-        }
-        const id = randomUUID();
-        report?.watch(appId,id);
-        if (this.enqueue(appId,{id,from,event,data,subscription:rule.id,priority:rule.priority,canEvict:rule.canEvict},!dispatch)) {
+        if (event === '$.app.manifest.sourceChanged' && this.queues.get(appId)?.some(item=>item.event === event && item.from === from)) break;
+        const id=randomUUID();
+        if (this.enqueue(appId,{id,from,event,data,priority:rule.priority,canEvict:rule.canEvict},!dispatch)) {
           dispatch?.add(appId);
-          accepted.set(appId,true);
-          return true;
+          break;
         }
-        report?.discard(id);
-        report?.set(appId,'rejected');
       }
-      return false;
-    };
-    for (const app of apps) deliver(app.id);
+    }
   }
   applyManifest(appId:string,manifest:any,save?:()=>void) {
     const config = prepare(manifest);
@@ -983,6 +1367,7 @@ export class Controller {
     }
     if (save) save(); else this.store.setManifest(appId,manifest);
     this.configs.set(appId,config);
+    this.manifestUpdateErrors.delete(appId);
     if (changed) queueMicrotask(() => this.emitSystem(appId,'$.node.contractChanged',{}));
     this.refreshStreams();
     for (const [id,issue] of rejected) this.finish(id,Error(issue));
@@ -1073,7 +1458,7 @@ export class Controller {
   private deliverNodeEvents(events:StagedEvent[]) {
     const queues=new Set<string>();
     for (const {from,event,data,view} of events)
-      this.route(from,event,data,undefined,undefined,view,queues);
+      this.route(from,event,data,undefined,view,queues);
     for (const id of queues) this.next(id);
   }
 
@@ -1148,7 +1533,7 @@ export class Controller {
       for (const id of ids) {
         this.stopStreams(id);
         this.configs.delete(id);
-        this.personal.delete(id);
+        this.manifestUpdateErrors.delete(id);
         this.failures.delete(id);
         this.unconfirmed.delete(id);
       }
@@ -1213,18 +1598,6 @@ export class Controller {
       }
       return managed.result;
     }
-    if (node.type === 'app' && method.startsWith('$.subscriptions.')) {
-      const action = method.split('.').at(-1)!;
-      const current = this.store.getSubscriptions(node.id);
-      if (action === 'get') return {subscriptions:current};
-      const next = changeSubscriptions(current,action,data);
-      if (JSON.stringify(next) !== JSON.stringify(current)) {
-        this.store.setSubscriptions(node.id,next);
-        this.personal.delete(node.id);
-        this.emitSystem(node.id,'$.subscriptions.changed',{});
-      }
-      return {};
-    }
     if (method==='$.user.removeClient') {
       const client=this.store.get(data.id);
       if (client?.type!=='client' || client.parentId!==node.id) throw Error('Unknown client');
@@ -1257,6 +1630,8 @@ export class Controller {
         if (this.unconfirmed.has(node.id) && method !== '$.app.forceStart') throw Error('Previous executor exit unconfirmed; $.app.forceStart required');
         this.unconfirmed.delete(node.id);
         this.failures.delete(node.id);
+        const config=this.config(node.id);
+        if (config.instance) return this.startInstance(node,config);
       }
       this.status(node.id,'working');
       return {};
@@ -1265,13 +1640,30 @@ export class Controller {
       const workers = this.instances(node.id);
       switch (method) {
         case '$.app.get':
-          return {lastIssue:node.lastIssue,...(node.profile && {profile:node.profile}),manifestChanged:this.hooks.manifestChanged?.(node.id) ?? false};
+          return {lastIssue:node.lastIssue,...(node.profile && {profile:node.profile}),
+            manifestChanged:!!this.appInstances.get(node.id)?.pending || (this.hooks.manifestChanged?.(node.id) ?? false),
+            ...(this.hooks.manifestSelection?.(node.id)),
+            manifestUpdateError:this.manifestUpdateErrors.get(node.id) ?? null};
         case '$.app.executors.get': {
           const config = this.config(node.id);
+          const instance=this.appInstances.get(node.id);
+          if (instance?.ready && this.hooks.instanceRequest)
+            return this.hooks.instanceRequest(instance.runner,'state',{appId:node.id},instance.life.signal,5000);
+          if (config.instance) return {active:0,ids:[],queued:0,restarting:false};
           return {mode:config.mode,active:workers.length,ids:workers.map(worker=>worker.id),limit:config.mode === 'persistent' ? null : config.poolSize,
             queued:this.queues.get(node.id)?.length ?? 0,restarting:this.restarting.has(node.id) || this.runnersRestarting.has(config.runnerType)};
         }
         case '$.lifecycle.stop':
+          if (this.appInstances.has(node.id)) {
+            this.status(node.id,'stopping');
+            return this.stopInstance(node.id,true).then(()=>{
+              this.status(node.id,'stopped');
+              return {};
+            }).catch(error=>{
+              this.status(node.id,'error','APP instance stop could not be confirmed');
+              throw error;
+            });
+          }
           if (node.status === 'stopped' || node.status === 'stopping') return {};
           this.restarting.delete(node.id);
           this.status(node.id,workers.length ? 'stopping' : 'stopped');
@@ -1280,6 +1672,7 @@ export class Controller {
           return {};
         case '$.app.restart':
           if (node.status !== 'working') throw Error('APP is not working');
+          if (this.appInstances.has(node.id)) return this.restartInstance(node,this.appInstances.get(node.id)!);
           if (this.restarting.has(node.id)) return {};
           this.restarting.add(node.id);
           this.stopStreams(node.id);

@@ -850,7 +850,8 @@ acceptance: try {
   const withCodex = !!process.env.PAPPAI_BROWSER_CODEX_DIST;
   const onlyProfileTerminal=process.argv.includes('--profile-terminal');
   const onlyFeatures=process.argv.includes('--node-features');
-  if ((onlyProfileTerminal || onlyFeatures) && !withCodex) throw Error('This scenario requires the native Codex fixture paths');
+  const onlyNamedChat=process.argv.includes('--named-chat');
+  if ((onlyProfileTerminal || onlyFeatures || onlyNamedChat) && !withCodex) throw Error('This scenario requires the native Codex fixture paths');
   await exerciseRunnerInstaller(admin,inContainer,background,withCodex,traffic.captureTerminalOutput);
   if (withCodex) {
     let profile;
@@ -860,7 +861,7 @@ acceptance: try {
       await call(profile,'codex.setup',{authFile:'/tmp/panel-auth.json'});
       await call(profile,'$.lifecycle.start',{});
     } else profile=await exerciseCodexPanel(admin,inContainer,background,{featuresOnly:onlyFeatures});
-    if (onlyFeatures) break acceptance;
+    if (onlyFeatures || onlyNamedChat) break acceptance;
     await exerciseProfileTerminal(admin,profile,true);
     console.log('PASS: administrator received a model reply in the PROFILE terminal');
     const email = 'codex-terminal@example.test';

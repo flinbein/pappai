@@ -29,21 +29,22 @@ const nodes = either(selector, scope);
 const types = either(nodeType, array(nodeType));
 const messageName = {type: 'string', pattern: '^(?:(?:[\\w$-]+|\\*)\\.)*(?:[\\w$-]+|\\*{1,2})$'};
 const condition = either({const: '*'}, schemaValue);
-const messages = either(boolean, messageName, array(messageName), {
+const messageSelectorEntry = either(boolean, {type: 'string', pattern: '^!?' + messageName.pattern.slice(1)});
+const messages = either(boolean, messageName, array(messageSelectorEntry), {
   type: 'object', propertyNames: messageName, additionalProperties: either(condition, array(condition)),
 });
 const absolutePath = {type: 'string', pattern: '^/'};
 const paths = either(boolean, absolutePath, array(absolutePath));
 const rule = object({
   node: nodes, nodeType: types, methods: messages, events: messages,
-  discover: boolean, delivery: boolean, checkPermissions: boolean, network: boolean, http: boolean, membership: boolean, deny: boolean,
+  discover: boolean, checkPermissions: boolean, network: boolean, http: boolean, membership: boolean, deny: boolean,
   read: paths, write: paths,
 }, []);
 export const permissions = either(nil, array(rule));
 
 export const ruleId = {type: 'string', minLength: 1, maxLength: 255};
 const subscriptionFields = {
-  node: nodes, nodeType: types, caughtBy: nodes, events: messages, description: string,
+  node: nodes, nodeType: types, events: messages, description: string,
   enabled: boolean, priority: {type: 'integer', minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER},
   canEvict: boolean, deny: boolean,
 };
@@ -68,4 +69,6 @@ const override = object({
   run: object({settings: object({cwd: string, env: environment}, [])}, []),
   executors: object(executorOptions, []), subscriptions: manifestSubscriptions,
 }, []);
-export const source = either(object({manifest}), object({file: id, override}, ['file']));
+const templateOrigin = object({runner:runnerName,template:{type:'string',pattern:'^[A-Za-z0-9_.-]{1,128}$'}});
+export const source = either(object({manifest,templates:{type:'object',maxProperties:64,additionalProperties:templateOrigin}},['manifest']),
+  object({file: id, override}, ['file']));

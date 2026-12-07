@@ -31,7 +31,6 @@ test('a process APP can start outside profile scope and uses its own ordinary an
   assert.equal(store.isAdmin(app),true);
   assert.equal(store.hasHttp(app),true);
   assert.equal(store.allowsEvent(app,admin.id,'notice'),true);
-  assert.equal(store.allowsDelivery(app,admin.id),true);
   assert.ok(store.visible(app).some(entry=>entry.id===admin.id));
   assert.equal(store.allowsFile(app,'/workspace/work/file'),true);
   assert.equal(store.allowsFile(app,'/workspace/work/file',true),true);

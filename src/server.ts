@@ -43,6 +43,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
   const files = new FileDelegations(store);
   const sockets = new AppHttpSockets();
   let sources: ManifestSources;
+  let closing=false;
   const controller = new Controller(store, runner, {
     diagnosticSecrets:id=>sources.diagnosticSecrets(id),
     launchSettings:(...args)=>sources.runtime(...args),
@@ -78,6 +79,11 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       : files.executorRequest(id,app,method,params,signal),
     executorView:id=>files.executorView(id),
     manifestChanged:id=>sources.manifestChanged(id), beforeRestart:id=>sources.applyPending(id),
+    manifestSelection:id=>sources.manifestSelection(id),
+    instanceConfiguration:(id,name)=>sources.instanceConfiguration(id,name),
+    desiredInstance:id=>sources.desiredInstance(id),
+    instanceApplied:(id,manifest)=>sources.markInstanceApplied(id,manifest),
+    instanceRequest:(...args)=>runner.instanceRequest(...args),
     profileFeatures:()=>runner.profileFeatures(),
     profileCliFeatures:node=>runner.profileCliFeatures(node),
     supportsProfileMcp:name=>runner.supportsProfileMcp(name),
@@ -108,7 +114,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
         const t=templates.find(t=>t.runner===data.runner && t.template===data.template && t.type==='form');
         if (!t) throw Error('Form template unavailable');
         const result=(async()=>{
-          const prefill:{manifest?:any;file?:string;configuration?:string;readDenied?:boolean}={};
+          const prefill:{manifest?:any;fileSource?:boolean;configuration?:string;readDenied?:boolean}={};
           const read=(name:string,params:any)=>{
             if (!store.contextAllows(actor,context,node.id,'methods',name,params)) throw Error('Permission denied');
             const delegated=actor==='~' ? context : [...(store.restrict('~',undefined,[actor]) ?? []),...(context ?? [])];
@@ -117,16 +123,17 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
           if (t.readManifest) {
             try {
               const source=await read('$.app.manifest.get',{});
-              prefill.file=source.file;
-              prefill.manifest=source.manifest ?? (await read('$.app.manifest.get',{resolve:true})).manifest;
-              try {prefill.configuration=(await read('$.app.runnerConfiguration.get',{})).selected?.configuration;} catch {}
+              if (source.file) prefill.fileSource=true;
+              else {
+                prefill.manifest=source.manifest;
+                try {prefill.configuration=(await read('$.app.runnerConfiguration.get',{})).selected?.configuration;} catch {}
+              }
             } catch {prefill.readDenied=true;}
           }
           const output=await runner.templateForm(method.endsWith('.generate')?'generate':'createForm',node.id,data,prefill);
           if (!store.contextAllows(actor,context,node.id,'methods',method,data)) throw Error('Permission denied');
           // Recheck the read capability after an external runner has finished.
-          if (prefill.manifest && (!store.contextAllows(actor,context,node.id,'methods','$.app.manifest.get',{}) ||
-              prefill.file && !store.contextAllows(actor,context,node.id,'methods','$.app.manifest.get',{resolve:true})))
+          if (prefill.manifest && !store.contextAllows(actor,context,node.id,'methods','$.app.manifest.get',{}))
             throw Error('Manifest read permission changed');
           return output;
         })();
@@ -154,15 +161,21 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     hasRunner:name=>runner.has(name), isPersistentRunning:id=>controller.isPersistentRunning(id),
     apply:(id,manifest)=>controller.applyManifest(id,manifest),
     failed:(id,issue)=>controller.manifestFailed(id,issue),
-    changed:id=>controller.emitSystem(id,'$.app.manifest.sourceChanged',{},id),
+    changed:id=>{
+      controller.emitSystem(id,'$.app.manifest.sourceChanged',{},id);
+      controller.refreshInstance(id);
+    },
     created:id=>controller.nodeCreated(id),
   });
-  runner.on('restarted',name=>{ sources.restore(); controller.runnerRestarted(name); });
+  runner.on('restarted',name=>{ sources.restore(); void controller.runnerRestarted(name); });
   runner.on('configurationsChanged',()=>{ sources.restore(); controller.runnerCatalogChanged(); });
   runner.on('catalogChanged',()=>controller.runnerCatalogChanged());
   runner.on('profileMcpChanged',node=>controller.emitSystem(node,'$.node.contractChanged',{}));
-  const initialized=runner.initialized.then(()=>{
+  const initialized=runner.initialized.then(async ()=>{
+    if (closing) return;
     sources.restore();
+    await controller.restoreAppInstances();
+    if (closing) return;
     controller.runnerCatalogChanged();
     for (const node of store.eventRecipients()) controller.emitSystem(node.id,'$.node.init',{},node.id);
   });
@@ -181,7 +194,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       case 'help': return controller.help(actor,params,context);
       case 'checkPermissions': return controller.checkPermissions(actor,params,context,view);
       case 'call': return controller.call(actor,params,signal,view,context,onCallAllocated);
-      case 'publish': return controller.publish(actor,params,undefined,signal,context);
+      case 'publish': return controller.publish(actor,params,context);
       default: throw Error('Unknown RPC method');
     }
   }
@@ -321,12 +334,14 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     return fileOperations.rpc(context,method,params);
   });
   async function close() {
+    closing=true;
     const closed = new Promise<void>((resolve) => server.close(() => resolve()));
     events.close();
     sources.close();
     controller.shutdown();
     server.closeAllConnections();
     await Promise.all([runner.close(), terminals.close(), auth.close(), fileOperations.close()]);
+    await initialized.catch(()=>{});
     files.close();
     sockets.close();
     await closed;

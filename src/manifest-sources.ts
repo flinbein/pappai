@@ -4,12 +4,13 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { openReadFile } from './file-view.ts';
 import { compilePolicySchema } from './policy-schema.ts';
-import {launchOptions,namedManifest,optionState,setOptions,validateNamedManifest,type RunPair,type StoredOptions} from './manifest-options.ts';
-import {mapPatterns,patternResolver} from './manifest-pattern.ts';
+import {configurationDictionary,launchOptions,namedManifest,optionState,setOptions,validateNamedManifest,type Declarations,type RunPair,type StoredOptions} from './manifest-options.ts';
+import {mapPatterns,patternResolver,validateOptionReferences} from './manifest-pattern.ts';
 import { prepare } from './manifest.ts';
 import { sandboxPrivateTmp } from './sandbox.ts';
 import type { NodeRecord, PermissionContext, Store } from './store.ts';
 import { callerFileView, type FileView } from './file-delegations.ts';
+import { validateProcessRoutes } from './process-configuration.ts';
 
 function resolveCommand(command:any,expand:(pattern:any)=>string) {
   return {command:expand(command.command),args:(command.args ?? []).map(expand),
@@ -18,11 +19,14 @@ function resolveCommand(command:any,expand:(pattern:any)=>string) {
 function unconfigured() {
   return {configuration:'',run:{type:'unconfigured',settings:{features:{}}},executors:{mode:'oneShot'}};
 }
-type Source = {manifest: any} | {file: string; override?: any};
+type Origin = {runner:string;template:string};
+type Source = {manifest: any; templates?:Record<string,Origin>} | {file: string; override?: any};
 type CallerFileAccess = {allows:(name:string,actual:string)=>boolean; mounts?:ReadonlyMap<string,number>};
 type Hooks = {
   configurations?(): {name:string;schema:unknown;appMethods?:Record<string,unknown>;appDocuments?:Record<string,unknown>;persistentAppMethods?:Record<string,unknown>;
-    persistentFeatures?:Record<string,unknown>;conditionalPersistentFeatures?:Record<string,Record<string,unknown>>;kind?:string}[];
+    persistentFeatures?:Record<string,unknown>;conditionalPersistentFeatures?:Record<string,Record<string,unknown>>;
+    instanceFeatures?:Record<string,unknown>;conditionalInstanceFeatures?:Record<string,Record<string,unknown>>;
+    options?:Declarations; kind?:string}[];
   hasRunner(type: string): boolean;
   validateSettings?(type: string, settings: unknown): void;
   isPersistentRunning(id: string): boolean;
@@ -44,8 +48,26 @@ function environment(source: Source | undefined) {
   return ('manifest' in source ? source.manifest : source.override)?.run?.settings?.env;
 }
 function savedSource(value: any, previous: Source | undefined): Source {
-  fields(value, Object.hasOwn(value ?? {}, 'manifest') ? ['manifest'] : ['file','override']);
-  const source = structuredClone(value);
+  fields(value, Object.hasOwn(value ?? {}, 'manifest') ? ['manifest','templates'] : ['file','override']);
+  const source:Source = structuredClone(value);
+  if ('manifest' in source && (source.templates !== undefined || previous && 'manifest' in previous && previous.templates)) {
+    const declared = source.templates;
+    const prior = previous && 'manifest' in previous ? previous.templates : undefined;
+    const configurations = configurationDictionary(source.manifest) ? source.manifest : source.manifest?.run;
+    if (declared !== undefined) {
+      if (!object(declared) || Object.keys(declared).length>64) throw Error('Invalid template origins');
+      for (const [configuration, origin] of Object.entries(declared)) {
+        fields(origin,['runner','template']);
+        if (!Object.hasOwn(configurations ?? {},configuration) ||
+            typeof origin.runner!=='string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(origin.runner) ||
+            typeof origin.template!=='string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(origin.template))
+          throw Error('Invalid template origin');
+      }
+    }
+    const origins = Object.entries({...prior,...declared}).filter(([key])=>Object.hasOwn(configurations ?? {},key));
+    if (origins.length) source.templates=Object.fromEntries(origins);
+    else delete source.templates;
+  }
   if (!('manifest' in source)) {
     if (typeof source.file !== 'string' || !isAbsolute(source.file) || source.file.includes('\0') ||
         source.file.split(/[\\/]/).includes('..')) throw Error('Expected an absolute manifest file');
@@ -188,12 +210,29 @@ export class ManifestSources {
     if (!namedManifest(raw)) return [{configuration:'legacy',runner:raw.run.type as string}];
     const pairs:RunPair[]=[];
     const runners=this.hooks.configurations?.() ?? [];
-    for (const [configuration,variant] of Object.entries<any>(raw.run)) {
-      const {templateData,...candidate}=variant;
-      for (const runner of runners)
-        if (compilePolicySchema(runner.schema)(candidate)) pairs.push({configuration,runner:runner.name});
+    const dictionary = configurationDictionary(raw);
+    for (const [configuration,variant] of Object.entries<any>(dictionary ? raw : raw.run)) {
+      const {templateData,options,...candidate}=variant;
+      for (const runner of runners) {
+        if (!compilePolicySchema(runner.schema)(candidate)) continue;
+        const pair = {configuration,runner:runner.name};
+        if (dictionary) {
+          try { validateOptionReferences(variant.settings, this.declarations(raw, pair)); }
+          catch { continue; }
+        }
+        pairs.push(pair);
+      }
     }
     return pairs;
+  }
+
+  private declarations(raw:any, pair:RunPair|null):Declarations {
+    if (!configurationDictionary(raw)) return raw.options ?? {};
+    if (!pair || !Object.hasOwn(raw,pair.configuration)) return {};
+    const own:Declarations = raw[pair.configuration].options ?? {};
+    const provided = this.hooks.configurations?.().find(runner=>runner.name===pair.runner)?.options ?? {};
+    if (Object.keys(own).some(key=>Object.hasOwn(provided,key))) throw Error('Duplicate APP option declaration');
+    return {...provided,...own};
   }
   private source(node: NodeRecord): Source {
     const row = this.store.db.prepare('SELECT source FROM manifest_sources WHERE appId=?').get(node.id);
@@ -235,7 +274,8 @@ export class ManifestSources {
     const applied=this.store.get(id)?.manifest as any;
     if (!this.selected(id) && typeof applied?.run?.type==='string' && applied.configuration===undefined)
       this.select(id,{configuration:'legacy',runner:applied.run.type});
-    this.retainSensitivity(id,raw.options ?? {});
+    const dictionary = configurationDictionary(raw);
+    if (!dictionary) this.retainSensitivity(id,raw.options ?? {});
     const pairs=this.matches(raw);
     let selected=this.selected(id);
     if (!selected && pairs.length===1 && canSelect(pairs[0])) {
@@ -246,11 +286,19 @@ export class ManifestSources {
     // Preserve the selection permit when a package subsequently presents the
     // same names in legacy format.
     this.store.db.prepare("UPDATE app_run_choices SET authority=json_set(authority,'$.explicit',json('true')) WHERE appId=? AND authority IS NOT NULL AND json_extract(authority,'$.explicit') IS NOT 1").run(id);
-    const variant=raw.run[found.configuration];
+    const variant=(dictionary ? raw : raw.run)[found.configuration];
+    if (dictionary) this.retainSensitivity(id,this.declarations(raw,found));
     const contract=this.hooks.configurations?.().find(r=>r.name===found.runner);
     const settings=variant.settings;
+    if (dictionary && found.runner==='process') validateProcessRoutes(settings);
     let features={...settings.features};
-    if (contract?.kind==='codex') {
+    const conditional=(groups?:Record<string,Record<string,unknown>>)=>Object.assign({},...Object.entries(groups ?? {})
+      .filter(([flag])=>Object.hasOwn(settings,flag) && settings[flag]===true).map(([,group])=>group));
+    if (dictionary) for (const [name,feature] of Object.entries({...contract?.instanceFeatures,...conditional(contract?.conditionalInstanceFeatures)})) {
+      if (Object.hasOwn(features,name)) throw Error('Configuration overrides a runner APP feature: '+name);
+      features[name]=feature;
+    }
+    if (!dictionary && contract?.kind==='codex') {
       const launches=variant.executors.mode==='persistent' ? [settings] :
         [...Object.values<any>(settings.methods ?? {}), ...(settings.events ? [settings.events] : [])];
       for (const launch of launches) this.launchDirectory(source,launch.cwd);
@@ -260,15 +308,14 @@ export class ManifestSources {
             ...(m.inputSchema!==undefined && {input:m.inputSchema}),...(m.outputSchema!==undefined && {output:m.outputSchema})},
         }]));
     }
-    if (variant.executors.mode==='persistent') {
-      const persistentFeatures={...contract?.persistentFeatures,...Object.assign({}, ...Object.entries(contract?.conditionalPersistentFeatures ?? {})
-        .filter(([flag])=>Object.hasOwn(settings,flag) && settings[flag]===true).map(([,group])=>group))};
+    if (!dictionary && variant.executors.mode==='persistent') {
+      const persistentFeatures={...contract?.persistentFeatures,...conditional(contract?.conditionalPersistentFeatures)};
       for (const [name, feature] of Object.entries(persistentFeatures)) {
         if (Object.hasOwn(features,name)) throw Error('Configuration overrides a persistent runner feature: '+name);
         features[name]=feature;
       }
     }
-    const appMethods={...contract?.appMethods,...(variant.executors.mode==='persistent' && contract?.persistentAppMethods)};
+    const appMethods={...contract?.appMethods,...(!dictionary && variant.executors.mode==='persistent' && contract?.persistentAppMethods)};
     for (const [name, feature] of Object.entries(appMethods)) {
       if (Object.hasOwn(features,name)) throw Error('Configuration overrides a runner APP method: '+name);
       features[name]=feature;
@@ -276,12 +323,13 @@ export class ManifestSources {
     for (const [name, feature] of Object.entries(contract?.appDocuments ?? {})) {
       if (!Object.hasOwn(features,name)) features[name]=feature;
     }
-    if (found.runner==='process') {
+    if (!dictionary && found.runner==='process') {
       if (settings.rpc) this.cwd(settings,source,settings.rpc);
       for (const feature of Object.values<any>(features)) if (feature.command) this.cwd(settings,source,feature.command);
     }
-    return {configuration:found.configuration,template:variant,run:{type:found.runner,settings:{features}},executors:variant.executors,
-      ...(raw.subscriptions && {subscriptions:raw.subscriptions})};
+    return {configuration:found.configuration,template:variant,run:{type:found.runner,settings:{features}},
+      executors:dictionary ? {mode:'oneShot'} : variant.executors,
+      ...(!dictionary && raw.subscriptions && {subscriptions:raw.subscriptions})};
   }
   private cwd(settings:any,source:Source,command:any) {
     return this.launchDirectory(source,command.cwd ?? settings.cwd);
@@ -333,11 +381,12 @@ export class ManifestSources {
     if (!selected || !this.matches(raw).some(p=>p.runner===selected.runner && p.configuration===selected.configuration))
       throw Error('Choose a compatible APP runner configuration');
     if (!this.authorizedPair(id,selected)) throw Error('Runner configuration permission revoked');
-    const variant=raw.run[selected.configuration];
+    const variant=(configurationDictionary(raw) ? raw : raw.run)[selected.configuration];
     const applied=node.manifest as any;
     if (requireApplied && (applied.configuration!==selected.configuration || applied.run.type!==selected.runner ||
       !isDeepStrictEqual(variant,applied.template))) throw Error('Runner configuration changed; refresh the applied manifest');
-    const options=launchOptions(raw.options ?? {},this.retainSensitivity(id,raw.options ?? {}));
+    const declarations=this.declarations(raw,selected);
+    const options=launchOptions(declarations,this.retainSensitivity(id,declarations));
     return {raw,source,selected,variant,options};
   }
   runtime(id:string,runner:string,parameters:{input:unknown;caller:string},method?:string) {
@@ -351,6 +400,7 @@ export class ManifestSources {
       return config.settings;
     }
     if (runner!==selected!.runner) throw Error('Runner configuration changed');
+    if (configurationDictionary(raw)) throw Error('The runner requires an APP instance');
     const settings=variant.settings;
     const sources={configuration:settings,options:options!,parameters};
     const expand=patternResolver(sources);
@@ -383,9 +433,28 @@ export class ManifestSources {
     }
     return {...resolved,...(codex && variant.executors.mode==='persistent' && {eventSession:true,cwd:this.launchDirectory(source,settings.cwd)})};
   }
+  instanceConfiguration(id:string,runner:string) {
+    const {raw,source,selected,variant,options}=this.execution(id);
+    if (!configurationDictionary(raw) || selected?.runner!==runner) throw Error('APP instance configuration changed');
+    return {settings:variant.settings,options, ...('file' in source && {directory:dirname(source.file)})};
+  }
+  desiredInstance(id:string) {
+    const node=this.store.get(id);
+    if (!node) throw Error('APP unavailable');
+    const desired=this.execution(id,false);
+    const manifest=this.pending.get(id) ?? node.manifest;
+    const runner=desired.selected?.runner ?? desired.raw.run?.type;
+    if (runner!==(manifest as any)?.run?.type) throw Error('Choose a compatible APP runner configuration');
+    return {manifest,configuration:configurationDictionary(desired.raw) ?
+      {settings:desired.variant.settings,options:desired.options,
+        ...('file' in desired.source && {directory:dirname(desired.source.file)})} : undefined};
+  }
+  markInstanceApplied(id:string,manifest:unknown) {
+    if (isDeepStrictEqual(this.pending.get(id),manifest)) this.pending.delete(id);
+  }
   persistentSettings(id:string,runner:string,keys:string[]) {
     const {selected,variant,options}=this.execution(id);
-    if (selected?.runner!==runner || variant?.executors.mode!=='persistent') throw Error('Runner configuration changed');
+    if (selected?.runner!==runner || variant?.executors?.mode!=='persistent') throw Error('Runner configuration changed');
     const settings=variant.settings;
     const expand=patternResolver({configuration:settings,options:options!,parameters:{}});
     return Object.fromEntries(keys.flatMap(key=>{
@@ -429,6 +498,14 @@ export class ManifestSources {
     this.refresh(id);
   }
   manifestChanged(id: string) { return this.pending.has(id); }
+  manifestSelection(id:string) {
+    const manifest=this.store.get(id)?.manifest as any;
+    return {
+      selected:this.selected(id),
+      applied:manifest?.run?.type && manifest.configuration!=='' ?
+        {configuration:manifest.configuration ?? 'legacy',runner:manifest.run.type} : null,
+    };
+  }
   private refresh(id: string) {
     const node = this.store.get(id);
     if (!node) return this.watch(id);
@@ -526,7 +603,7 @@ export class ManifestSources {
       const pairs=this.matches(raw);
       if (method==='$.app.runnerConfiguration.list') return {handled:true,result:{pairs}};
       if (method==='$.app.runnerConfiguration.get') return {handled:true,result:{selected:this.selected(node.id) ?? (named ? null : pairs[0])}};
-      const declarations=raw.options ?? {}, saved=this.retainSensitivity(node.id,declarations);
+      const declarations=this.declarations(raw,this.selected(node.id)), saved=this.retainSensitivity(node.id,declarations);
       if (method==='$.app.options.get') return {handled:true,result:{options:optionState(declarations,saved)}};
       const db=this.store.db;
       db.exec('SAVEPOINT configure_app');
@@ -551,6 +628,7 @@ export class ManifestSources {
         this.check(node,caller);
         db.exec('RELEASE configure_app');
       } catch(error) { db.exec('ROLLBACK TO configure_app; RELEASE configure_app'); throw error; }
+      if (method.startsWith('$.app.options.')) this.hooks.changed(node.id);
       return {handled:true,result:{}};
     }
     if (method !== '$.children.createApp' && (node.type !== 'app' ||
@@ -560,9 +638,12 @@ export class ManifestSources {
     if (method === '$.app.manifest.get') return {handled:true,result:data.resolve ? mask({manifest:this.raw(node,caller).raw}) : mask(this.source(node))};
     if (method === '$.app.manifest.getApplied') {
       const applied=node.manifest as any;
-      if (typeof applied?.configuration==='string') return {handled:true,result:{
-        run:applied.template ? {[applied.configuration]:applied.template} : {},
-        ...(applied.subscriptions && {subscriptions:applied.subscriptions})}};
+      if (typeof applied?.configuration==='string') {
+        const configurations=applied.template ? {[applied.configuration]:applied.template} : {};
+        return {handled:true,result:applied.template && !applied.template.executors ? configurations : {
+          run:configurations,...(applied.subscriptions && {subscriptions:applied.subscriptions}),
+        }};
+      }
       const result = mask({manifest:node.manifest}) as {manifest:any};
       return {handled:true,result:result.manifest};
     }

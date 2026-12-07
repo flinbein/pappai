@@ -77,7 +77,7 @@ test('an unconfirmed kill fails the APP and releases the slot', async t => {
   await call('$.lifecycle.stop');
   runner.emit('exit',{...runner.jobs[0],stopFailed:true,issue:'SIGKILL not confirmed'});
   await assert.rejects(pending,/SIGKILL/);
-  assert.deepEqual(await call('$.app.get'),{manifestChanged:false,lastIssue:'SIGKILL not confirmed'});
+  assert.deepEqual(await call('$.app.get'),{manifestChanged:false,lastIssue:'SIGKILL not confirmed',manifestUpdateError:null});
   assert.equal((await call('$.lifecycle.get')).status,'error');
   assert.equal((await call('$.app.executors.get')).active,0);
   await assert.rejects(call('$.lifecycle.start',{force:true}),/schema/);

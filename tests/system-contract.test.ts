@@ -11,7 +11,7 @@ const serviceNames: Record<NodeType, string[]> = {
   workspace: ['node','workspace', 'children', 'runners'],
   team: ['node', 'permissions', 'effectivePermissions', 'children', 'memberships'],
   user: ['node', 'lifecycle', 'permissions', 'effectivePermissions', 'memberships', 'user'],
-  app: ['node', 'lifecycle', 'permissions', 'effectivePermissions', 'memberships', 'subscriptions', 'app'],
+  app: ['node', 'lifecycle', 'permissions', 'effectivePermissions', 'memberships', 'app'],
   profile: ['node', 'lifecycle', 'permissions', 'effectivePermissions', 'memberships', 'profile'],
   client: ['node', 'lifecycle', 'permissions', 'effectivePermissions'],
   membership: ['node', 'lifecycle', 'permissions', 'effectivePermissions', 'membership'],
@@ -49,10 +49,7 @@ test('management schemas describe the entire replacement or change payload', () 
   assert.equal(permit({permissions: [{node: ['!~', true], membership:true, methods: {'$.children.createMembership': {
     properties: {target: {node: './**', nodeType: 'user'}},
   }}}]}), true);
-  const add = systemContract('app').get('$.subscriptions.add')!.input!;
-  const subscriptions = [{id: 'started', events: '$.lifecycle.statusChanged'}];
-  assert.equal(add({before: true, subscriptions}), true);
-  assert.equal(add({subscriptions, before: 'first', after: 'other'}), false);
+  assert.equal(systemContract('app').has('$.subscriptions.get'),false);
   const start = systemContract('profile').get('$.lifecycle.start')!.input!;
   assert.equal(start({force: true}), false);
   const member = systemContract('team').get('$.children.createMembership')!.input!;

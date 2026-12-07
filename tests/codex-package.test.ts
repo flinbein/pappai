@@ -43,7 +43,6 @@ test('installed Codex package imports an authorized profile and handles typed wo
   const waitingForInterrupt = Promise.withResolvers<void>();
   await writeFile(join(work,'AGENTS.md'),'PROJECT-INSTRUCTION-MARKER');
   await writeFile(authFile,JSON.stringify({OPENAI_API_KEY:apiKey}),{mode:0o600});
-  t.after(async()=>{await rm(root,{recursive:true,force:true});await rm(source,{recursive:true,force:true});});
   const model=createServer(async(req,res)=>{
     if (req.url!=='/v1/responses' || req.headers.authorization!=='Bearer '+apiKey) { res.writeHead(401).end();return; }
     const body:Buffer[]=[];
@@ -155,12 +154,18 @@ test('installed Codex package imports an authorized profile and handles typed wo
   model.on('upgrade',(_req,socket)=>socket.end('HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\n\r\n'));
   model.listen(0,'127.0.0.1');
   await once(model,'listening');
-  t.after(()=>{model.closeAllConnections();model.close();});
   const port=(model.address() as {port:number}).port;
   const db=new DatabaseSync(':memory:');
   const runnerRoot=join(root,'runners');
   const service=createService({db,origin:'http://localhost',runnerRoot});
-  t.after(async()=>{await service.close();db.close();});
+  t.after(async()=>{
+    await service.close();
+    db.close();
+    model.closeAllConnections();
+    model.close();
+    await rm(root,{recursive:true,force:true});
+    await rm(source,{recursive:true,force:true});
+  });
   const admin=service.store.ensureAdmin('operator@example.test');
   const call=(node:string,method:string,data:unknown={})=>service.controller.call(admin.id,{node,method,data,timeoutMs:30000});
   const profilesDir=join(root,'profiles');
@@ -385,5 +390,45 @@ test('installed Codex package imports an authorized profile and handles typed wo
   probeImageTools=true;
   await call(fileApp,'noImages',{});
   assert.match(workspaceResults.get('image-tools-probe') ?? '',/imageSave[^a-z]*false/);
+  probeImageTools=false;
+  const {id:instance}=await configuredApp(call,'~',{name:'instance',profile,permissions:null,source:{manifest:{
+    instance:{settings:{model:'gpt-5.4',cwd:'/tmp',
+      features:{classify:{type:'method',version:'1',description:'Classify the request',schema:{output:{type:'integer'}}}},
+      triggers:[{method:'classify',run:{}},{node:'~',events:'native.check',session:{from:'parameters',select:'/data/session'}}],
+    }},
+  }}});
+  await call(instance,'$.app.runnerConfiguration.set',{configuration:'instance',runner:'codex'});
+  await call(profile,'$.profile.scope.set',{scope:[instance]});
+  await call(instance,'$.lifecycle.start');
+  await call(instance,'agent.session.sendMessage',{session:'alice',input:'HELLO-NAMED-SESSION'});
+  service.controller.emitSystem('~','native.check',{session:'bob'},instance);
+  const classification=await call(instance,'classify','ONE-SHOT-INSTANCE');
+  assert.equal(classification,turns.findIndex(turn=>turn.includes('ONE-SHOT-INSTANCE'))+1);
+  assert.deepEqual(await call(instance,'agent.session.list'),{sessions:['alice','bob']});
+  for (const [session,marker] of [['alice','HELLO-NAMED-SESSION'],['bob','native.check']]) {
+    let history:any;
+    for (let count=0;count<200;count++) {
+      history=await call(instance,'agent.session.getHistory',{session});
+      if (history.messages.some((item:any)=>item.role==='assistant')) break;
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    assert.ok(history.messages.some((item:any)=>item.text.includes(marker)));
+    assert.ok(history.messages.some((item:any)=>item.role==='assistant'));
+  }
+  await call(instance,'$.app.restart');
+  assert.deepEqual(await call(instance,'agent.session.list'),{sessions:['alice','bob']});
+  assert.deepEqual(await call(instance,'agent.session.delete',{session:'bob'}),{accepted:true});
+  assert.deepEqual(await call(instance,'agent.session.list'),{sessions:['alice']});
+  await call(profile,'$.profile.scope.set',{scope:[instance,namedSession]});
+  await call(namedSession,'$.lifecycle.stop');
+  await call(namedSession,'$.app.manifest.set',{source:{manifest:{
+    asAgent:{settings:{model:'gpt-5.4',cwd:'/tmp'}},
+  }}});
+  await call(namedSession,'$.lifecycle.start');
+  assert.deepEqual(await call(namedSession,'agent.session.list'),{sessions:['default']});
+  const migrated=await call(namedSession,'agent.session.get',{session:'default'});
+  assert.equal(migrated.sessionId,nextSession.sessionId);
+  const migratedHistory=await call(namedSession,'agent.session.getHistory',{session:'default'});
+  assert.ok(migratedHistory.messages.some(item=>item.id===replacement.messageId));
   assert.deepEqual(await call(profile,'codex.remove'),{configured:false});
 });

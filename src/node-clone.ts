@@ -51,7 +51,7 @@ function rewritePermissions(rules: unknown, ids: NodeIds) {
 function rewriteSubscriptions(rules: unknown, ids: NodeIds) {
   if (!Array.isArray(rules)) return;
   for (const rule of rules) {
-    for (const key of ['node', 'caughtBy']) {
+    for (const key of ['node']) {
       if (Object.hasOwn(rule, key)) rule[key] = remapSelector(rule[key], ids);
     }
   }

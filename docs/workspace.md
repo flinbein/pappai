@@ -22,7 +22,7 @@ System services appear as documents whose names begin with `$.`. Each node of a 
 | TEAM | `$.node`, `$.permissions`, `$.effectivePermissions`, `$.children`, `$.memberships` | |
 | MEMBERSHIP | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.membership` | |
 | USER | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.memberships`, `$.user` | |
-| APP | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.memberships`, `$.subscriptions`, `$.app` | Methods, events and documents in the applied manifest |
+| APP | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.memberships`, `$.app` | Methods, events and documents in the applied manifest |
 | PROFILE | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.memberships`, `$.profile` | Installed runners can publish connection methods and interactive CLI features |
 
 Pass `features: true` for the complete catalog, an exact name for one entry or an array to combine selections. A trailing `.*` selects one level and `.**` selects every level below the named group. For example, request the manifest manual, its methods and the event together.

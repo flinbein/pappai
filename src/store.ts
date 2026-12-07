@@ -30,7 +30,7 @@ type Graph = SelectorGraph & {
   ids(): string[];
 };
 const membershipTargets: NodeType[] = ['app','user','profile','team'];
-export type EventGraph = Pick<Store,'selects'|'eventRecipients'|'allowsEvent'|'allowsDelivery'>;
+export type EventGraph = Pick<Store,'selects'|'eventRecipients'|'allowsEvent'>;
 export function isProcessApp(node:NodeRecord) {
   return node.type==='app' && (node.manifest as {run?:{type?:string}} | null)?.run?.type==='process';
 }
@@ -41,7 +41,7 @@ const appFileCeiling: Rule[] = [{write:'/workspace',network:true}];
 export function normalizeCreateTeamData(data: NodeSettings) {
   if (data.permissions !== undefined) return data;
   return {...data, permissions: [
-    {node:'./**', methods:true, events:true, delivery:true, discover:true, network:true, http:true, checkPermissions:true},
+    {node:'./**', methods:true, events:true, discover:true, network:true, http:true, checkPermissions:true},
     {node:'.', methods:'$.children.**'},
   ]};
 }
@@ -52,9 +52,15 @@ export function normalizeCallData(method:string,data:any,targetType?:NodeType) {
   return method.startsWith('$.') && data===undefined ? {} : data;
 }
 
+function storedPermissions(value:string):Permissions {
+  const permissions:Permissions=JSON.parse(value);
+  for (const rule of permissions ?? []) Reflect.deleteProperty(rule,'delivery');
+  return permissions;
+}
+
 function decode(row: SqlNode): NodeRecord {
   const {scope,...fields}=row;
-  return {...fields,...(scope && {scope:JSON.parse(scope)}), permissions: JSON.parse(row.permissions), manifest: row.manifest ? JSON.parse(row.manifest) : null};
+  return {...fields,...(scope && {scope:JSON.parse(scope)}), permissions:storedPermissions(row.permissions), manifest: row.manifest ? JSON.parse(row.manifest) : null};
 }
 
 function emailKey(input: unknown) {
@@ -143,6 +149,10 @@ export class Store {
         ) STRICT;
         CREATE TABLE IF NOT EXISTS http_names(
           node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, name TEXT UNIQUE NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS profile_inheritance(
+          profile TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+          runner TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(profile,runner)
         ) STRICT;
         CREATE INDEX IF NOT EXISTS nodes_parent ON nodes(parentId);
         CREATE INDEX IF NOT EXISTS nodes_email ON nodes(email) WHERE email IS NOT NULL;
@@ -417,7 +427,6 @@ export class Store {
       selects:(owner,id,selector=true,types,caller=owner)=>this.selected(graph,owner,id,selector,types,caller),
       eventRecipients:()=>recipients,
       allowsEvent:(receiver,source,event,data)=>this.permitted(receiver,source,'events',event,data,false,false,undefined,graph),
-      allowsDelivery:(actor,target)=>actor===target || this.permitted(actor,target,'delivery',undefined,undefined,false,false,undefined,graph),
     };
   }
 
@@ -425,9 +434,44 @@ export class Store {
     if (!app.profile) return undefined;
     const profile=graph.get(app.profile);
     if (profile?.type === 'profile' && profile.status === 'working' &&
-        this.selected(graph,profile.id,app.id,profile.scope ?? [],'app')) return profile;
+        this.selected(graph,profile.id,app.id,profile.scope ?? [],'app')) {
+      const runner = (app.manifest as {run?:{type?:string}} | null)?.run?.type;
+      if (runner && !isProcessApp(app)) this.profileChain(profile.id,runner,graph);
+      return profile;
+    }
     if (isProcessApp(app)) return undefined;
     throw Error('Profile does not permit this APP');
+  }
+
+  profileChain(profileId:string, runner:string, graph=this.liveGraph) {
+    const sources = this.db.prepare('SELECT source FROM profile_inheritance WHERE profile=? AND runner=?');
+    const chain = new Set<string>();
+    let consumer: string | undefined;
+    let id: string | undefined = profileId;
+    while (id !== undefined) {
+      if (chain.has(id)) throw Error('Profile inheritance cycle');
+      const profile = graph.get(id);
+      if (profile?.type !== 'profile' || profile.status !== 'working' ||
+          (consumer !== undefined && !this.selected(graph,id,consumer,profile.scope ?? [],'profile'))) {
+        throw Error('Inherited profile is unavailable');
+      }
+      chain.add(id);
+      consumer = id;
+      id = sources.get(id,runner)?.source as string | undefined;
+    }
+    return [...chain];
+  }
+
+  setProfileInheritance(profileId:string, runner:string, sourceId:string) {
+    if (this.get(profileId)?.type !== 'profile') throw Error('Profile unavailable');
+    if (profileId === sourceId) throw Error('Profile inheritance cycle');
+    const chain = this.profileChain(sourceId,runner);
+    if (chain.includes(profileId)) throw Error('Profile inheritance cycle');
+    const source = this.get(sourceId)!;
+    if (!this.selected(this.liveGraph,sourceId,profileId,source.scope ?? [],'profile'))
+      throw Error('Inherited profile is unavailable');
+    this.db.prepare(`INSERT INTO profile_inheritance(profile,runner,source) VALUES(?,?,?)
+      ON CONFLICT(profile,runner) DO UPDATE SET source=excluded.source`).run(profileId,runner,sourceId);
   }
 
   isAdmin(actorId: string): boolean {
@@ -547,7 +591,6 @@ export class Store {
   allowsEvent(receiver:string,source:string,event:string,data?:unknown) {
     return this.permitted(receiver,source,'events',event,data);
   }
-  allowsDelivery(actor:string,target:string) { return actor===target || this.permitted(actor,target,'delivery'); }
   hasHttp(id:string) { return this.permitted(id,id,'http'); }
   canDiscover(actor:string,target:string) { return this.permitted(actor,target,'discover'); }
 
@@ -578,7 +621,7 @@ export class Store {
   }
 
   private principalAllows(id:string,target:string,capability:Capability,method?:string,data?:unknown,bound?:PermissionBound) {
-    if (id===target && (capability==='checkPermissions' || capability==='delivery')) return activeCaller(this.get(id));
+    if (id===target && capability==='checkPermissions') return activeCaller(this.get(id));
     return this.permitted(id,target,capability,method,data,false,false,bound);
   }
 
@@ -684,7 +727,6 @@ export class Store {
         if (mode==='withoutData') return this.checkWithoutData(actor,subject,ctx,node,'events',action.event);
         return {allowed:this.subjectAllows(actor,subject,ctx,node,'events',action.event,action.data)};
       case 'help': case 'discover': return {allowed:this.subjectAllows(actor,subject,ctx,node,'discover')};
-      case 'delivery': return {allowed:this.subjectAllows(actor,subject,ctx,node,'delivery')};
       case 'checkPermissions': {
         if (node===subject) return {allowed:true};
         if (!this.subjectAllows(actor,subject,ctx,node,'checkPermissions')) return {allowed:false};
@@ -762,7 +804,7 @@ export class Store {
       this.db.prepare('UPDATE nodes SET profile=? WHERE id=?').run(data.profile,id);
     } else if (method==='$.permissions.get') {
       const snapshot=this.db.prepare('SELECT rules FROM migrated_profile_methods WHERE node=?').get(id);
-      result={permissions:node.permissions,...(snapshot && {migratedProfileMethods:JSON.parse(String(snapshot.rules))})};
+      result={permissions:node.permissions,...(snapshot && {migratedProfileMethods:storedPermissions(String(snapshot.rules))})};
     }
     else if(method==='$.permissions.set') {
       validatePermissions(data.permissions);

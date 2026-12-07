@@ -9,7 +9,7 @@ As an administrator, open **Add runner** on the workspace, select **npm** and in
 3. Open **codex.authorize** on the PROFILE and run it. Visit the verification URL printed in the terminal and enter its code there. When the terminal exits with code 0, call `codex.status` with `{}` on the same PROFILE and check for `{"configured":true}`. This works on a newly created, stopped PROFILE. Successful authorization replaces any previous credentials for that runner on this PROFILE.
 4. Select the TEAM and choose **Create APP**. Give it a name and create it. In the APP pane, select the PROFILE and open **Manifest**. Choose **Persistent agent** from the desired runner installation, enter the instructions and apply the form. If several configurations match, select the runner and variant in the APP pane. Grant workspace permissions when the agent needs tools.
 5. Return to the PROFILE and open its settings. Choose the new APP in the scope dropdown, save the scope, then enable the profile. The dropdown appends the selected ID to the rules shown in the editor.
-6. Select the APP and choose **Start** in the APP pane. **Chat** opens when the panel recognizes the agent's methods. Send a message there and read the reply in the same conversation. On a phone, tap the APP name in the breadcrumbs to return to its controls. The **Chat** action reopens the conversation.
+6. Select the APP and choose **Start** in the APP pane. Use the chat selector to open an existing session or choose **New chat** and enter its key. Sending the first message creates the session. The panel remembers the last chat for this APP in this browser.
 
 You can also start the same interactive login inside an existing pappai terminal:
 
@@ -53,13 +53,11 @@ In the web terminal, ask Codex to open an existing image with its `view_image` t
 
 `codex.setup` reads the file using the caller's file permissions. For a sandboxed USER, `/tmp` is their private temporary directory. Check the import with `codex.status({})`. To revoke access, disable the profile with `$.lifecycle.stop`, then call `codex.remove({})` to remove this installation’s stored credentials and shared MCP entries. To recover an APP after access was denied, restore authorization and scope, enable the profile and call `$.lifecycle.start`.
 
-In a one-shot APP, each method in `settings.methods` receives its declared JSON input and returns a value matching its output schema. Each call creates a fresh thread. The optional `settings.events` handler receives subscribed events. Configure `model`, `effort` and `instructions` as APP defaults or override them per handler. [Example manifests](https://github.com/flinbein/pappai-runner-codex/tree/master/examples)
+An APP can handle independent tasks and ongoing conversations in the same configuration. A trigger with `run` launches a one-shot task. A trigger with `session` uses that key to choose or create a conversation. A session can receive a chat message through `agent.session.sendMessage` even if it has no manifest trigger.
 
-A persistent APP keeps one shared conversation. Sending a message returns `{"accepted":true,"messageId":"…"}`. The sending tab shows **Queued** until it sees that ID in history. Reloading clears the local marker. Other readers see delivered messages and the agent's final replies.
+Sending a message returns `{"accepted":true,"messageId":"�"}`. The chat shows **Queued** until that ID appears in history. If the selected session is busy, the runner attempts to steer the active turn. Each session has its own queue. The APP limits concurrent turns across all sessions and one-shot tasks.
 
-While Codex is responding to your chat message, a follow-up from your node can steer the same turn. Messages from other nodes wait in the APP queue. While Codex handles an external event, incoming chat messages also wait. Everyone with permission to read the history sees the same conversation. [Chat method contract](dev/agent-chat.md)
-
-Inspect the method with `pappai_help`. Call JSON methods with `pappai_call`. For interactive methods, run `pappai cli --terminal NODE METHOD [JSON]` with a PTY and continue with `write_stdin`. For byte streams, run `pappai cli --pipe NODE METHOD [JSON]` with shell redirection. The local RPC socket represents the APP even when its network access is disabled.
+JSON methods assigned to a session require the agent to respond using the `respondToMethod` tool. A one-shot JSON method uses its declared output schema. A one-shot CLI method uses `pappai cli --pipe NODE METHOD [JSON]`. It reads UTF-8 input to EOF, up to 128 KiB, and writes the assistant's final output to stdout. [Chat method contract](dev/agent-chat.md)
 
 The PROFILE selects the authorization the APP can use. The APP's effective permissions govern its own files, network tools and pappai calls. For example, two APPs can share one model login while writing to different directories. An HTTP MCP configured by the APP requires APP network access. An HTTP MCP selected from the PROFILE requires network access for both the APP and the PROFILE. Model access is independent of tool network access. See [profile scope and revocation](dev/runners/profiles.md) and the [Codex runner](dev/runners/codex.md).
 
@@ -67,9 +65,7 @@ The PROFILE selects the authorization the APP can use. The APP's effective permi
 
 ## Switch model or effort
 
-Select the model and effort below the chat composer to edit them. This control requires permission to read the settings, list the model choices and update a permitted pair. Select **Apply** to save. The change takes effect when the next turn starts. An active turn, including messages steered into it, keeps its original settings. The APP keeps its selection across restarts and session clears.
-
-The same settings are available through `agent.model.get`, `agent.model.list` and `agent.model.set`. Changing only the model keeps the current effort when the new model supports it. To change to a model with incompatible effort, send a supported pair. [Chat method contract](dev/agent-chat.md#model-settings)
+Set the default `model` and `effort` in the selected runner configuration's `settings`. Restart the APP for changes to session defaults. A one-shot `trigger.run` can override those defaults.
 
 ## Choose shared MCP servers
 
@@ -83,8 +79,8 @@ The stdio process runs in a separate sandbox. The rights of the APP or terminal 
 determine access to files and the network.
 
 Pick servers in **MCP** when starting the PROFILE terminal. The built-in pappai connection is
-selected by default. An APP selects shared names in `run.settings.mcp.profile`.
-Changes to a saved server apply to new sessions and workers.
+selected by default. An APP selects shared names in `settings.mcp.profile`.
+Changes to a saved server apply to new sessions and workers. A PROFILE may use `codex.authorize.inherit({profile})` to inherit authorization and MCP servers from an upstream PROFILE that includes it in scope. A local server with the same name overrides an inherited one. The APP needs scope on its immediate PROFILE.
 
 ### Sign in to an HTTP MCP server
 
@@ -107,15 +103,16 @@ The runner connects Codex to a dedicated exec-server inside the APP sandbox. Nat
 
 ## Context tracking
 
-Enable **Track context window** in the Persistent Agent template or set `settings.trackContext` to `true`. Read the last measurement through `agent.context.get`. The chat displays the ratio when the model reports a window size. Select **Notify the agent when context reaches a threshold** and enter a percentage strictly between 0 and 100 to add a manifest subscription.
+Enable **Track context window** in the Persistent Agent template or set `settings.trackContext` to `true`. Read the last measurement through `agent.session.context.get`. The chat displays the ratio when the model reports a window size. Select **Notify the agent when context reaches a threshold** and enter a percentage strictly between 0 and 100 to add an event trigger for the session that reported the measurement.
 
 The following rule sends the APP its own event when context crosses 50% upward. The ratio uses a 0–1 scale. The first measurement has `previous: null`. After context drops below the threshold, the next upward crossing matches again.
 
 ```json
 {
   "node": ".",
+  "session": {"from": "parameters", "select": "/data/session"},
   "events": {
-    "agent.context.updated": {
+    "agent.session.context.updated": {
       "type": "object",
       "required": ["previous", "current"],
       "properties": {
@@ -135,19 +132,21 @@ The following rule sends the APP its own event when context crosses 50% upward. 
 }
 ```
 
-For a token threshold, use `usedTokens` in place of `ratio` with a token count as the bound. For a personal subscription, give the rule an `id` and pass it in `{"subscriptions":[...]}` to `$.subscriptions.add`.
+For a token threshold, use `usedTokens` in place of `ratio` with a token count as the bound.
 
-`agent.context.compact({})` acknowledges a request immediately and runs it at a turn boundary. Read `lastCompactedAt` from `agent.context.compaction.get({})` for the last successful completion. Access to each method and event follows the normal APP permissions.
+`agent.session.context.compact({session:"daily"})` acknowledges a request immediately and runs it at a turn boundary. Read `lastCompactedAt` from `agent.session.context.compaction.get({session:"daily"})` for the last successful completion. Access to each method and event follows the normal APP permissions.
 
 ## Session size and reset
 
 Select the session size below the chat composer to see its size in bytes and the local start time. The summary shows a whole number in B, KiB, MiB or a larger binary unit. Use the shared refresh button if any visible model, session or context detail cannot receive every update automatically.
 
-Call `agent.session.get({})` to read the current session ID, start time, and logical size of its saved history file in bytes. The session appears when the first turn starts and the runner saves its ID. The size is measured after the turn. The start time or size can be `null` if unavailable. The size excludes other runtime storage such as SQLite and generated images.
+Call `agent.session.get({session:"daily"})` to read the current session ID, start time, and logical size of its saved history file in bytes. The session appears when the first turn starts and the runner saves its ID. The size is measured after the turn. The start time or size can be `null` if unavailable. The size excludes other runtime storage such as SQLite and generated images.
 
-Set **Maximum session size (bytes)** in the Persistent Agent template or add `settings.maxSessionBytes` to the manifest. The runner checks the size at turn boundaries and after compaction. When the measured size reaches the limit, the runner resets the session before processing more work. A long turn can grow the file past the limit before the check. For advance warning, set a personal or manifest subscription using the 10 MiB JSON Schema example in the `agent.session.updated` feature documentation. Use a threshold below the configured limit.
+Set **Maximum session size (bytes)** in the Persistent Agent template or add `settings.maxSessionBytes` to the manifest. The runner checks the size at turn boundaries and after compaction. When the measured size reaches the limit, the runner resets the session before processing more work. A long turn can grow the file past the limit before the check. For advance warning, set a session subscription or event trigger using the 10 MiB JSON Schema example in the `agent.session.updated` feature documentation. Use a threshold below the configured limit.
 
-Use **Clear** in the session details and confirm, or call `agent.session.clear({})` to request a reset. The request returns `{ "accepted": true }`. The current turn can finish, the saved history is deleted, and the pending queue continues with a fresh session. The successful reset emits `agent.session.cleared`. If deletion fails, `agent.session.get` reports `resetError` and the queue waits for a successful retry. A normal restart resumes the saved history.
+Use **Clear** in the session details and confirm, or call `agent.session.clear({session:"daily"})` to request a reset. The request returns `{ "accepted": true }`. The current turn can finish, the saved history is deleted, and the pending queue continues with a fresh session. The successful reset emits `agent.session.cleared`. If deletion fails, `agent.session.get` reports `resetError` and the queue waits for a successful retry. A normal restart resumes the saved history.
+
+Call `agent.session.list({})` to list conversation keys. Use `agent.session.delete({session:"daily"})` to remove a conversation and its pending work, or `agent.session.deleteAll({})` to remove all conversations.
 
 ## Token usage
 

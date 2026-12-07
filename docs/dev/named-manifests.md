@@ -1,5 +1,11 @@
 # Named manifests
 
+The APP instance contract accepts a dictionary at the manifest root. Each name maps to a configuration with `settings` and optional `options`. The chosen configuration and runner determine which options are available. An option name declared by both sources makes the pair incompatible. Saved values stay on the APP and are revalidated when the pair changes.
+
+An inline manifest source can include `templates`, a dictionary that associates configuration names with `{runner,template}` for the panel editor. File sources stay external. Choosing a form while following a file starts a new inline manifest from the form's defaults.
+
+## Legacy worker configuration
+
 A package may offer several entries under `run`. Each entry must match the strict schema of an available runner installation to appear in the APP's configuration choices. The controller checks the saved choice against the current source file and runner declaration at launch. Removing the selected variant leaves the APP available for configuration. The caller who selects a pair needs `$.app.runnerConfiguration.set` for that pair. Revoking that permit blocks subsequent launches.
 
 This file manifest provides a one-shot JSON RPC process and a separate command for a byte-stream method. The commands inherit the manifest directory as their working directory. An inline process uses an absolute working directory. An individual command can specify its own `cwd`.

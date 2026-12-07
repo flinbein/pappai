@@ -13,7 +13,7 @@ import type { Socket } from 'node:net';
 import { basename, join, posix } from 'node:path';
 import type { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
-import type { Sandbox } from './runner.ts';
+import type { Assignment, Sandbox } from './runner.ts';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { PermissionContext, Store } from './store.ts';
 import type { TerminalOrigin } from './controller.ts';
@@ -39,11 +39,11 @@ export type TerminalHooks = {
   feature?(actor:string,node:string,method:string,input:unknown,mode:StreamMode,context?:PermissionContext,origin?:TerminalOrigin,viaMcp?:boolean):'command'|'queue'|'profile'|'stderr'|'codexUser'|'codexAdmin';
   command?(node:string,method:string,parameters:{input:unknown;caller:string}):{argv:string[];env?:Record<string,string>;cwd?:string}|undefined;
   queue?(actor:string,node:string,method:string,input:unknown,stream:MethodStream,context?:PermissionContext,view?:TerminalView):Promise<unknown>;
-  response?(worker:string,id:string):{stream:MethodStream;complete:(result:unknown,error?:Error)=>void};
+  response?(worker:string,id:string):{stream?:MethodStream;complete:(result:unknown,error?:Error)=>void};
   prepareCli(actor: string, node: string, method: string, input: any, signal: AbortSignal): Promise<CliAction>;
   supportsProfileMcp?(method:string):boolean;
   prepareCodexTerminal?(user:string,node:string,method:string,admin:boolean,signal:AbortSignal,
-    mcp?:Record<string,boolean>,mcpPolicy?:NonNullable<Sandbox>):Promise<CodexTerminal>;
+    mcp?:Record<string,boolean>,mcpPolicy?:NonNullable<Sandbox>,profileMcpChain?:Assignment['profileMcpChain']):Promise<CodexTerminal>;
   rpc(actor: string, method: string, params: any, view: TerminalView, signal: AbortSignal, ctx?:PermissionContext,
     onCallAllocated?:(callId:string)=>void): Promise<any>;
 };
@@ -156,14 +156,22 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number,s
   const terminalPermissions=codex && kind==='codexUser' && context.store.contextAdmin(actor,permissions)
     ? context.store.restrict(actor,permissions,undefined,[{write:'/workspace',network:true}]) : permissions;
     const wantsMcp=codex && Object.entries(input.mcp ?? {}).some(([name,selected])=>name!=='pappai' && selected===true);
-  const mcpPolicy=()=>pinProfileMcpPolicy(
-    context.store.profileMcpPolicy(node,actor,terminalPermissions,context.mounted?.sandbox ?? undefined,kind==='codexAdmin'),
+  const mcpPolicy=(profile=node)=>pinProfileMcpPolicy(
+    context.store.profileMcpPolicy(profile,actor,terminalPermissions,context.mounted?.sandbox ?? undefined,kind==='codexAdmin'),
     wantsMcp ? context.mounted?.mountSources : undefined);
+  const profileChain=()=>context.store.profileChain(node,method.split('.')[0]);
+  const preparedChain=codex ? profileChain() : undefined;
+  const inheritedMcpPolicies=()=>profileChain().map(id=>({id,policy:mcpPolicy(id)}));
+  const preparedInheritedMcp=preparedChain && preparedChain.length>1 && hooks.supportsProfileMcp?.(method)
+    ? inheritedMcpPolicies() : undefined;
   const preparedMcp=codex && hooks.supportsProfileMcp?.(method) ? mcpPolicy() : undefined;
   const check=()=>{
     context.signal.throwIfAborted();
     if (!context.authorized() || feature()!==kind) throw Error('Stream authorization expired');
+    if (preparedChain && !isDeepStrictEqual(preparedChain,profileChain())) throw Error('Profile authorization source changed');
     if (preparedMcp && wantsMcp && !isDeepStrictEqual(preparedMcp,mcpPolicy())) throw Error('Profile MCP permissions changed');
+    if (preparedInheritedMcp && wantsMcp && !isDeepStrictEqual(preparedInheritedMcp,inheritedMcpPolicies()))
+      throw Error('Profile MCP permissions changed');
   };
   const stream=new MethodStream(mode,cols,rows,check);
   stream.sandboxed=kind!=='codexAdmin';
@@ -202,8 +210,9 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number,s
           if (kind==='codexAdmin') checkAdminRuntime(context.store);
           if (context.budget.preparing+context.children.size>=16) throw Error('Too many terminal processes');
           context.budget.preparing++;
+          const cwd=kind==='codexAdmin' ? '/workspace' : context.store.userEnv(actor).HOME ?? '/tmp';
           try {session=await hooks!.prepareCodexTerminal(actor,node,method,kind==='codexAdmin',stream.life.signal,input.mcp,
-            preparedMcp && {...preparedMcp,cwd:kind==='codexAdmin' ? '/workspace' : context.store.userEnv(actor).HOME ?? '/tmp'});}
+            preparedMcp && {...preparedMcp,cwd},preparedInheritedMcp?.map(({id,policy})=>({id,policy:{...policy,cwd}})));}
           finally {context.budget.preparing--;}
           stream.check();
           const argv=session.admin
@@ -333,6 +342,13 @@ async function response(context:TerminalContext,params:any,socket:Socket) {
     context.hooks!.response!(context.worker!,id);
   };
   const done=(value:unknown)=>socket.end(controlFrame({result:value}));
+  if (!stream) {
+    if (action==='return') complete(params.value);
+    else if (action==='throw') complete(undefined,Error(typeof params.value==='string' ? params.value : JSON.stringify(params.value)));
+    else throw Error('This call has no stream');
+    done(null);
+    return;
+  }
   if (action==='term') {
     if (!params.watch) {done(stream.term());return;}
     const unwatch=context.hooks?.watchStream?.(()=>{try {check();} catch {stream.cancel();socket.destroy();}});

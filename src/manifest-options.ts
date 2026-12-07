@@ -10,14 +10,24 @@ const option = {type:'object',additionalProperties:false,required:['type'],prope
   type:{enum:['text','enum']},label:{type:'string'},secret:{type:'boolean'},required:{type:'boolean'},
   values:{type:'array',minItems:1,uniqueItems:true,items:{type:'string'}},default:{type:'string'},
 }};
-export const namedManifestSchema = {type:'object',additionalProperties:false,required:['run'],properties:{
-  options:{type:'object',maxProperties:256,propertyNames:name,additionalProperties:option},
+const optionsSchema = {type:'object',maxProperties:256,propertyNames:name,additionalProperties:option};
+const configurationDictionarySchema = {type:'object',maxProperties:64,propertyNames:name,additionalProperties:{
+  type:'object',required:['settings'],additionalProperties:false,properties:{settings:{type:'object'},options:optionsSchema},
+}};
+const previousNamedManifestSchema = {type:'object',additionalProperties:false,required:['run'],properties:{
+  options:optionsSchema,
   run:{type:'object',maxProperties:64,propertyNames:name,additionalProperties:{
     type:'object',required:['settings','executors'],properties:{settings:{type:'object'},executors:{type:'object'},templateData:{type:'object'}}}},
   subscriptions:{type:'array'},
 }};
+export const namedManifestSchema = {anyOf:[configurationDictionarySchema,previousNamedManifestSchema]};
+
+export function configurationDictionary(value: unknown): boolean {
+  return compilePolicySchema(configurationDictionarySchema)(value);
+}
+
 export function namedManifest(value:any) {
-  return record(value?.run) && typeof value.run.type!=='string';
+  return record(value) && typeof value.run?.type!=='string';
 }
 function valid(declaration:Declaration,value:unknown) {
   return typeof value==='string' && (declaration.type==='text' || declaration.values?.includes(value));
@@ -25,11 +35,26 @@ function valid(declaration:Declaration,value:unknown) {
 export function validateNamedManifest(value:any) {
   const validManifest:boolean=compilePolicySchema(namedManifestSchema)(value);
   if (!validManifest) throw Error('Invalid named manifest');
-  for (const field of Object.values(value.options ?? {}) as Declaration[]) {
+  if (configurationDictionary(value)) {
+    for (const variant of Object.values<any>(value)) validateDeclarations(variant.options ?? {});
+    return;
+  }
+  validateDeclarations(value.options ?? {});
+  for (const variant of Object.values<any>(value.run)) validateOptionReferences(variant.settings,value.options ?? {});
+}
+
+function validateDeclarations(declarations: Declarations) {
+  for (const field of Object.values(declarations)) {
     if ((field.type==='enum')!==Array.isArray(field.values) || field.default!==undefined &&
       (field.secret || !valid(field,field.default))) throw Error('Invalid option declaration or default');
   }
-  for (const variant of Object.values<any>(value.run)) validateOptionReferences(variant.settings,value.options ?? {});
+}
+
+export function runnerOptionDeclarations(value:unknown):Declarations {
+  if (!compilePolicySchema(optionsSchema)(value)) throw Error('Invalid runner option declarations');
+  const declarations=value as Declarations;
+  validateDeclarations(declarations);
+  return declarations;
 }
 export function optionState(declarations:Declarations,saved:StoredOptions) {
   const keys=new Set([...Object.keys(declarations),...Object.keys(saved)]);

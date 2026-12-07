@@ -10,6 +10,7 @@ export type Assignment<Settings extends RunnerSettings = RunnerSettings> = {
   appId: string; id: string; from: string; method?: string; event?:string; data: unknown; subscription?:string;
   settings: Settings;
   profileId?: string; profileMcpNetwork?: boolean; profileMcpPolicy?:NonNullable<Sandbox>; outputSchema?:unknown;
+  profileAuthId?:string; profileMcpChain?:{id:string;policy:NonNullable<Sandbox>}[];
   sandbox: Sandbox; maxLifetimeMs?: number; mode?: 'oneShot'|'persistent'; runnerType?:string;
   holdFirst?: boolean; sensitiveSettings?:boolean;
   runtimeMounts?:Array<{source:string;target:string;readonly:boolean}>;
@@ -26,6 +27,7 @@ export class ProcessRunner extends EventEmitter {
       env:{...process.env,PAPPAI_RUNNER_CONFIG:config,PAPPAI_RUNNER_NAME:name,PAPPAI_RUNNER_DIR:directory,
         PAPPAI_RUNNER_NODE_INVENTORY:undefined,PAPPAI_RUNNER_NODE_INVENTORY_FILE:inventoryFile,
         PAPPAI_EXEC_ENVIRONMENT_MODULE:new URL('./exec-environment.ts',import.meta.url).href,
+        PAPPAI_PATTERN_MODULE:new URL('./manifest-pattern.ts',import.meta.url).href,
         PAPPAI_MCP_SANDBOX_MODULE:new URL('./sandbox.ts',import.meta.url).href},
       execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });
@@ -33,7 +35,7 @@ export class ProcessRunner extends EventEmitter {
     this.#host.on('message', (msg: any) => {
       if (msg?.type === 'runnerReply' && typeof msg.payload?.id === 'string') {
         this.emit('adminReply:'+msg.payload.id,msg.payload);
-      } else if (['reply','exit','started','written','steered','stderr','request','appEvent','profileMcpCatalog','profileMethods','profileRead','profileReply','runnerReady'].includes(msg?.type) && msg.payload) this.emit(msg.type, msg.payload);
+      } else if (['reply','exit','started','written','steered','stderr','request','appEvent','instanceExecutor','instanceSelectors','instanceCallAssign','profileMcpCatalog','profileMethods','profileRead','profileReply','runnerReady'].includes(msg?.type) && msg.payload) this.emit(msg.type, msg.payload);
     });
     this.#host.once('error', error => this.#reportLoss(error.message));
     this.#host.once('disconnect', () => this.#reportLoss('IPC disconnected'));

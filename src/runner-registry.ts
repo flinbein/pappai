@@ -29,6 +29,11 @@ export class RunnerRegistry extends EventEmitter {
       if (!this.available(runner)) continue;
       for (const [key,document] of contract.profileDocuments)
         features.set(key ? runner+'.'+key : runner,document);
+      if (contract.kind==='codex') features.set(runner+'.authorize.inherit',{
+        type:'method',version:'1',description:'Use Codex authorization from another PROFILE.',
+        schema:{input:{type:'object',properties:{profile:{type:'string',minLength:1}},required:['profile'],additionalProperties:false},
+          output:{type:'object',additionalProperties:false}},
+      });
     }
     for (const name of this.profiles.names()) {
       const separator=name.indexOf('.');
@@ -39,6 +44,22 @@ export class RunnerRegistry extends EventEmitter {
   }
   private profileMcpCatalogs=new WeakMap<ProcessRunner,Map<string,string[]>>();
   supportsProfileMcp(name:string) { return this.contracts.get(name)?.profileMcp === true; }
+  private profileMcpNames(runner:string, profile:string) {
+    const host=this.hosts.get(runner);
+    if (!host) return [];
+    const catalog=this.profileMcpCatalogs.get(host);
+    try { return [...new Set(this.store.profileChain(profile,runner).flatMap(id=>catalog?.get(id) ?? []))].sort(); }
+    catch { return catalog?.get(profile) ?? []; }
+  }
+  private changedProfileMcp(runner:string, profile:string) {
+    const profiles=this.store.db.prepare("SELECT id FROM nodes WHERE type='profile'").all();
+    for (const {id} of profiles) {
+      try {
+        if (id===profile || this.store.profileChain(String(id),runner).includes(profile))
+          this.emit('profileMcpChanged',id);
+      } catch { /* An unavailable chain cannot select upstream servers. */ }
+    }
+  }
   profileCliFeatures(node?:string) {
     const features=new Map<string,ProfileCli>();
     const methods=new Set(this.profiles.names());
@@ -48,8 +69,7 @@ export class RunnerRegistry extends EventEmitter {
         const name=runner+'.'+key;
         if (methods.has(name)) continue;
         if (!node || key!=='terminal' || !contract.profileMcp) { features.set(name,feature); continue; }
-        const host=this.hosts.get(runner)!;
-        const names=this.profileMcpCatalogs.get(host)?.get(node) ?? [];
+        const names=this.profileMcpNames(runner,node);
         const pappai={type:'boolean',title:'pappai',default:true};
         const choices=Object.fromEntries(names.map(name=>[name,{type:'boolean',title:name,default:false}]));
         const input={type:'object',additionalProperties:false,properties:{
@@ -67,12 +87,15 @@ export class RunnerRegistry extends EventEmitter {
       (name==='process' ? processTemplates.map(t=>({...t,readManifest:true})) : this.contracts.get(name)?.templates ?? [])
         .map(t=>({...t,runner:name})) : []);
   }
-  async templateForm(op:'createForm'|'generate',node:string,data:any,context:{manifest?:any;file?:string;configuration?:string;readDenied?:boolean}) {
+  async templateForm(op:'createForm'|'generate',node:string,data:any,context:{manifest?:any;fileSource?:boolean;configuration?:string;readDenied?:boolean}) {
     if (data.runner==='process') return op==='createForm'
       ? processTemplateForm(data.template,context.manifest,context) : generateProcessTemplate(data.template,data.formData,context);
     const host=this.hosts.get(data.runner);
     if (!host || !this.available(data.runner)) throw Error('Runner unavailable');
-    return host.adminCall('@template.'+op,{node,template:data.template,formData:data.formData,context},undefined,30000);
+    const profile=this.store.get(node)?.profile;
+    const servers=profile ? this.profileMcpNames(data.runner,profile) : [];
+    return host.adminCall('@template.'+op,{node,template:data.template,formData:data.formData,
+      context:{...context,dictionary:true,mcpNames:servers}},undefined,30000);
   }
   async prepareCli(actor:string,node:string,method:string,input:unknown,signal?:AbortSignal) {
     const permitted=()=>this.store.allows(actor,node,method,input);
@@ -80,7 +103,7 @@ export class RunnerRegistry extends EventEmitter {
     if (method==='$.app.manifest.template.setup') {
       const t=this.templates().find(t=>t.runner===(input as any)?.runner && t.template===(input as any)?.template && t.type==='cli');
       if (!t || this.store.get(node)?.type!=='app') throw Error('CLI template unavailable');
-      const calls=['$.app.manifest.get','$.app.manifest.getApplied','$.app.manifest.set','$.app.runnerConfiguration.list','$.app.runnerConfiguration.get','$.app.runnerConfiguration.set','$.subscriptions.get','$.lifecycle.get'];
+      const calls=['$.app.manifest.get','$.app.manifest.getApplied','$.app.manifest.set','$.app.runnerConfiguration.list','$.app.runnerConfiguration.get','$.app.runnerConfiguration.set','$.lifecycle.get'];
       if (t.runner==='process') return {node,template:true,files:[],calls,argv:['/usr/local/lib/pappai-proxy/node','--experimental-ffi','/usr/local/lib/pappai-proxy/setup.mjs',node,t.runner]};
       const host=this.hosts.get(t.runner)!;
       const reply=await host.adminCall('@template.setup',{node,template:t.template},signal,15000);
@@ -104,7 +127,7 @@ export class RunnerRegistry extends EventEmitter {
     return {...plan, calls:calls.map(key=>name+'.'+key), node};
   }
   async prepareCodexTerminal(user:string,node:string,method:string,admin:boolean,signal:AbortSignal,
-    mcp?:Record<string,boolean>,mcpPolicy?:NonNullable<Sandbox>) {
+    mcp?:Record<string,boolean>,mcpPolicy?:NonNullable<Sandbox>,profileMcpChain?:Assignment['profileMcpChain']) {
     const name=method.split('.')[0],host=this.hosts.get(name);
     const entry=this.entries().find(entry=>entry.name===name);
     if (method!==name+'.terminal' || !host || !entry?.managed || !entry.entrypoint ||
@@ -124,7 +147,9 @@ export class RunnerRegistry extends EventEmitter {
     try {
       const managed=this.supportsProfileMcp(name);
       if (managed && !mcpPolicy) throw Error('Profile MCP policy unavailable');
-      const reply=await host.adminCall('@terminal.prepare',{node,user,admin,session,...(managed && {mcp,mcpPolicy})},signal,15000);
+      const profileAuthId=this.store.profileChain(node,name).at(-1);
+      const reply=await host.adminCall('@terminal.prepare',{node,user,admin,session,...(profileAuthId!==node && {profileAuthId}),
+        ...(managed && {mcp,mcpPolicy,profileMcpChain})},signal,15000);
       signal.throwIfAborted();
       if (this.hosts.get(name)!==host || !this.available(name)) throw Error('Codex terminal unavailable');
       return {...codexTerminalPlan(entry.entrypoint,reply,session),admin,close};
@@ -132,6 +157,15 @@ export class RunnerRegistry extends EventEmitter {
   }
   profileCall(actor:string,profileId:string,method:string,data:unknown,workerId?:string,signal?:AbortSignal,timeoutMs?:number,callerView?:FileView,context?:PermissionContext,authorize?:()=>void) {
     const [runner,...parts]=method.split('.');
+    if (parts.join('.')==='authorize.inherit' && this.available(runner) && this.contracts.get(runner)?.kind==='codex') {
+      authorize?.();
+      signal?.throwIfAborted();
+      if (!data || typeof data!=='object' || Object.keys(data).length!==1 ||
+          !('profile' in data) || typeof data.profile!=='string') throw Error('Expected a source PROFILE ID');
+      this.store.setProfileInheritance(profileId,runner,data.profile);
+      this.changedProfileMcp(runner,profileId);
+      return Promise.resolve({});
+    }
     const policy=this.supportsProfileMcp(runner) && profileMcpNetworkMethod(parts.join('.'))
       ? pinProfileMcpPolicy(this.store.profileMcpPolicy(profileId,actor,context,callerView?.sandbox ?? undefined),callerView?.mountSources) : undefined;
     return this.profiles.call(actor,profileId,method,data,workerId,signal,timeoutMs,callerView,context,authorize,policy);
@@ -180,10 +214,18 @@ export class RunnerRegistry extends EventEmitter {
       return schema ? [{name,schema,appMethods:Object.fromEntries(contract?.appMethods ?? []),
         appDocuments:Object.fromEntries(contract?.appDocuments ?? []),
         persistentAppMethods:Object.fromEntries(Array.from(contract?.persistentAppMethods ?? [],([key,{settingsKeys,...feature}])=>[key,feature])),
-        persistentFeatures:contract?.persistentFeatures,conditionalPersistentFeatures:contract?.conditionalPersistentFeatures,kind:contract?.kind}] : [];
+        persistentFeatures:contract?.persistentFeatures,conditionalPersistentFeatures:contract?.conditionalPersistentFeatures,
+        instanceFeatures:contract?.instanceFeatures,conditionalInstanceFeatures:contract?.conditionalInstanceFeatures,
+        kind:contract?.kind,options:contract?.configurationOptions}] : [];
     });
   }
   available(name:string) { return this.hosts.has(name) && !this.busy.has(name); }
+  instanceRequest(runner:string,operation:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number) {
+    const host=this.hosts.get(runner);
+    if (!host || !this.available(runner) || !this.contracts.get(runner)?.appInstances)
+      throw Error('Runner does not support APP instances');
+    return host.adminCall('@instance.'+operation,data,signal,timeoutMs);
+  }
   get pid() { return this.hosts.get('process')?.pid; }
   private async start(entry:Entry) {
     const row=this.store.db.prepare('SELECT config FROM runner_host_configs WHERE name=?').get(entry.name);
@@ -223,7 +265,7 @@ export class RunnerRegistry extends EventEmitter {
       const sorted=[...new Set<string>(names)].sort();
       if (isDeepStrictEqual(mcpCatalog.get(node) ?? [],sorted)) return;
       if (sorted.length) mcpCatalog.set(node,sorted); else mcpCatalog.delete(node);
-      this.emit('profileMcpChanged',node);
+      this.changedProfileMcp(entry.name,node);
     });
     if (entry.entrypoint) {
       this.profiles.attach(entry.name,host);
@@ -240,9 +282,42 @@ export class RunnerRegistry extends EventEmitter {
     });
     host.on('appEvent',msg=>{
       if (this.hosts.get(entry.name)!==host || !this.available(entry.name)) return;
-      const features=this.contracts.get(entry.name)?.persistentFeatures;
-      if (!features || typeof msg.event!=='string' || !Object.hasOwn(features,msg.event)) return;
+      const contract=this.contracts.get(entry.name);
+      if (typeof msg.event!=='string' ||
+          ![contract?.persistentFeatures,contract?.instanceFeatures,...Object.values(contract?.conditionalInstanceFeatures ?? {})]
+            .some(features=>features && Object.hasOwn(features,msg.event))) return;
       this.emit('appEvent',entry.name,msg);
+    });
+    host.on('instanceExecutor',(msg:any)=>{
+      if (this.hosts.get(entry.name)!==host || !this.available(entry.name) || !this.contracts.get(entry.name)?.appInstances) return;
+      if (!msg || typeof msg.id!=='string' || typeof msg.appId!=='string') return;
+      const reply=(result:unknown,error?:string)=>{
+        try { host.profileSend({type:'instanceExecutorReply',id:msg.id,result,error}); } catch { /* Runner disconnected. */ }
+      };
+      if (this.owners.has(msg.id)) return reply(undefined,'Executor ID already in use');
+      this.owners.set(msg.id,{host,app:msg.appId});
+      if (!this.listenerCount('instanceExecutor')) {
+        this.owners.delete(msg.id);
+        return reply(undefined,'Executor setup unavailable');
+      }
+      this.emit('instanceExecutor',entry.name,msg,(result:unknown,error?:string)=>{
+        if (error!==undefined) this.owners.delete(msg.id);
+        reply(result,error);
+      });
+    });
+    host.on('instanceSelectors',(msg:any)=>{
+      if (this.hosts.get(entry.name)!==host || !this.available(entry.name) || !this.contracts.get(entry.name)?.appInstances ||
+          !msg || typeof msg.id!=='string' || typeof msg.appId!=='string') return;
+      this.emit('instanceSelectors',entry.name,msg,(result:unknown,error?:string)=>{
+        try { host.profileSend({type:'instanceExecutorReply',id:msg.id,result,error}); } catch { /* Runner disconnected. */ }
+      });
+    });
+    host.on('instanceCallAssign',(msg:any)=>{
+      if (this.hosts.get(entry.name)!==host || this.owners.get(msg?.workerId)?.host!==host ||
+          !this.available(entry.name) || typeof msg.id!=='string') return;
+      this.emit('instanceCallAssign',entry.name,msg,(result:unknown,error?:string)=>{
+        try { host.profileSend({type:'instanceExecutorReply',id:msg.id,result,error}); } catch { /* Runner disconnected. */ }
+      });
     });
     host.once('lost',(issue:string)=>{
       if(this.hosts.get(entry.name)!==host) return;
@@ -255,7 +330,7 @@ export class RunnerRegistry extends EventEmitter {
       }
       void this.closeHost(host);
     });
-    if (!entry.managed) {
+    if (!entry.managed && entry.name!=='process') {
       host.once('runnerReady',payload=>{
         try { this.contracts.set(entry.name,runnerContract(payload)); }
         catch { /* Older runners need no readiness contract. */ }

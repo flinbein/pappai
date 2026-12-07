@@ -2,7 +2,21 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test, {type TestContext} from 'node:test';
 import { Store } from '../src/store.ts';
-import type { Permissions } from '../src/permits.ts';
+import { matchesName, validatePermissions, type Permissions } from '../src/permits.ts';
+import { compileSchema } from '../src/manifest.ts';
+import { permissions } from '../src/system-contract/schema.ts';
+
+test('ordered message selectors exclude system names and use the first matching entry', () => {
+  const filters = [{ methods: ['!$.**', true], events: ['!$.**', true] }];
+  assert.equal(compileSchema(permissions)?.(filters), true);
+  assert.doesNotThrow(() => validatePermissions(filters));
+  assert.equal(matchesName(['!$.**', true], '$.app.get'), false);
+  assert.equal(matchesName(['!$.**', true], 'inbox.status'), true);
+  assert.equal(matchesName(['$.app.get', '!$.**', true], '$.app.get'), true);
+  assert.equal(matchesName(['!$.**', false], 'inbox.status'), false);
+  assert.throws(() => validatePermissions([{methods:'!$.**'}]));
+  assert.throws(() => validatePermissions([{methods:{'!$.**':true}}]));
+});
 
 function fixture(t:TestContext) {
   const db=new DatabaseSync(':memory:');
@@ -14,6 +28,23 @@ function fixture(t:TestContext) {
   const team=(name:string,permissions:Permissions,parent='~')=>store.create(parent,'team',{name,permissions}).id;
   return {store,user,team};
 }
+
+test('runner profile inheritance checks every scope and prevents cycles without falling back', t => {
+  const {store,team} = fixture(t);
+  const owner = team('Profiles',null);
+  const parent = store.setStatus(store.create(owner,'profile',{name:'Public',scope:['../*'],permissions:null}).id,'working');
+  const child = store.setStatus(store.create(owner,'profile',{name:'Team',scope:['../*'],permissions:null}).id,'working');
+  const leaf = store.setStatus(store.create(owner,'profile',{name:'Personal',scope:['../*'],permissions:null}).id,'working');
+  store.setProfileInheritance(child.id,'codex-stable',parent.id);
+  store.setProfileInheritance(leaf.id,'codex-stable',child.id);
+  assert.deepEqual(store.profileChain(leaf.id,'codex-stable'),[leaf.id,child.id,parent.id]);
+  assert.deepEqual(store.profileChain(leaf.id,'codex'),[leaf.id]);
+  assert.throws(() => store.setProfileInheritance(parent.id,'codex-stable',leaf.id),/cycle/i);
+  assert.throws(() => store.setProfileInheritance(parent.id,'codex-stable',parent.id),/cycle/i);
+  store.setStatus(parent.id,'stopped');
+  assert.throws(() => store.profileChain(leaf.id,'codex-stable'),/unavailable/i);
+  assert.deepEqual(store.profileChain(leaf.id,'codex'),[leaf.id]);
+});
 
 test('a foreign check uses the subject’s policy and reports one error for unavailable principals',t=>{
   const {store,user,team}=fixture(t);
@@ -133,13 +164,13 @@ test('directories intersect direct discoveries before adding ancestors; inline s
 test('TEAM callers, action data and strict workspace administrator checks match operation policy',t=>{
   const {store,user,team}=fixture(t);
   const target=team('target',null);
-  const actor=team('actor',[{node:target,methods:{login:{type:'object',properties:{args:true},required:['args']}},events:'alarm',delivery:true},
+  const actor=team('actor',[{node:target,methods:{login:{type:'object',properties:{args:true},required:['args']}},events:'alarm'},
     {node:'~',methods:true},{network:true},{node:'@',http:true}]);
   const allowed=(action:unknown)=>store.checkPermissions(actor,{action}).allowed;
   assert.equal(allowed({type:'call',node:target,method:'login',data:{args:[]}}),true);
   assert.equal(allowed({type:'call',node:target,method:'login',data:{}}),false);
   assert.equal(allowed({type:'event',node:target,event:'alarm'}),true);
-  assert.equal(allowed({type:'delivery',node:target}),true);
+  assert.throws(()=>allowed({type:'delivery',node:target}),/Unknown permission action/);
   assert.equal(allowed({type:'network'}),true);
   assert.equal(allowed({type:'http'}),true);
   for (const method of ['runners.codex.install','$.runners.list']) {

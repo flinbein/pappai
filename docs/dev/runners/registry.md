@@ -23,6 +23,10 @@ For example, a runner that accepts `{"prefix":"report "}` can register the schem
 
 ## IPC messages
 
+Runners can advertise `appInstances: true` to accept settings for dictionary configurations. Optional `configurationOptions` on the runner declaration use the same format as a configuration's `options`. The controller calls `@instance.configure` before marking the APP as working. The request supplies the APP ID, configuration settings and resolved options, and the APP sandbox. Shared profile connections include the authorization source and the selected chain's MCP policies.
+
+The controller sends admitted events as `@instance.event` and admitted calls as `@instance.call`. A call carries the request ID, deadline and input. The controller validates the response against the output schema captured when the call began. `@instance.cancel` refers to the same ID. `@instance.state` returns the active executor IDs, active and queued counts and restart state. `@instance.stop` releases the instance. Event publication succeeds independently of runner handling.
+
 The controller opens the module with Node.js `fork()`. The host receives messages through `process.on("message", …)` and replies through `process.send({type,payload})`. Control IPC is separate from user process I/O. The host must enforce the supplied sandbox constraints or report launch failure.
 
 | Controller → host | Action |

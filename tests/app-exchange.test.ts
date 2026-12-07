@@ -117,24 +117,6 @@ test('a subscribed persistent process calls the publisher while both of its oneS
   await call(subscriber,'$.lifecycle.stop');
 });
 
-test('personal rules are atomic, survive restart and cannot bypass event permits',async t=>{
-  const {store,runner,ctrl,app,call} = setup(t);
-  const source = app('source',manifest({work:event}));
-  const recipient = app('receiver',manifest({}),[{node:source,events:'work'}]);
-  const hidden = app('hidden',manifest({}),[]);
-  await Promise.all([source,recipient,hidden].map(id=>call(id,'$.lifecycle.start')));
-  const rule = {id:'$first',node:source,events:{work:{type:'integer'}}};
-  for(const id of [recipient,hidden]) await call(id,'$.subscriptions.add',{subscriptions:[rule]});
-  await assert.rejects(call(recipient,'$.subscriptions.add',{subscriptions:[rule]}),/duplicate/i);
-  await assert.rejects(call(recipient,'$.subscriptions.remove',{ids:[rule.id,'missing']}),/not found/i);
-  assert.deepEqual((await call(recipient,'$.subscriptions.get')).subscriptions,[rule]);
-  const restored = new Controller(store,runner);
-  restored.publish(source,{event:'work',data:'ignored'});
-  restored.publish(source,{event:'work',data:1});
-  assert.deepEqual(runner.jobs.map(j=>[j.appId,j.event,j.subscription]),[[recipient,'work','$first']]);
-  assert.throws(()=>ctrl.publish(source,{event:'$.lifecycle.statusChanged'}),/publication/i);
-});
-
 test('checking an event without data preserves the payload filter on delivery',async t=>{
   const {runner,ctrl,app,call}=setup(t);
   const source=app('source',manifest({work:event}));

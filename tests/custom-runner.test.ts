@@ -7,6 +7,56 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createService } from '../src/server.ts';
 
+test('APP instances receive admitted calls and events after the runner is ready', async t => {
+  const dir=mkdtempSync(join(tmpdir(),'pappai-app-instance-'));
+  const install=join(dir,'instance-fixture');
+  mkdirSync(install);
+  const entrypoint=join(install,'adapter.cjs');
+  writeFileSync(entrypoint,`
+    const instances=new Map();
+    process.on('message',message=>{
+      if (message.type==='close') return process.disconnect();
+      if (message.type!=='runnerCall') return;
+      const {id,method,data}=message;
+      const reply=result=>process.send({type:'runnerReply',payload:{id,result}});
+      if (method==='@instance.configure') {
+        return setTimeout(()=>{instances.set(data.appId,{events:[], options:data.configuration.options});reply({});},75);
+      }
+      if (method==='@instance.stop') { instances.delete(data.appId); return reply({}); }
+      if (method==='@instance.event') { instances.get(data.appId).events.push(data.input); return reply({}); }
+      if (method==='@instance.call') return reply({...instances.get(data.appId),caller:data.input.from});
+    });
+    process.send({type:'runnerReady',payload:{appInstances:true,configurationOptions:{runnerTag:{type:'text',default:'registered'}},runConfigurationSchema:{
+      type:'object',additionalProperties:false,required:['settings'],
+      properties:{settings:{type:'object',properties:{features:{type:'object'}},additionalProperties:false}},
+    }}});
+  `);
+  const db=new DatabaseSync(':memory:');
+  const service=createService({db,origin:'http://localhost',runnerRoot:dir});
+  t.after(async()=>{await service.close();db.close();rmSync(dir,{recursive:true,force:true});});
+  await service.initialized;
+  const admin=service.store.ensureAdmin('root@example.test');
+  const call=(node:string,method:string,data:unknown={})=>service.controller.call(admin.id,{node,method,data,timeoutMs:3000});
+  await call('~','$.runners.add',{name:'instance-fixture',entrypoint});
+  for (let count=0;count<100 && !service.runner.configurations().some(entry=>entry.name==='instance-fixture');count++)
+    await new Promise(resolve=>setTimeout(resolve,10));
+  const {id}=await configuredApp(call,'~',{name:'Instance',permissions:null,source:{manifest:{
+    instance:{settings:{features:{inspect:{type:'method',version:'1',description:'Inspect events'}}}},
+  }}});
+  await call(id,'$.app.runnerConfiguration.set',{configuration:'instance',runner:'instance-fixture'});
+  const starting=call(id,'$.lifecycle.start');
+  assert.notEqual(service.store.get(id)?.status,'working');
+  await starting;
+  assert.equal(service.store.get(id)?.status,'working');
+  service.controller.emitSystem('~','external.update',{example:1},id);
+  const inspected=await call(id,'inspect');
+  assert.equal(inspected.caller,admin.id);
+  assert.deepEqual(inspected.options,{runnerTag:'registered'});
+  assert.ok(inspected.events.some(event=>event.event==='external.update' && event.data.example===1));
+  await call(id,'$.lifecycle.stop');
+  assert.equal(service.store.get(id)?.status,'stopped');
+});
+
 test('a registered IPC runner validates and receives its own settings without process fields', async t=>{
   const dir = mkdtempSync(join(tmpdir(),'pappai-custom-runner-'));
   const install=join(dir,'prepend');

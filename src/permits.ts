@@ -9,7 +9,7 @@ export type SelectorGraph = {
   children(id:string): string[];
   links(id:string): string[];
 };
-type NameSelector = string | string[] | boolean;
+type NameSelector = string | boolean | (string | boolean)[];
 type MessageSelector = NameSelector | Record<string, unknown>;
 type PathSelector = string | string[] | boolean;
 export type Rule = {
@@ -18,7 +18,6 @@ export type Rule = {
   methods?: MessageSelector;
   events?: MessageSelector;
   discover?: boolean;
-  delivery?: boolean;
   checkPermissions?: boolean;
   network?: boolean;
   http?: boolean;
@@ -30,7 +29,7 @@ export type Rule = {
 export type Permissions = Rule[] | null;
 
 const nodeTypes = ['workspace', 'team', 'user', 'app', 'profile', 'client', 'membership'];
-const knownFields = new Set(['node','nodeType','methods','events','discover','delivery','checkPermissions','network','http','membership','read','write','deny']);
+const knownFields = new Set(['node','nodeType','methods','events','discover','checkPermissions','network','http','membership','read','write','deny']);
 const selectorSteps = new Set(['.', '..', '*', '**', '&']);
 export const nodePathPattern = /^(?:[A-Za-z0-9_-]+|~|@|\.{1,2}|\*{1,2}|&)(?:\/(?:\.{1,2}|\*{1,2}|&))*$/;
 
@@ -49,9 +48,14 @@ export function validNodes(value: NodeSelector | NodeSelector[]): boolean {
 }
 
 export function validNames(value: NameSelector): boolean {
-  return typeof value === 'boolean' || list(value).every(name => typeof name === 'string' &&
-    name.split('.').every((part, i, parts) => /^[\w$-]+$/.test(part) || part === '*' ||
-      (part === '**' && i === parts.length - 1)));
+  if (!Array.isArray(value)) return typeof value === 'boolean' || validNamePattern(value);
+  return value.every(token => typeof token === 'boolean' ||
+    (typeof token === 'string' && validNamePattern(token.startsWith('!') ? token.slice(1) : token)));
+}
+
+function validNamePattern(value: string): boolean {
+  return typeof value === 'string' && value.split('.').every((part, i, parts) =>
+    /^[\w$-]+$/.test(part) || part === '*' || (part === '**' && i === parts.length - 1));
 }
 
 export function validateSchemaSelector(node: any, types?: any) {
@@ -101,7 +105,7 @@ export function validatePermissions(value: unknown, checkFilesystem = true): ass
   for (const rule of value) {
     if (!rule || typeof rule !== 'object' || Array.isArray(rule) ||
         Object.keys(rule).some(k => !knownFields.has(k))) throw new Error('Unsupported permission rule');
-    for (const field of ['discover','delivery','checkPermissions','network','http','membership','deny']) {
+    for (const field of ['discover','checkPermissions','network','http','membership','deny']) {
       if (field in rule && typeof rule[field] !== 'boolean') throw new Error('Invalid ' + field + ' permission');
     }
     if ('node' in rule && !validNodes(rule.node)) throw new Error('Unsupported node selector');
@@ -174,18 +178,21 @@ export function selectsNode(rule: Pick<Rule,"node"|"nodeType">, owners: string[]
 }
 
 export function matchesName(filter: NameSelector | undefined, method: string): boolean {
-  if (filter === true) return true;
-  if (!filter) return false;
+  if (filter === undefined) return false;
   const parts = method.split('.');
-  return list(filter).some(pattern => {
-    const mask = pattern.split('.');
+  for (const token of list(filter)) {
+    if (token === true) return true;
+    if (token === false) continue;
+    const exclude = token.startsWith('!');
+    const mask = (exclude ? token.slice(1) : token).split('.');
     const recursive = mask.at(-1) === '**';
-    if (recursive ? parts.length < mask.length : parts.length !== mask.length) return false;
-    return mask.every((part, i) => part === '*' || part === '**' || part === parts[i]);
-  });
+    if (recursive ? parts.length < mask.length : parts.length !== mask.length) continue;
+    if (mask.every((part, i) => part === '*' || part === '**' || part === parts[i])) return !exclude;
+  }
+  return false;
 }
 
-export type Capability = 'methods'|'events'|'http'|'network'|'delivery'|'discover'|'checkPermissions'|'membership';
+export type Capability = 'methods'|'events'|'http'|'network'|'discover'|'checkPermissions'|'membership';
 export type PermissionBound = 'possible'|'guaranteed';
 
 export function allowsAtLevel(rules: Permissions, owners: string[], targets: string[], targetType: NodeType,

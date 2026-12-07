@@ -1,6 +1,7 @@
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { compilePolicySchema } from './policy-schema.ts';
+import { runnerOptionDeclarations } from './manifest-options.ts';
 
 export function installationDirectory(root:string,name:string) {
   const directory=join(root,name);
@@ -135,7 +136,15 @@ export function runnerContract(payload:any) {
   const conditionalPersistentFeatures=payload.conditionalPersistentFeatures;
   if (conditionalPersistentFeatures!==undefined && (!record(conditionalPersistentFeatures) ||
       !Object.values(conditionalPersistentFeatures).every(record))) throw Error('Invalid conditional persistent features');
-  return {templates,methods,appMethods,appDocuments,persistentAppMethods,profileDocuments,profileMethodDocs,profileCli,runConfigurationSchema,conditionalPersistentFeatures,persistentFeatures:payload.persistentFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined,profileMcp:payload.kind==='codex' && payload.profileMcp===true,nodeCleanup:payload.nodeCleanup===true};
+  const configurationOptions=payload.configurationOptions===undefined ? {} : runnerOptionDeclarations(payload.configurationOptions);
+  if (payload.instanceFeatures!==undefined && !record(payload.instanceFeatures)) throw Error('Invalid APP instance features');
+  const conditionalInstanceFeatures=payload.conditionalInstanceFeatures;
+  if (conditionalInstanceFeatures!==undefined && (!record(conditionalInstanceFeatures) ||
+      !Object.values(conditionalInstanceFeatures).every(record))) throw Error('Invalid conditional APP instance features');
+  return {templates,methods,appMethods,appDocuments,persistentAppMethods,profileDocuments,profileMethodDocs,profileCli,runConfigurationSchema,
+    conditionalPersistentFeatures,persistentFeatures:payload.persistentFeatures,instanceFeatures:payload.instanceFeatures as Record<string,unknown>|undefined,
+    conditionalInstanceFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined,
+    profileMcp:payload.kind==='codex' && payload.profileMcp===true,nodeCleanup:payload.nodeCleanup===true,appInstances:payload.appInstances===true,configurationOptions};
 }
 
 // Only files in this administrator-installed runner's directory may become private mounts.

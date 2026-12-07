@@ -28,6 +28,8 @@ A selector evaluates its slash-separated steps from left to right. An initial no
 
 A selector array is ordered. The first matching entry decides, so `["!archive",true]` excludes `archive` and matches all other nodes. Permission rules are also ordered. The `events` and `methods` fields support name patterns and JSON Schema validation. The `node` keyword in a schema validates a matching node ID.
 
+Lists of event and method names also use the first matching entry. For example, `{"methods":["!$.**",true]}` matches application methods such as `inbox.status` and excludes system methods such as `$.app.get`. An exclusion applies to that selector. Later permission rules can still match the request.
+
 ## Delegate a team branch
 
 Call `$.children.createTeam`, `createUser`, `createApp` or `createProfile` on the parent WORKSPACE or TEAM. Each method requires its own permit. A caller with permission to create a PROFILE can be restricted to that operation. Other rights of the caller, including its personal filesystem restrictions, do not automatically become the child's rules.
@@ -36,7 +38,7 @@ A new TEAM receives these two rules. Selectors refer to the new TEAM after creat
 
 ```json
 [
-  {"node":"./**","methods":true,"events":true,"delivery":true,"discover":true,"network":true,"http":true,"checkPermissions":true},
+  {"node":"./**","methods":true,"events":true,"discover":true,"network":true,"http":true,"checkPermissions":true},
   {"node":".","methods":"$.children.**"}
 ]
 ```
@@ -65,7 +67,6 @@ Choose the action that corresponds to the operation you intend to perform.
 | --- | --- | --- |
 | `call` | `node`, `method`, optional `data` | Invoke a method with this input. |
 | `event` | `node`, `event`, optional `data` | Receive an event from the given source node. |
-| `delivery` | `node` | See delivery information about this recipient when publishing. |
 | `discover`, `help` | `node` | Discover the node directly. |
 | `read`, `write` | Absolute `path` | Read or write under the subject's filesystem policy. A self-check through a sandbox socket also observes its mount ceiling. |
 | `network`, `http` | None | Use the network or receive public HTTP requests, respectively. |

@@ -62,7 +62,7 @@ test('team deletion blocks nonempty deletion, preserves outside members, and rev
 test('new teams grant child management and accept display names and optional shared email for users',async t=>{
   const {store,call}=await fixture(t);
   const {id}=await call('~','$.children.createTeam',{name:'Tools'});
-  assert.deepEqual(store.get(id)?.permissions,[{node:'./**',methods:true,events:true,delivery:true,discover:true,network:true,http:true,checkPermissions:true},{node:'.',methods:'$.children.**'}]);
+  assert.deepEqual(store.get(id)?.permissions,[{node:'./**',methods:true,events:true,discover:true,network:true,http:true,checkPermissions:true},{node:'.',methods:'$.children.**'}]);
   const {id:user}=await call(id,'$.children.createUser',{name:'Alice',email:'alice@example.test'});
   const {id:second}=await call(id,'$.children.createUser',{name:'Second account',email:'alice@example.test'});
   const {id:noEmail}=await call(id,'$.children.createUser',{name:'No address'});

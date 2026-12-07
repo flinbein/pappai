@@ -30,7 +30,7 @@ Use `call` with permission for the corresponding method.
 
 | Method | Arguments in `data` | Result |
 |---|---|---|
-| `$.app.get` | `{}` | `lastIssue`, `manifestChanged` and, when assigned, `profile`. The change flag indicates a validated configuration waiting to be applied. |
+| `$.app.get` | `{}` | `selected`, `applied`, `manifestChanged`, `manifestUpdateError`, `lastIssue` and the assigned `profile`. A pending flag can coexist with changes the runner already applied. |
 | `$.lifecycle.get` | `{}` | An object such as `{"status":"working"}`. Other states are `stopped`, `stopping` and `error`. |
 | `$.app.executors.get` | `{}` | `mode`, `active`, active executor `ids`, `limit`, `queued`, `restarting`. Work that occupies a slot is already excluded from `queued`. |
 | `$.app.executors.stderr` (pipe) | `{}` or `{"executor":"ID"}` | Follow live raw stderr on stdout. An APP-wide stream includes future executors and remains open while the pool is empty. An executor-specific stream ends when that executor exits. Anyone with permission for the method can see secrets the program writes to stderr. |

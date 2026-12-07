@@ -9,6 +9,7 @@ import {createService} from '../src/server.ts';
 import {ManifestSources} from '../src/manifest-sources.ts';
 import {resolvePattern} from '../src/manifest-pattern.ts';
 import {Store} from '../src/store.ts';
+import {compileSchema, processRunConfigurationSchema} from '../src/manifest.ts';
 
 const fixture={settings:{cwd:'/tmp',rpc:{command:process.execPath,args:['-e',
   "process.stdin.once('data',chunk=>{const m=JSON.parse(chunk);process.stdout.write(JSON.stringify({id:m.id,result:process.env.TEST_VALUE})+'\\n',()=>process.exit(0))})"],
@@ -123,6 +124,62 @@ test('a method-only Codex APP ignores events without evaluating method parameter
   assert.deepEqual(manager.runtime(id,'codex',{input:{},caller:admin.id}),{methods:{}});
   assert.equal(manager.runtime(id,'codex',{input:{request:'inspect'},caller:admin.id},'inspect').instructions,'inspect');
 });
+
+test('a configuration dictionary selects per-pair options and preserves stored values on a switch', t => {
+  const db = new DatabaseSync(':memory:'), store = new Store(db);
+  const admin = store.ensureAdmin('root@example.test');
+  const manager = new ManifestSources(store, {
+    hasRunner: name => name === 'test-runner',
+    configurations: () => [{name:'test-runner',schema:true,options:{runnerOption:{type:'text',default:'runner'}}}],
+    isPersistentRunning: () => false,
+    apply: (id, value) => store.setManifest(id, value),
+    failed: () => {},
+    changed: () => {},
+  });
+  t.after(() => { manager.close(); db.close(); });
+  const source = {manifest:{
+    first:{settings:{features:{}},options:{format:{type:'enum',values:['json']}}},
+    second:{settings:{features:{}},options:{format:{type:'enum',values:['plain']}}},
+    conflict:{settings:{features:{}},options:{runnerOption:{type:'text'}}},
+  }};
+  const {id} = manager.system(admin.id, store.get('~'), '$.children.createApp', {name:'Options by pair',source}).result;
+  const call = (method: string, data = {}) => manager.system(admin.id,store.get(id),method,data).result;
+  assert.deepEqual(call('$.app.runnerConfiguration.list').pairs, [
+    {configuration:'first',runner:'test-runner'}, {configuration:'second',runner:'test-runner'},
+  ]);
+  call('$.app.runnerConfiguration.set',{configuration:'first',runner:'test-runner'});
+  call('$.app.options.set',{values:{format:'json'}});
+  assert.equal(call('$.app.options.get').options.runnerOption.value,'runner');
+  call('$.app.runnerConfiguration.set',{configuration:'second',runner:'test-runner'});
+  const format = call('$.app.options.get').options.format;
+  assert.equal(format.value,'json');
+  assert.equal(format.invalid,true);
+  const choice = {runner:'test-runner',template:'eventHandler'};
+  call('$.app.manifest.set',{source:{...source,templates:{second:choice}}});
+  assert.deepEqual(call('$.app.manifest.get').templates,{second:choice});
+  const edited = structuredClone(source);
+  edited.manifest.second.settings = {features:{},note:'Edited by hand'};
+  call('$.app.manifest.set',{source:edited});
+  assert.deepEqual(call('$.app.manifest.get').templates,{second:choice});
+});
+
+test('a process configuration describes short commands and persistent workers together', () => {
+  const validate = compileSchema(processRunConfigurationSchema)!;
+  const settings = {
+    queue:{slots:10},
+    features:{status:{type:'method',version:'1',description:'Status'}},
+    triggers:[
+      {node:'producer',events:{alarm:{type:'object'}},run:{command:'/workspace/on-alarm'},input:{stdin:''}},
+      {method:'status',run:{command:'/workspace/status'},response:{stdout:'json'}},
+    ],
+    persistent:{inbox:{command:'/workspace/inbox',http:true,autorun:true,subscriptions:{
+      incoming:{node:'producer',events:['!$.**',true]},
+    }}},
+  };
+  assert.equal(validate({settings}),true);
+  assert.equal(validate({settings:{...settings,triggers:[{...settings.triggers[0],deny:true}]}}),false);
+  assert.equal(validate({settings:{...settings,queue:{slots:0}}}),false);
+});
 test('Pattern uses JSON Pointer, one pass, active-path cycles and bounded expansion',()=>{
   const sources={configuration:{shared:'{{later}}',cycle:{select:'/cycle',from:'configuration',resolve:true}},
     options:{'a/b~c':'value'},parameters:{input:{number:2},caller:'user'}};
@@ -173,9 +230,11 @@ test('APP form generation is independent of manifest access and applying a previ
   store.setStatus(user.id,'working');
   const form=await call(id,formMethod,descriptor,user.id);
   assert.ok(form.elements.some(e=>e.type==='paragraph' && e.level==='warning'));
-  const formData={...form.formData,command:{command:'/bin/cat',args:[]},cwd:'/'};
+  const formData={...form.formData,command:{command:'/bin/cat',args:[]},cwd:'/',autorun:true};
   const manifest=await call(id,generate,{...descriptor,formData},user.id);
-  assert.ok(Object.keys(manifest.run).length);
+  assert.equal(manifest.persistentProcess.settings.persistent.main.command,'/bin/cat');
+  assert.equal(manifest.persistentProcess.settings.persistent.main.autorun,true);
+  assert.equal(manifest.persistentProcess.settings.triggers,undefined);
   await assert.rejects(call(id,'$.app.manifest.set',{source:{manifest}},user.id),/denied/i);
   assert.deepEqual((await call(id,'$.app.manifest.get')).manifest.run,{});
   await call(id,'$.app.manifest.set',{source:{manifest}});

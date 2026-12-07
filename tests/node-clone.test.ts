@@ -34,7 +34,7 @@ test('clones configuration and remaps internal policy, profile and membership re
   const profile = store.create(child.id, 'profile', {name:'Internal profile'});
   const external = store.create('~', 'profile', {name:'External profile'});
   const app = store.create(child.id, 'app', {name:'Bound APP', profile:profile.id,
-    manifest:{...legacy(), subscriptions:[{node:profile.id, caughtBy:source.id + '/**', events:'ready'}]}});
+    manifest:{...legacy(), subscriptions:[{node:profile.id, events:'ready'}]}});
   const second = store.create(source.id, 'app', {name:'Second APP', profile:external.id, manifest:legacy()});
   const user = store.create(child.id, 'user', {name:'u@example.test', email:'u@example.test'});
   const client = store.create(user.id, 'client', {name:'Client'});
@@ -51,7 +51,7 @@ test('clones configuration and remaps internal policy, profile and membership re
     methods:{call:{type:'object', properties:{node:{node:profile.id}, literal:{const:{node:profile.id}}}}},
   }]});
   db.prepare('INSERT INTO migrated_profile_methods VALUES(?,?)').run(source.id, JSON.stringify([{node:profile.id, methods:'connect'}]));
-  store.setSubscriptions(app.id, [{id:'manual', node:child.id, caughtBy:second.id, events:'event', description:second.id}]);
+  store.setSubscriptions(app.id, [{id:'manual', node:child.id, events:'event', description:second.id}]);
   store.setStatus(app.id, 'error', 'Source issue');
   store.setStatus(profile.id, 'working');
   store.setHttpName(app.id, 'unique-name');
@@ -81,8 +81,8 @@ test('clones configuration and remaps internal policy, profile and membership re
   assert.deepEqual(store.manage('~', copy.id, '$.permissions.get', {}).result.migratedProfileMethods,
     [{node:profileCopy.id, methods:'connect'}]);
   assert.deepEqual(store.getSubscriptions(appCopy.id),
-    [{id:'manual', node:childCopy.id, caughtBy:secondCopy.id, events:'event', description:second.id}]);
-  assert.deepEqual((appCopy.manifest as any).subscriptions, [{node:profileCopy.id, caughtBy:copy.id + '/**', events:'ready'}]);
+    [{id:'manual', node:childCopy.id, events:'event', description:second.id}]);
+  assert.deepEqual((appCopy.manifest as any).subscriptions, [{node:profileCopy.id, events:'ready'}]);
   assert.equal(named(memberApp.name).targetId, appCopy.id);
   assert.equal(named(memberApp.name).parentId, copy.id);
   assert.equal(named(memberApp.name).status, 'stopped');

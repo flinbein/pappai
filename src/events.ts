@@ -120,7 +120,7 @@ export function attachEvents(server:Server, address:URL, store:Store, user:UserS
             case 'discover': result=controller.discover(actor,params); break;
             case 'checkPermissions': result=controller.checkPermissions(actor,params); break;
             case 'publish':
-              result=await controller.publish(actor,params,delivery=>send({jsonrpc:'2.0',method:'delivery',params:delivery}),life.signal);
+              result=controller.publish(actor,params);
               break;
             case 'call':
               if (calls.size >= 100) throw Error('Too many active calls');

@@ -2,11 +2,11 @@ import { compileSchema } from './manifest.ts';
 import { matchesName, validatePermissions } from './permits.ts';
 
 type Filter = {
-  id?: string; node?: any; nodeType?: any; caughtBy?: any;
+  id?: string; node?: any; nodeType?: any;
   matches: (event: string, data: unknown) => boolean;
   priority: number; canEvict: boolean; deny: boolean; enabled: boolean;
 };
-const fields = new Set(['id','description','node','nodeType','events','caughtBy','priority','canEvict','deny','enabled']);
+const fields = new Set(['id','description','node','nodeType','events','priority','canEvict','deny','enabled']);
 
 export function compileSubscriptions(rules: unknown, personal = false): Filter[] {
   if (!Array.isArray(rules) || rules.length > 512) throw Error('Expected up to 512 subscriptions');
@@ -26,7 +26,6 @@ export function compileSubscriptions(rules: unknown, personal = false): Filter[]
     if ('priority' in rule && !Number.isSafeInteger(rule.priority)) throw Error('Invalid subscription priority');
     if ('node' in rule) validatePermissions([{node:rule.node}]);
     if ('nodeType' in rule) validatePermissions([{nodeType:rule.nodeType}]);
-    if ('caughtBy' in rule) validatePermissions([{node:rule.caughtBy}]);
     const selector = Object.hasOwn(rule,'events') ? rule.events : true;
     let matches: Filter['matches'];
     if (selector && typeof selector === 'object' && !Array.isArray(selector)) {
@@ -48,7 +47,7 @@ export function compileSubscriptions(rules: unknown, personal = false): Filter[]
       validatePermissions([{events:selector}]);
       matches = name => matchesName(selector,name);
     }
-    return {id:rule.id,node:rule.node,nodeType:rule.nodeType,caughtBy:rule.caughtBy,
+    return {id:rule.id,node:rule.node,nodeType:rule.nodeType,
       priority:rule.priority ?? 0,canEvict:rule.canEvict ?? false,deny:rule.deny ?? false,
       enabled:rule.enabled ?? true,matches};
   });
