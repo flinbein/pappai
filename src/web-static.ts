@@ -53,7 +53,9 @@ export async function serveWeb(path: string, res: ServerResponse, releaseRoot?: 
         return true;
       }
       // Older releases ship a standalone terminal under this entry name.
-      const html = await readFile(join(dist, path === '/terminal' ? 'terminal.html' : 'index.html'));
+      const standaloneConsole = path === '/console' || path === '/rpc';
+      const entry = path === '/terminal' ? 'terminal.html' : standaloneConsole ? 'console.html' : 'index.html';
+      const html = await readOptional(join(dist, entry)) ?? (standaloneConsole ? await readFile(join(dist, 'index.html')) : await readFile(join(dist, entry)));
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
       return true;
     }
