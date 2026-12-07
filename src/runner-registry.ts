@@ -2,6 +2,7 @@ import {tmpdir} from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import {processTemplates,processTemplateForm,generateProcessTemplate} from './process-templates.ts';
 import { processRunConfigurationSchema } from './manifest.ts';
+import { describeRunnerManifest, processManifestDocumentation } from './runner-manifest-schema.ts';
 import type { FileView } from './file-delegations.ts';
 import {pinProfileMcpPolicy} from './sandbox.ts';
 import { EventEmitter } from 'node:events';
@@ -206,6 +207,13 @@ export class RunnerRegistry extends EventEmitter {
     const row=this.store.db.prepare('SELECT schema FROM runner_settings_schemas WHERE name=?').get(name);
     if (row && !compilePolicySchema(JSON.parse(String(row.schema)))(settings))
       throw Error('Settings do not match registered runner schema');
+  }
+  manifestSchema(name:string) {
+    const runner=this.configurations().find(runner=>runner.name===name);
+    if (!runner) throw Error('Runner unavailable: '+name);
+    const contract=this.contracts.get(name);
+    return describeRunnerManifest(name,runner.schema,name==='process' || contract?.appInstances===true,
+      name==='process' ? processManifestDocumentation : contract?.manifestDocumentation,runner.options);
   }
   configurations() {
     return this.entries().filter(entry=>this.available(entry.name)).flatMap(({name})=>{

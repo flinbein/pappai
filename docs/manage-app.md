@@ -20,7 +20,7 @@ To change the command, arguments or contract, edit the JSON manifest source and 
 
 ## Choose a runner and configure options
 
-An APP can be created with just a name and configured later. A package can provide named entries under `run`. List compatible pairs with `$.app.runnerConfiguration.list({})` and pass one result, for example `{"configuration":"worker","runner":"process"}`, to `$.app.runnerConfiguration.set`. A unique compatible pair is selected automatically when permitted. The APP retains its choice if an installation disappears or the package changes. Use `$.app.runnerConfiguration.get({})` to inspect the saved choice. The authorization PROFILE is a separate APP setting.
+An APP can be created with just a name and configured later. A package can provide named configurations at the manifest root. Legacy packages can use a `run` dictionary. List compatible pairs with `$.app.runnerConfiguration.list({})` and pass one result, for example `{"configuration":"worker","runner":"process"}`, to `$.app.runnerConfiguration.set`. A unique compatible pair is selected automatically when permitted. The APP retains its choice if an installation disappears or the package changes. Use `$.app.runnerConfiguration.get({})` to inspect the saved choice. The authorization PROFILE is a separate APP setting.
 
 Read `$.app.options.get({})` for field labels, types, defaults and local state. Supply `{"values":{"logLevel":"debug"}}` to `$.app.options.set` to save an override. Supply `{"keys":["logLevel"]}` to `$.app.options.unset` to inherit the current default. An explicit value survives a change to the package default. The APP checks all required options before starting or launching new work. A saved secret stays masked after a package update, even if its declaration is removed. If a package changes a secret field to public, unset the saved value before entering a public replacement.
 
@@ -37,7 +37,8 @@ Use `call` with permission for the corresponding method.
 | `$.lifecycle.stop`, `$.lifecycle.start` | `{}` | `{}` when accepted. Follow transitions through `$.lifecycle.statusChanged`. |
 | `$.app.restart` | `{}` | Requests a restart of a working APP. Queued work is retained. The APP publishes `$.app.restarted` on completion. |
 | `$.app.forceStart` | `{}` | Accepts the risk of a previous executor whose exit could not be confirmed. Requires a separate permit. |
-| `$.app.manifest.get` | `{}` | The source as `{manifest}` or `{file,override?}`, with secrets masked. |
+| `$.app.manifest.get` | `{}` | The saved inline or file source, with secrets masked. |
+| `$.app.manifest.getSchema` | `{"runner":"process"}` | The named installation's configuration schema and manifest authoring guide. |
 | `$.app.manifest.getApplied` | `{}` | The applied manifest after overrides, with secrets masked. |
 | `$.app.manifest.set` | `{source}` | `{}` after validating and saving the complete source. |
 

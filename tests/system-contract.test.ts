@@ -50,6 +50,14 @@ test('management schemas describe the entire replacement or change payload', () 
     properties: {target: {node: './**', nodeType: 'user'}},
   }}}]}), true);
   assert.equal(systemContract('app').has('$.subscriptions.get'),false);
+  const set = systemContract('app').get('$.app.manifest.set')!.input!;
+  const main={settings:{},options:{format:{type:'enum',values:['json']}}};
+  assert.ok(set({source:{manifest:{main},templates:{main:{runner:'process',template:'commandMethods'}}}}));
+  assert.ok(set({source:{file:'/workspace/app.json'}}));
+  assert.equal(set({source:{file:'app.json'}}),false);
+  assert.equal(set({source:{file:'/workspace/../app.json'}}),false);
+  assert.equal(set({source:{manifest:{main:{...main,executors:{mode:'oneShot'}}}}}),false);
+  assert.equal(set({source:{manifest:{main:{settings:{},options:{token:{type:'text',secret:true,default:'value'}}}}}}),false);
   const start = systemContract('profile').get('$.lifecycle.start')!.input!;
   assert.equal(start({force: true}), false);
   const member = systemContract('team').get('$.children.createMembership')!.input!;

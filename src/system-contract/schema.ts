@@ -1,5 +1,6 @@
 // These schemas describe the JSON values exchanged by system calls and events.
 // Settings specific to a runner are checked against its registered settings schema.
+import { sep } from 'node:path';
 import { namedManifestSchema } from '../manifest-options.ts';
 import { nodePathPattern } from '../permits.ts';
 export type Schema = Record<string, unknown> | boolean;
@@ -70,5 +71,18 @@ const override = object({
   executors: object(executorOptions, []), subscriptions: manifestSubscriptions,
 }, []);
 const templateOrigin = object({runner:runnerName,template:{type:'string',pattern:'^[A-Za-z0-9_.-]{1,128}$'}});
-export const source = either(object({manifest,templates:{type:'object',maxProperties:64,additionalProperties:templateOrigin}},['manifest']),
-  object({file: id, override}, ['file']));
+const inlineSource = {...object({
+  manifest,
+  templates:{type:'object',maxProperties:64,additionalProperties:templateOrigin,
+    description:'Optional editor template origins keyed by configuration name in this manifest.'},
+},['manifest']),title:'Inline manifest'};
+const fileSource = {...object({
+  file:{...id,pattern:sep==='\\' ? '^(?:[/\\\\]|[A-Za-z]:[/\\\\])' : '^/',
+    not:{pattern:'(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$)|\\u0000'},
+    description:'Absolute manifest file path readable by the APP. Parent path segments are forbidden.'},
+  override:{...override,description:'Overrides for legacy single-run manifests only. Named configurations use APP options.'},
+},['file']),title:'Manifest file'};
+export const source = either(inlineSource,fileSource);
+export const manifestSchemaInput = object({runner:{...runnerName,description:'Installed runner name, such as process or codex.'}});
+export const manifestSchemaOutput = object({runner:runnerName,format:{enum:['dictionary','legacyRun']},
+  schema:{type:'object',description:'Standalone JSON Schema for one configuration entry.'},doc:string});

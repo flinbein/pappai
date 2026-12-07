@@ -294,3 +294,40 @@ test('persistent runner features follow the selected configuration flag', t => {
   manager.system(admin.id,store.get(id),'$.app.manifest.set',{source});
   assert.deepEqual(store.get(id)?.manifest.run.settings.features,{});
 });
+
+test('an APP creator can retrieve and apply the installed runner manifest schema', async t=>{
+  const {call,initialized,store,controller}=setup(t);
+  await initialized;
+  const team=store.create('~','team',{name:'Manifest authoring'});
+  const request={runner:'process'};
+  const reader=store.create('~','user',{name:'Manifest reader',email:'manifest-reader@example.test',
+    permissions:[{node:team.id,methods:'$.children.appManifestSchema',discover:true}]});
+  store.setStatus(reader.id,'working');
+  const help=controller.help(reader.id,{node:team.id,features:'$.children.appManifestSchema',doc:true,schema:true});
+  assert.equal(help['$.children.appManifestSchema'].type,'method');
+  const description=await call(team.id,'$.children.appManifestSchema',request,reader.id);
+  assert.equal(description.runner,'process');
+  assert.equal(description.format,'dictionary');
+  assert.match(description.doc,/stdin/);
+  const validate=compileSchema(description.schema)!;
+  const example=description.schema.examples[0];
+  assert.ok(validate(example),JSON.stringify(validate.errors));
+  assert.equal(validate({...example,executors:{mode:'oneShot'}}),false);
+  assert.equal(validate({...example,options:{format:{type:'enum'}}}),false);
+  assert.equal(validate({...example,settings:{unknown:true}}),false);
+  assert.equal(validate({...example,options:{token:{type:'text',required:true,secret:true}}}),true);
+
+  const {id}=await call(team.id,'$.children.createApp',{name:'Schema example'});
+  assert.deepEqual(await call(id,'$.app.manifest.getSchema',request),description);
+  const source={manifest:{example},templates:{example:{runner:'process',template:'commandMethods'}}};
+  await call(id,'$.app.manifest.set',{source});
+  assert.deepEqual(await call(id,'$.app.manifest.get'),source);
+  assert.deepEqual(await call(id,'$.app.runnerConfiguration.list'),{pairs:[{runner:'process',configuration:'example'}]});
+  await assert.rejects(call(team.id,'$.children.appManifestSchema',{runner:'missing'}),/Runner unavailable/);
+  await assert.rejects(call(team.id,'$.children.appManifestSchema',request,id),/Permission denied/);
+  if (process.platform==='linux') {
+    await call(id,'$.permissions.set',{permissions:null});
+    await call(id,'$.lifecycle.start');
+    assert.deepEqual(await call(id,'echo',{status:'ok'}),{status:'ok'});
+  }
+});

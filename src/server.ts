@@ -108,6 +108,8 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       events.checkSessions();
     },
     system(actor,node,method,data,context,callerView) {
+      if (method==='$.app.manifest.getSchema' || method==='$.children.appManifestSchema')
+        return {handled:true,result:runner.manifestSchema(data.runner)};
       if (node.type==='app' && method.startsWith('$.app.manifest.template.')) {
         const templates=runner.templates();
         if (method.endsWith('.list')) return {handled:true,result:templates.map(({readManifest,...entry})=>entry)};

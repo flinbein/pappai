@@ -9,12 +9,20 @@ const name = {type:'string',minLength:1,maxLength:128,pattern:'^[A-Za-z0-9_.-]+$
 const option = {type:'object',additionalProperties:false,required:['type'],properties:{
   type:{enum:['text','enum']},label:{type:'string'},secret:{type:'boolean'},required:{type:'boolean'},
   values:{type:'array',minItems:1,uniqueItems:true,items:{type:'string'}},default:{type:'string'},
-}};
-const optionsSchema = {type:'object',maxProperties:256,propertyNames:name,additionalProperties:option};
-const configurationDictionarySchema = {type:'object',maxProperties:64,propertyNames:name,additionalProperties:{
+},allOf:[
+  {if:{properties:{type:{const:'enum'}}},then:{properties:{values:{}},required:['values']},else:{properties:{values:false}}},
+  {if:{properties:{secret:{const:true}},required:['secret']},then:{properties:{default:false}}},
+]};
+export const optionsSchema = {type:'object',maxProperties:256,propertyNames:name,additionalProperties:option,
+  description:'APP option declarations. Enum options require values, and their default must be one of those values. Secret options cannot have defaults. Save actual values through $.app.options.set.'};
+const configurationDictionarySchema = {type:'object',maxProperties:64,propertyNames:name,
+  description:'A dictionary of named APP configurations. Each entry contains runner settings and optional APP option declarations.',
+  additionalProperties:{
   type:'object',required:['settings'],additionalProperties:false,properties:{settings:{type:'object'},options:optionsSchema},
 }};
-const previousNamedManifestSchema = {type:'object',additionalProperties:false,required:['run'],properties:{
+const previousNamedManifestSchema = {type:'object',additionalProperties:false,required:['run'],
+  description:'Legacy named worker manifest. The run dictionary contains settings and executors for each variant.',
+  properties:{
   options:optionsSchema,
   run:{type:'object',maxProperties:64,propertyNames:name,additionalProperties:{
     type:'object',required:['settings','executors'],properties:{settings:{type:'object'},executors:{type:'object'},templateData:{type:'object'}}}},

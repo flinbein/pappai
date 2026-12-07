@@ -15,11 +15,13 @@ The controller tracks each call's assigned worker. A runner host crash fails its
 
 ## APP settings and contract
 
-A named manifest declares complete variants. A ready runner supplies a strict `runConfigurationSchema` for a single variant, including `settings` and `executors`. Object schemas with fixed fields reject additional properties. A dictionary such as environment variables uses a schema for its values. The controller validates the template before substituting Patterns. The installed name and configuration name are stored together and checked on each launch. [Named manifests and Patterns](../named-manifests.md)
+A named manifest declares complete configurations. A ready runner supplies a strict `runConfigurationSchema` for one entry. APP instance configurations supply `settings`. Older worker variants also supply `executors`. Object schemas with fixed fields reject additional properties. A dictionary such as environment variables uses a schema for its values. The controller validates the template before substituting Patterns. The installed name and configuration name are stored together and checked on each launch. [Named manifests and Patterns](../named-manifests.md)
 
 A legacy manifest selects a registered name through `run.type`. For an external runner, `run.settings` is a JSON object with runner-defined fields. The controller compiles the optional `features` dictionary into the application contract and reads subscriptions from the common `subscriptions` section. It validates each candidate's settings against the registry's `settingsSchema` after applying overrides, extracting `features` and expanding `env` secrets. It can then add service addresses for a specific assignment to the environment. The built-in `process` runner defines the rules for `command`, `cwd` and `args`.
 
 For example, a runner that accepts `{"prefix":"report "}` can register the schema `{"type":"object","properties":{"prefix":{"type":"string"}},"required":["prefix"],"additionalProperties":false}`. The manifest can declare a method in `features` alongside `prefix`. The registry list returns the saved schema. The v1 contract and schema are declarative. A managed runner declares its settings schema in the readiness message. Existing legacy hosts retain their saved schema.
+
+Publish optional Markdown in `manifestDocumentation` in the `runnerReady` payload. Document routing, field interactions and any requirements checked at selection or startup. Include working configuration examples in `runConfigurationSchema.examples`. The controller returns this guide through `$.app.manifest.getSchema` and `$.children.appManifestSchema`. It includes the installed runner name, how to wrap one entry, and any runner-supplied option declarations. The schema returned for `appInstances: true` includes the controller's `options` field. The runner still receives settings and resolved option values separately.
 
 ## IPC messages
 

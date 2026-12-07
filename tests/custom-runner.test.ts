@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createService } from '../src/server.ts';
+import { compilePolicySchema } from '../src/policy-schema.ts';
 
 test('APP instances receive admitted calls and events after the runner is ready', async t => {
   const dir=mkdtempSync(join(tmpdir(),'pappai-app-instance-'));
@@ -26,7 +27,7 @@ test('APP instances receive admitted calls and events after the runner is ready'
       if (method==='@instance.event') { instances.get(data.appId).events.push(data.input); return reply({}); }
       if (method==='@instance.call') return reply({...instances.get(data.appId),caller:data.input.from});
     });
-    process.send({type:'runnerReady',payload:{appInstances:true,configurationOptions:{runnerTag:{type:'text',default:'registered'}},runConfigurationSchema:{
+    process.send({type:'runnerReady',payload:{appInstances:true,manifestDocumentation:'Use the inspect feature.',configurationOptions:{runnerTag:{type:'text',default:'registered'}},runConfigurationSchema:{
       type:'object',additionalProperties:false,required:['settings'],
       properties:{settings:{type:'object',properties:{features:{type:'object'}},additionalProperties:false}},
     }}});
@@ -40,6 +41,12 @@ test('APP instances receive admitted calls and events after the runner is ready'
   await call('~','$.runners.add',{name:'instance-fixture',entrypoint});
   for (let count=0;count<100 && !service.runner.configurations().some(entry=>entry.name==='instance-fixture');count++)
     await new Promise(resolve=>setTimeout(resolve,10));
+  const guide=await call('~','$.children.appManifestSchema',{runner:'instance-fixture'});
+  assert.match(guide.doc,/Use the inspect feature/);
+  assert.match(guide.doc,/runnerTag/);
+  const validate=compilePolicySchema(guide.schema);
+  assert.ok(validate({settings:{},options:{prefix:{type:'text'}}}),JSON.stringify(validate.errors));
+  assert.equal(validate({settings:{},unrecognised:true}),false);
   const {id}=await configuredApp(call,'~',{name:'Instance',permissions:null,source:{manifest:{
     instance:{settings:{features:{inspect:{type:'method',version:'1',description:'Inspect events'}}}},
   }}});
@@ -86,6 +93,10 @@ test('a registered IPC runner validates and receives its own settings without pr
   await call('~','$.runners.add',{name:'prepend',entrypoint});
   const help=service.controller.help(actor.id,{node:'~',features:'runners.prepend.version'});
   assert.equal(help['runners.prepend.version']?.description,'Runner version');
+  const guide=await call('~','$.children.appManifestSchema',{runner:'prepend'});
+  assert.equal(guide.format,'legacyRun');
+  assert.match(guide.doc,/legacy/);
+  assert.ok(compilePolicySchema(guide.schema)({settings:{},executors:{}}));
   const runners = await call('~','$.runners.list',{});
   assert.deepEqual(runners.find(entry=>entry.name==='prepend').settingsSchema,settingsSchema);
   const source = prefix=>({manifest:{run:{type:'prepend',settings:{prefix,features:{

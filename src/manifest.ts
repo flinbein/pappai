@@ -111,6 +111,12 @@ const previousProcessRunConfigurationSchema = {
 };
 export const processRunConfigurationSchema = {
   $defs:{pattern:patternDefinition},
+  examples:[{settings:{
+    cwd:'/',
+    features:{echo:{type:'method',version:'1',description:'Return the supplied JSON.',schema:{input:{type:'object'},output:{type:'object'}}}},
+    triggers:[{method:'echo',run:{command:'/bin/cat'},
+      input:{stdin:[{from:'parameters',select:'/input'}, '\n']},response:{stdout:'json'}}],
+  }}],
   oneOf:[previousProcessRunConfigurationSchema,processInstanceConfigurationSchema(sharedSettings.features)],
 };
 const validate = ajv.compile<Manifest>(schema);

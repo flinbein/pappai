@@ -113,6 +113,9 @@ export function runnerContract(payload:any) {
     throw Error('Runner requires a strict runConfigurationSchema for a complete variant');
   validateObjects(runConfigurationSchema);
   compilePolicySchema(runConfigurationSchema);
+  const manifestDocumentation=payload.manifestDocumentation;
+  if (manifestDocumentation!==undefined && (typeof manifestDocumentation!=='string' || manifestDocumentation.length>16384))
+    throw Error('Invalid runner manifest documentation');
   if (payload.persistentFeatures!==undefined && !record(payload.persistentFeatures)) throw Error('Invalid persistent features');
   if (payload.settingsSchema!==undefined) compilePolicySchema(payload.settingsSchema);
   const profileCli=new Map<string,ProfileCli>();
@@ -141,7 +144,7 @@ export function runnerContract(payload:any) {
   const conditionalInstanceFeatures=payload.conditionalInstanceFeatures;
   if (conditionalInstanceFeatures!==undefined && (!record(conditionalInstanceFeatures) ||
       !Object.values(conditionalInstanceFeatures).every(record))) throw Error('Invalid conditional APP instance features');
-  return {templates,methods,appMethods,appDocuments,persistentAppMethods,profileDocuments,profileMethodDocs,profileCli,runConfigurationSchema,
+  return {templates,methods,appMethods,appDocuments,persistentAppMethods,profileDocuments,profileMethodDocs,profileCli,runConfigurationSchema,manifestDocumentation,
     conditionalPersistentFeatures,persistentFeatures:payload.persistentFeatures,instanceFeatures:payload.instanceFeatures as Record<string,unknown>|undefined,
     conditionalInstanceFeatures,settingsSchema:payload.settingsSchema,kind:payload.kind as string|undefined,
     profileMcp:payload.kind==='codex' && payload.profileMcp===true,nodeCleanup:payload.nodeCleanup===true,appInstances:payload.appInstances===true,configurationOptions};
