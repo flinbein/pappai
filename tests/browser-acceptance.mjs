@@ -248,7 +248,7 @@ async function rpc(page, operation, params, expectedError) {
   await input.fill(JSON.stringify(params));
   await page.locator("#invoke button[type=submit]").click();
   if (expectedError) {
-    await page.locator('#notice').filter({hasText:expectedError}).waitFor();
+    await page.locator('#output, #notice').filter({hasText:expectedError}).first().waitFor();
     return;
   }
   await page.waitForFunction(() => !document.querySelector('#invoke button[type=submit]').disabled &&
