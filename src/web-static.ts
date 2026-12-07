@@ -27,7 +27,7 @@ async function readOptional(path: string) {
 }
 
 export function isWebPage(path: string) {
-  return path === '/' || path === '/connect/mcp' || path === '/terminal' || path === '/rpc' || path === '/runners' ||
+  return path === '/' || path === '/connect/mcp' || path === '/terminal' || path === '/console' || path === '/rpc' || path === '/runners' ||
     /^\/nodes\/[^/]+(?:\/[^/]+)*$/.test(path);
 }
 

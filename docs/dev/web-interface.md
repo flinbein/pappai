@@ -4,11 +4,13 @@ The controller serves [pappai-web](https://github.com/flinbein/pappai-web) on th
 
 ## Controller routes
 
-On the panel host, `GET /`, `/runners`, `/rpc`, `/nodes/<id>` and action paths below a node serve the active release's `index.html`. This lets a user open or reload a specific method or creation form. The panel reads the session before loading workspace data. The controller checks permissions independently for each operation. Browsing `/files/` uses the authenticated server-side directory handler. APP hosts route requests to the corresponding APP.
+On the panel host, `GET /`, `/runners`, `/console`, `/nodes/<id>` and action paths below a node serve the active release's `index.html`. This lets a user open or reload a specific method or creation form. The panel reads the session before loading workspace data. The controller checks permissions independently for each operation. Browsing `/files/` uses the authenticated server-side directory handler. APP hosts route requests to the corresponding APP.
 
 `GET /terminal` (including `?sandbox=1`) requires a session and redirects signed-out visitors to `/`. This route serves `terminal.html` from the active release. In the sidebar layout it is a compatibility entry point that opens the workspace with Terminals selected. Opening and switching terminals in the workspace leaves the current URL in place. Older packages supply the standalone terminal under the same filename. Workspace HTML permits inline styles so xterm.js can render after navigation from any pane.
 
 HTTP session and passkey requests use `/api/session` and `/api/auth/*`. The panel uses a SharedWorker to share one `/api/ws/web` connection across browser windows in the same login session for RPC and [event subscriptions](../app-exchange.md#user-and-browser-tab-subscriptions). Standalone HTTP clients can use `POST /api/rpc`. Each terminal the user starts opens its own binary `/api/ws/terminal` connection. [Terminal protocol](web-terminal.md)
+
+The debug console at `/console` shows operations observed by the current browser session's shared worker. The log lives in the console page. Open the console before the workspace to capture its first operations. Use **Windows** to inspect subscriptions, **Terminals** to inspect live terminal connections and **RPC** to submit a manual request. The legacy `/rpc` link opens the RPC view.
 
 Deploy the controller with workspace deep-link support before activating the integrated panel. It also accepts the preceding panel's routes, including `POST /rpc`, during rollout.
 

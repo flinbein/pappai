@@ -99,7 +99,7 @@ test('bundled panel and assets are public; terminal and RPC retain their access 
     assert.equal(terminal.headers.location, '/');
   }
   for (const path of ['/nodes/~', '/nodes/abc/methods/%24.lifecycle.start', '/nodes/abc/create/team',
-    '/nodes/abc/chat', '/runners', '/rpc']) {
+    '/nodes/abc/chat', '/runners', '/rpc', '/console']) {
     const page = await send(path);
     assert.equal(page.status, 200, path);
     assert.equal(page.body, panel.body);

@@ -237,7 +237,9 @@ async function terminal(page, {sandbox, canChooseSandbox}) {
   return {page, tab, close, command};
 }
 async function rpc(page, operation, params, expectedError) {
-  if (new URL(page.url()).pathname !== '/rpc') await accountAction(page, '#nav-rpc');
+  if (!['/rpc','/console'].includes(new URL(page.url()).pathname)) await accountAction(page, '#nav-rpc');
+  if (new URL(page.url()).pathname === '/console' && !await page.locator('#invoke').isVisible())
+    await page.getByRole('tab', {name:'RPC', exact:true}).click();
   await page.locator("#operation").selectOption(operation);
   const input = page.locator('#params');
   const jsonMode = page.getByRole('group', {name:'Parameters editing mode'}).getByRole('button', {name:'JSON'});
