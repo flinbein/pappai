@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {once} from 'node:events';
 import {request} from 'node:http';
-import {copyFileSync,existsSync,lstatSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {copyFileSync,existsSync,lstatSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmdirSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -72,6 +72,9 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
 
   mkdirSync('/workspace',{recursive:true});
   const home=mkdtempSync('/workspace/profile-terminal-');
+  const outside='/var/pappai-terminal-fixture';
+  mkdirSync(outside);
+  t.after(()=>rmdirSync(outside));
   t.after(()=>rmSync(home,{recursive:true,force:true}));
   await service.enableAdminCli();
   service.server.listen(0,'127.0.0.1');await once(service.server,'listening');
@@ -80,7 +83,7 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
     const expiry=Date.now()+120000;
     db.prepare('INSERT INTO web_sessions VALUES(?,?,?,?)').run(createHash('sha256').update(id).digest('hex'),id,expiry,expiry);
   }
-  const start=async(id:string,nested=false,forced=false)=>{
+  const start=async(id:string,nested=false,forced=false,asAdministrator=id===admin)=>{
     const {port}=service.server.address() as {port:number};
     const ws=new WebSocket('ws://127.0.0.1:'+port+'/api/ws/terminal?start=manual'+(forced?'&sandbox=1':''),
       {headers:{origin,host:'localhost',cookie:'pappai-local-session='+id}});
@@ -92,7 +95,7 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
     });
     const done=once(ws,'close');
     await once(ws,'open');
-    const input=id===admin ? {asAdministrator:true} : {};
+    const input={asAdministrator};
     ws.send(JSON.stringify(nested ? {argv:['pappai','cli',profile,method,JSON.stringify(input)]} : {cli:{node:profile,method,input}}));
     return {ws,controls,done,output:()=>output};
   };
@@ -100,13 +103,13 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
     for (let i=0;i<180;i++){if(check()) return;await delay(25);}
     assert.fail('Timed out waiting for terminal fixture. '+diagnostic());
   }
-  const ready=async(id:string,nested=false)=>{
-    const session=await start(id,nested);
+  const ready=async(id:string,nested=false,asAdministrator=id===admin)=>{
+    const session=await start(id,nested,false,asAdministrator);
     await waitFor(()=>session.output().includes('}\r\n'),()=>JSON.stringify([session.controls,session.output()]));
     const state=JSON.parse(session.output().match(/READY (\{[^\r\n]+\})/)![1]);
-    assert.equal(state.id,id);assert.equal(state.admin,id===admin ? id : null);
-    assert.equal(state.privateTree,id===admin);assert.ok(state.modelSocket && state.binary);
-    if (!nested) assert.equal(session.controls[0].sandboxed,id!==admin);
+    assert.equal(state.id,id);assert.equal(state.admin,asAdministrator ? id : null);
+    assert.equal(state.privateTree,asAdministrator);assert.ok(state.modelSocket && state.binary);
+    if (!nested) assert.equal(session.controls[0].sandboxed,!asAdministrator);
     return {...session,state};
   };
   const finish=async(session:Awaited<ReturnType<typeof ready>>)=>{
@@ -134,7 +137,9 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
     }
     assert.match(output,/READY /);
     assert.match(output,/"privateTree":false/);
-    assert.match(output,/"adminRpc":false/);
+    assert.match(output,/"adminRpc":true/);
+    assert.match(output,/"workspaceVisible":true/);
+    assert.match(output,/"outsideWorkspace":false/);
     assert.match(output,/"parentTemp":false/);
     const cancelled=await tool('pappai_stream_cancel',{id});
     assert.ok(!cancelled.isError,cancelled.content[0].text);
@@ -165,9 +170,16 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
     return JSON.parse(response.text).result;
   });
   for (const nested of [false,true]) {
-    const a=await ready(admin,nested);assert.equal(a.state.cwd,'/workspace');await finish(a);
+    const a=await ready(admin,nested);assert.equal(a.state.cwd,'/workspace');
+    assert.equal(a.state.adminRpc,true);assert.equal(a.state.outsideWorkspace,true);await finish(a);
     const u=await ready(user,nested);assert.equal(u.state.cwd,'/tmp');await finish(u);
   }
+  const sandboxedAdmin=await ready(admin,false,false);
+  assert.equal(sandboxedAdmin.state.adminRpc,true);
+  assert.equal(sandboxedAdmin.state.workspaceVisible,true);
+  assert.equal(sandboxedAdmin.state.outsideWorkspace,false);
+  assert.equal(sandboxedAdmin.state.parentTemp,true);
+  await finish(sandboxedAdmin);
   const forced=await start(admin,false,true);await forced.done;
   assert.match(forced.controls[0].error,/unavailable from a sandbox/);
   const exec=promisify(execFile);
@@ -182,8 +194,9 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
   await call(user,'$.user.env.set',{key:'HOME',value:home});
   const unavailable=await start(user);await unavailable.done;
   assert.match(unavailable.controls[0].error,/working directory is unavailable/);
-  await call(user,'$.permissions.set',{permissions:[...grants,{write:home}]});
+  await call(user,'$.permissions.set',{permissions:[...grants,{write:home,read:outside}]});
   const active=await ready(user,true);assert.equal(active.state.cwd,home);
+  assert.equal(active.state.adminRpc,false);assert.equal(active.state.outsideWorkspace,false);
   const privateHome=readdirSync('/run').filter(name=>name.startsWith('pappai-codex-home-'))
     .map(name=>join('/run',name)).find(path=>lstatSync(path).ino===active.state.state);
   assert.ok(privateHome);

@@ -153,11 +153,10 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number,s
   const kind=feature();
   const codex=kind==='codexUser' || kind==='codexAdmin';
   if (codex && context.scope) throw Error('Operation outside the CLI launch permissions');
-  const terminalPermissions=codex && kind==='codexUser' && context.store.contextAdmin(actor,permissions)
-    ? context.store.restrict(actor,permissions,undefined,[{write:'/workspace',network:true}]) : permissions;
-    const wantsMcp=codex && Object.entries(input.mcp ?? {}).some(([name,selected])=>name!=='pappai' && selected===true);
+  const filePermissions=kind==='codexUser' ? codexFilePermissions(context.store,actor,permissions) : permissions;
+  const wantsMcp=codex && Object.entries(input.mcp ?? {}).some(([name,selected])=>name!=='pappai' && selected===true);
   const mcpPolicy=(profile=node)=>pinProfileMcpPolicy(
-    context.store.profileMcpPolicy(profile,actor,terminalPermissions,context.mounted?.sandbox ?? undefined,kind==='codexAdmin'),
+    context.store.profileMcpPolicy(profile,actor,filePermissions,context.mounted?.sandbox ?? undefined,kind==='codexAdmin'),
     wantsMcp ? context.mounted?.mountSources : undefined);
   const profileChain=()=>context.store.profileChain(node,method.split('.')[0]);
   const preparedChain=codex ? profileChain() : undefined;
@@ -218,10 +217,7 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number,s
           const argv=session.admin
             ? ['/usr/local/bin/node',session.bootstrap,session.binary,session.socket,actor]
             : ['/usr/local/bin/node','/run/pappai/cli/1','/run/pappai/cli/0','/run/pappai/model.sock'];
-          if (kind==='codexUser') {
-            running.forceSandbox=true;
-            running.permissions=terminalPermissions;
-          }
+          if (kind==='codexUser') running.forceSandbox=true;
           process=launch(running,{argv,...(sixel && {env:{TERM:'xterm-sixel'}})},cols,rows,undefined,undefined,session);
         } else if (kind==='profile') {
           const action=await hooks!.prepareCli(actor,node,method,input,stream.life.signal);
@@ -505,13 +501,19 @@ function pinWorkingDirectory(actor:string, path:string, parent:TerminalView): nu
   }
 }
 
+function codexFilePermissions(store:Store,actor:string,permissions?:PermissionContext) {
+  // Use this ceiling for mounts and file RPC. Method RPC keeps the USER context.
+  return store.restrict(actor,permissions,undefined,[{write:'/workspace',network:true}]);
+}
+
 function launch(context: TerminalContext, command: Command, cols: number, rows: number, action?: CliAction, run?:Run, codex?:CodexTerminal, pipe=false): TerminalProcess {
   const {store, actor, hooks, signal, authorized, forceSandbox} = context;
   if (process.platform !== 'linux') throw Error('The web terminal requires a pappai Linux container');
   signal.throwIfAborted();
   if (!authorized()) throw Error('Terminal session expired');
   if (context.children.size >= 16) throw Error('Too many terminal processes');
-  const view: TerminalView = store.fileSnapshot(actor,context.permissions,context.mounted?.sandbox ?? undefined,forceSandbox);
+  const filePermissions=codex && !codex.admin ? codexFilePermissions(store,actor,context.permissions) : context.permissions;
+  const view: TerminalView = store.fileSnapshot(actor,filePermissions,context.mounted?.sandbox ?? undefined,forceSandbox);
   if (run?.appCommand && !view.sandbox) throw Error('APP sandbox required');
   if (!view.sandbox && (action || (run && !run.appCommand))) {
     view.sandbox = {read: [], write: [], network: true};

@@ -30,7 +30,7 @@ Open an enabled PROFILE, select **codex.terminal** and press **Start**. From an 
 
 For full container access, an unrestricted administrator can set **Run as administrator** in the panel method input or run `pappai -u ADMIN_USER_ID cli PROFILE_ID codex.terminal '{"asAdministrator":true}'` in the controller's administrative shell.
 
-The default launch requires a method permit and a match in the PROFILE scope, including for administrators. Add the USER in **Profile settings**. The terminal starts in the USER's configured `HOME` or private `/tmp` if unset. MCP clients can open this mode with `pappai_stream_open`. The client and parent terminal restrictions apply to the child session. An unrestricted administrator opening the default mode starts in a sandbox with workspace file access and no administrative RPC. With `asAdministrator: true`, the terminal starts in `/workspace` with `--no-daemon --yolo` and bypasses PROFILE scope. Every MCP entry point rejects that option.
+The default launch requires a method permit and a match in the PROFILE scope, including for administrators. Add the USER in **Profile settings**. The terminal starts in the USER's configured `HOME` if it is accessible in the sandbox, or in private `/tmp` when `HOME` is unset. The sandbox mounts the USER's permitted files under `/workspace` and the session's private `/tmp`, along with the read-only system files needed to run. The built-in pappai MCP and the `pappai` command use the calling USER's node and method permissions, including administrator grants. MCP clients can open this mode with `pappai_stream_open`. Client and parent terminal restrictions apply to the child session. With `asAdministrator: true`, the terminal starts in `/workspace` with `--no-daemon --yolo` and bypasses PROFILE scope. Every MCP entry point rejects that option.
 
 The terminal can use Codex's built-in image generator when the model and PROFILE account support it. Image requests use the PROFILE account, including when the sandbox disables network access for shell commands. Copy any output you want to keep into a permitted workspace directory before closing the session.
 
@@ -55,7 +55,7 @@ In the web terminal, ask Codex to open an existing image with its `view_image` t
 
 An APP can handle independent tasks and ongoing conversations in the same configuration. A trigger with `run` launches a one-shot task. A trigger with `session` uses that key to choose or create a conversation. A session can receive a chat message through `agent.session.sendMessage` even if it has no manifest trigger.
 
-Sending a message returns `{"accepted":true,"messageId":"…"}`. The chat shows **Queued** until that ID appears in history. If the selected session is busy, the runner attempts to steer the active turn. Each session has its own queue. The APP limits concurrent turns across all sessions and one-shot tasks.
+Sending a message returns `{"accepted":true,"messageId":"ï¿½"}`. The chat shows **Queued** until that ID appears in history. If the selected session is busy, the runner attempts to steer the active turn. Each session has its own queue. The APP limits concurrent turns across all sessions and one-shot tasks.
 
 JSON methods assigned to a session require the agent to respond using the `respondToMethod` tool. A one-shot JSON method uses its declared output schema. A one-shot CLI method uses `pappai cli --pipe NODE METHOD [JSON]`. It reads UTF-8 input to EOF, up to 128 KiB, and writes the assistant's final output to stdout. [Chat method contract](dev/agent-chat.md)
 
