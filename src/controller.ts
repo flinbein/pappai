@@ -115,7 +115,8 @@ function inputIssue(config: Config, method: string, version: unknown, data: unkn
   if (feature.input && !feature.input(data)) return 'Input does not match schema';
 }
 
-const chatQueries = new Set(['agent.getHistory','agent.status.get','agent.context.get','agent.context.compact','agent.context.compaction.get','agent.session.get','agent.session.clear']);
+// Public named-session aliases take the same fast path as the worker's internal method names.
+const chatQueries = new Set(['agent.getHistory','agent.session.getHistory','agent.status.get','agent.context.get','agent.session.context.get','agent.context.compact','agent.context.compaction.get','agent.session.get','agent.session.clear']);
 
 export class Controller {
   store:Store;
@@ -278,10 +279,12 @@ export class Controller {
       if (typeof appId!=='string' || typeof event!=='string' || this.store.get(appId)?.type!=='app') return;
       const config=this.config(appId);
       if (config.runnerType!==name) return;
-      if (config.instance) {
+      // Token usage is APP-wide and updated by the runner process outside any one named-session worker.
+      const appWideUsageEvent=config.instance && event==='agent.usage.updated' && instanceId===undefined;
+      if (config.instance && !appWideUsageEvent) {
         const instance=this.appInstances.get(appId);
         if (!instance?.ready || instance.id!==instanceId || instance.runner!==name) return;
-      } else if (config.mode!=='persistent') return;
+      } else if (!config.instance && config.mode!=='persistent') return;
       const feature=config.features.get(event);
       if (feature?.type!=='event' || feature.data && !feature.data(data) ||
           Buffer.byteLength(JSON.stringify({event,data}))>10*1024) return;

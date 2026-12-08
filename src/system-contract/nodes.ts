@@ -43,7 +43,7 @@ export const effectivePermissions = {
 
 export const membership = {
   '$.membership': document('Read the membership target.', 'A membership links a node to this team for permission delegation. The target must allow the membership. The lifecycle reports this membership’s own status.'),
-  '$.membership.get': method('Read this membership’s target ID.', 'Call with {}. The returned target ID is fixed when the membership is created.',empty,object({targetId:id})),
+  '$.membership.get': method('Read this membership’s target ID.', 'Call with {}. The returned target ID is fixed when the membership is created. Discovering this membership also returns the targetId.',empty,object({targetId:id})),
 };
 export const memberships = {
   '$.memberships': document('Inspect the effective direct memberships of this node.', 'Manage a membership using its own lifecycle, permissions and node methods. Use discover to list memberships in a team.'),

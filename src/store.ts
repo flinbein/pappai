@@ -23,7 +23,7 @@ export type NodeRecord = {
 
 type NodeSettings = {name?: string; email?: string; target?: string; permissions?: unknown; manifest?: unknown; profile?: unknown; scope?: unknown};
 type SqlNode = Omit<NodeRecord,'permissions'|'manifest'|'scope'> & {permissions: string; manifest: string | null; scope?: string | null};
-export type DirectoryEntry = Pick<NodeRecord,'id'|'parentId'|'type'|'name'> & {status?: NodeStatus};
+export type DirectoryEntry = Pick<NodeRecord,'id'|'parentId'|'type'|'name'> & {status?: NodeStatus;targetId?:string};
 type PolicyNode = Pick<NodeRecord,'id'|'parentId'|'type'|'name'|'status'|'permissions'>;
 type Graph = SelectorGraph & {
   get(id:string): NodeRecord | undefined;
@@ -826,9 +826,9 @@ export class Store {
     const actor=this.get(actorId);
     if(!activeCaller(actor)) return [];
     if (actor.profile) { try { this.profileFor(actor); } catch { return []; } }
-    const index=new Map<string,PolicyNode>();
-    for(const row of this.db.prepare('SELECT id,parentId,type,name,status,permissions FROM nodes ORDER BY rowid').all()){
-      const n=row as Omit<PolicyNode,'permissions'> & {permissions:string};
+    const index=new Map<string,PolicyNode & {targetId?:string}>();
+    for(const row of this.db.prepare('SELECT id,parentId,type,name,status,permissions,targetId FROM nodes ORDER BY rowid').all()){
+      const n=row as Omit<PolicyNode,'permissions'> & {permissions:string;targetId?:string};
       index.set(n.id,{...n,permissions:JSON.parse(n.permissions)});
     }
     const lookup=(id:string)=>index.get(id);
@@ -846,8 +846,9 @@ export class Store {
       if(!subjects.every(subject=>subject.paths.some(path=>path.every(o=>
         allowsAtLevel(o.rules,o.ids,ids,node.type,subject.id,undefined,'discover',undefined,undefined,this.liveGraph))))) continue;
       for(const n of chain.reverse()) if(!entries.has(n.id)) {
-        const {id,parentId,type,name,status}=n;
-        entries.set(id,{id,parentId,type,name,...(['app','user','profile','client','membership'].includes(type)?{status}:{})});
+        const {id,parentId,type,name,status,targetId}=n;
+        entries.set(id,{id,parentId,type,name,...(['app','user','profile','client','membership'].includes(type)?{status}:{}),
+          ...(type==='membership' && targetId ? {targetId}:{})});
       }
     }
     return [...entries.values()];

@@ -90,7 +90,7 @@ Call `$.children.createMembership({"target":"NODE_ID"})` on the receiving TEAM. 
 
 Creation delegates the ability to offer the receiving TEAM's permissions through the new link. Scope the creation permit to eligible targets when delegating it. Broad method patterns such as `$.children.**` can include this method. The new node starts stopped with `permissions: []`. Set its ordinary permission rules, then start it with `$.lifecycle.start({})`. Stop or delete the link on that MEMBERSHIP node.
 
-Use `discover()` to find visible saved MEMBERSHIP nodes. Call `$.membership.get({})` on a link to read its fixed `targetId`. On the target, `$.memberships.list({})` returns the working, accepted links that point directly to it. Entries use the discover format and their `parentId` identifies the receiving TEAM.
+Use `discover()` to find visible saved MEMBERSHIP nodes. Each discovered MEMBERSHIP includes its fixed `targetId`; permission to discover the link is sufficient to read this ID. On the target, `$.memberships.list({})` returns the working, accepted links that point directly to it. Entries use the discover format and their `parentId` identifies the receiving TEAM.
 
 ### Accept a membership
 
