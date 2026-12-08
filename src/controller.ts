@@ -536,7 +536,10 @@ export class Controller {
         instance.life.signal,5000) as {configuration:InstanceConfiguration};
       if (this.appInstances.get(id)!==instance) return;
       const applied=this.store.get(id)!.manifest as any;
-      const complete=isDeepStrictEqual(reply.configuration,desired.configuration);
+      let complete=false;
+      try {
+        complete=isDeepStrictEqual(JSON.parse(JSON.stringify(reply.configuration)),JSON.parse(JSON.stringify(desired.configuration)));
+      } catch { /* Invalid runner output is handled as an incomplete configuration. */ }
       let manifest=desired.manifest;
       if (!complete) {
         const {settings}=reply.configuration;

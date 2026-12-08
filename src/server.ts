@@ -169,8 +169,21 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     },
     created:id=>controller.nodeCreated(id),
   });
-  runner.on('restarted',name=>{ sources.restore(); void controller.runnerRestarted(name); });
-  runner.on('configurationsChanged',()=>{ sources.restore(); controller.runnerCatalogChanged(); });
+  const restoreRunnerContracts=(name:string)=>{
+    sources.restore();
+    for (const app of store.workingApps()) {
+      if (sources.manifestChanged(app.id) && sources.manifestSelection(app.id).selected?.runner===name)
+        controller.refreshInstance(app.id);
+    }
+  };
+  runner.on('restarted',name=>{
+    sources.restore();
+    void controller.runnerRestarted(name).then(()=>restoreRunnerContracts(name),()=>restoreRunnerContracts(name));
+  });
+  runner.on('configurationsChanged',()=>{
+    sources.restore();
+    controller.runnerCatalogChanged();
+  });
   runner.on('catalogChanged',()=>controller.runnerCatalogChanged());
   runner.on('profileMcpChanged',node=>controller.emitSystem(node,'$.node.contractChanged',{}));
   const initialized=runner.initialized.then(async ()=>{
