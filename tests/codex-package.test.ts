@@ -1,6 +1,6 @@
 import {configuredApp} from './configured-app.mjs';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -25,6 +25,8 @@ test('installed Codex package imports an authorized profile and handles typed wo
   const apiKey='synthetic-e2e-only';
   const turns:string[]=[];
   const modelRequests:{model:string,effort?:string,input:string}[]=[];
+  const providerEvents=new EventEmitter();
+  let nextModelMarker:string|undefined;
   const firstSessionRequest=Promise.withResolvers<void>();
   const releaseFirstSessionResponse=Promise.withResolvers<void>();
   let holdingFirstSession=false;
@@ -49,7 +51,9 @@ test('installed Codex package imports an authorized profile and handles typed wo
     for await (const chunk of req) body.push(chunk);
     const request=JSON.parse(Buffer.concat(body).toString());
     turns.push(JSON.stringify(request.input));
-    modelRequests.push({model:request.model,effort:request.reasoning?.effort,input:turns.at(-1)!});
+    const observation={model:request.model,effort:request.reasoning?.effort,input:turns.at(-1)!};
+    modelRequests.push(observation);
+    if (nextModelMarker && observation.input.includes(nextModelMarker)) providerEvents.emit('nextModelRequest',observation);
     if (!holdingFirstSession && turns.at(-1)!.includes('NAMED-SESSION-MESSAGE')) {
       holdingFirstSession=true;
       firstSessionRequest.resolve();
@@ -342,15 +346,16 @@ test('installed Codex package imports an authorized profile and handles typed wo
     assert.ok((await sessionCall(namedSession,'getHistory')).messages.some(m=>m.id===steered.messageId));
   } finally { releaseModelResponse.resolve(); }
   assert.deepEqual(updates,[{previous:{model:'gpt-5.4',effort:null},current:pair,changed:['model','effort']}]);
-  for (let i=0;i<200 && (await sessionCall(namedSession,'status.get')).status!=='idle';i++)
-    await new Promise(resolve=>setTimeout(resolve,25));
-  const marker='NEW-MODEL-TURN-'+firstSession.sessionId;
-  await sessionCall(namedSession,'sendMessage',{input:marker});
-  for (let i=0;i<200 && !modelRequests.some(turn=>turn.input.includes(marker));i++)
-    await new Promise(resolve=>setTimeout(resolve,25));
-  const newTurn=modelRequests.find(turn=>turn.input.includes(marker));
-  assert.equal(newTurn?.model,pair.model);
-  assert.equal(newTurn?.effort,pair.effort);
+  await waitIdle(namedSession);
+  nextModelMarker='NEW-MODEL-TURN-'+firstSession.sessionId;
+  // The HTTP-only fixture intentionally declines WebSocket upgrades. With the
+  // network isolated, a fresh worker can take several seconds to fall back.
+  const nextModelRequest=once(providerEvents,'nextModelRequest',{signal:AbortSignal.timeout(30_000)});
+  nextModelRequest.catch(()=>{});
+  await sessionCall(namedSession,'sendMessage',{input:nextModelMarker});
+  const [newTurn]=await nextModelRequest;
+  assert.equal(newTurn.model,pair.model);
+  assert.equal(newTurn.effort,pair.effort);
   assert.equal((await sessionCall(namedSession,'get'))?.sessionId,firstSession.sessionId);
   assert.deepEqual(await sessionCall(namedSession,'clear'),{accepted:true});
   for (let i=0;i<200 && await sessionCall(namedSession,'get');i++)
