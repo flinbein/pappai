@@ -10,14 +10,12 @@ The built-in process runner provides **Event handler**, **Command methods** and 
 
 ## Write a manifest through RPC
 
-Call `$.children.appManifestSchema({runner:"process"})` on the parent TEAM or workspace to prepare the manifest before creating the APP. Replace `process` with the installed runner name. For an existing APP, call `$.app.manifest.getSchema` with the same argument. Each method requires its own permit on the target node.
+Create the APP on its parent with `$.children.createApp({name})`. On the stopped APP, call `$.app.manifest.getSettingsSchema({runner:"process"})`. Replace `process` with the installed runner name. The method is available before the APP has a manifest or a selected configuration and requires a permit on the APP.
 
-Use the returned `schema` to validate one configuration. Follow `doc` for field semantics and the application steps. A result with `format:"dictionary"` wraps configurations at the manifest root, for example `{"main":{"settings":{...},"options":{...}}}`. Runners using the older worker variant format can return `format:"legacyRun"`.
+Use the returned `schema` to validate the `settings` of one configuration. Follow `doc` for field semantics and examples. Configurations are entries at the manifest root, for example `{"main":{"settings":{...},"options":{...}}}`. Options use the platform's common declaration format.
 
-Create the APP on its parent with `$.children.createApp({name})`, then call `$.app.manifest.set` on the APP. Pass `{source:{manifest}}` for inline JSON or `{source:{file}}` with an absolute filename. A named file manifest uses APP options for local values. After saving, call `$.app.runnerConfiguration.list` to check compatible configuration and runner pairs.
+Call `$.app.manifest.set` on the APP. Pass `{source:{manifest}}` for inline JSON or `{source:{file}}` with an absolute filename. A file manifest uses APP options for local values. After saving, call `$.app.runnerConfiguration.list` to check compatible configuration and runner pairs.
 
 Use **Options** to supply values declared by the manifest. Saved secrets appear as set or unset. Apply multiple edits and removals together. Removing a stored override restores the declared default where available. Missing required options and invalid saved values prevent execution.
 
-To follow executor diagnostics, open the pipe method `$.app.executors.stderr` with `{}`. Supply `{"executor":"EXECUTOR_ID"}` to follow a single live executor until it exits. The stream starts at connection time. Any USER with method access can see everything the application writes to stderr.
-
-Existing manifests that used a workspace-wide startup subscription should change the source from `~` to `.` and the event from `$.workspace.init` to `$.node.init`. This event is delivered only to the node that emits it.
+To follow APP diagnostics, open the pipe method `$.app.stderr` with `{}`. It streams stderr from the APP's executors and runner errors for that APP, including launch failures. The stream starts at connection time. Readers can see anything the application writes to stderr, including sensitive values.

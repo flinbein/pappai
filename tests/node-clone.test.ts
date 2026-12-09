@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { migrateAuth } from '../src/auth.ts';
+import { initializeAuth } from '../src/auth.ts';
 import { ManifestSources } from '../src/manifest-sources.ts';
 import { cloneNode } from '../src/node-clone.ts';
-import { proxyProgram } from '../src/proxy-events/model.mjs';
+import { processRunConfigurationSchema } from '../src/manifest.ts';
 import { Store } from '../src/store.ts';
 
 function fixture(t: TestContext) {
   const db = new DatabaseSync(':memory:');
   const store = new Store(db);
   const sources = new ManifestSources(store, {
-    hasRunner: name => name === 'process',
+    configurations: () => [{name:'process',schema:processRunConfigurationSchema}],
     isPersistentRunning: () => false,
     apply: (id, manifest) => store.setManifest(id, manifest),
     changed() {},
@@ -20,22 +21,25 @@ function fixture(t: TestContext) {
   t.after(() => { sources.close(); db.close(); });
   const source = store.create('~', 'team', {name:'Source', permissions:null});
   const target = store.create('~', 'team', {name:'Target', permissions:null});
-  return {db, store, sources, source, target};
+  const call = (id: string, method: string, data = {}) => sources.system('~',store.get(id)!,method,data).result;
+  return {db, store, sources, source, target, call};
 }
 
-const legacy = (env: Record<string, unknown> = {}) => ({
-  run:{type:'process', settings:{command:'echo', cwd:process.cwd(), features:{}, env}},
-  executors:{mode:'oneShot'},
-});
-
 test('clones configuration and remaps internal policy, profile and membership references', t => {
-  const {db, store, source, target} = fixture(t);
+  const {store, source, target, call} = fixture(t);
   const child = store.create(source.id, 'team', {name:'Child'});
   const profile = store.create(child.id, 'profile', {name:'Internal profile'});
   const external = store.create('~', 'profile', {name:'External profile'});
-  const app = store.create(child.id, 'app', {name:'Bound APP', profile:profile.id,
-    manifest:{...legacy(), subscriptions:[{node:profile.id, events:'ready'}]}});
-  const second = store.create(source.id, 'app', {name:'Second APP', profile:external.id, manifest:legacy()});
+  const {id:appId}=call(child.id,'$.children.createApp',{name:'Bound APP',profile:profile.id,source:{manifest:{worker:{settings:{
+    persistent:{watcher:{command:'echo',subscriptions:{
+      incoming:{node:profile.id,events:{ready:{type:'object',properties:{node:{node:profile.id},literal:{const:profile.id}}}}},
+    }}},
+    triggers:[{node:[profile.id,external.id],events:'ready',run:{command:'echo',args:[profile.id],
+      subscriptions:{after:{node:profile.id,events:'done'}}}}],
+  }}}}});
+  const app=store.get(appId)!;
+  const {id:secondId}=call(source.id,'$.children.createApp',{name:'Second APP',profile:external.id});
+  const second=store.get(secondId)!;
   const user = store.create(child.id, 'user', {name:'u@example.test', email:'u@example.test'});
   const client = store.create(user.id, 'client', {name:'Client'});
   const memberApp = store.create(source.id, 'membership', {name:'App member', target:app.id, permissions:null});
@@ -50,8 +54,6 @@ test('clones configuration and remaps internal policy, profile and membership re
     node:['!' + app.id, child.id + '/*/&', memberUser.id + '/&/..', user.id, true],
     methods:{call:{type:'object', properties:{node:{node:profile.id}, literal:{const:{node:profile.id}}}}},
   }]});
-  db.prepare('INSERT INTO migrated_profile_methods VALUES(?,?)').run(source.id, JSON.stringify([{node:profile.id, methods:'connect'}]));
-  store.setSubscriptions(app.id, [{id:'manual', node:child.id, events:'event', description:second.id}]);
   store.setStatus(app.id, 'error', 'Source issue');
   store.setStatus(profile.id, 'working');
   store.setHttpName(app.id, 'unique-name');
@@ -78,11 +80,15 @@ test('clones configuration and remaps internal policy, profile and membership re
     node:['!' + appCopy.id, childCopy.id + '/*/&', named(memberUser.name).id + '/&/..', userCopy.id, true],
     methods:{call:{type:'object', properties:{node:{node:profileCopy.id}, literal:{const:{node:profile.id}}}}},
   }]);
-  assert.deepEqual(store.manage('~', copy.id, '$.permissions.get', {}).result.migratedProfileMethods,
-    [{node:profileCopy.id, methods:'connect'}]);
-  assert.deepEqual(store.getSubscriptions(appCopy.id),
-    [{id:'manual', node:childCopy.id, events:'event', description:second.id}]);
-  assert.deepEqual((appCopy.manifest as any).subscriptions, [{node:profileCopy.id, events:'ready'}]);
+  assert.deepEqual(store.manage('~', copy.id, '$.permissions.get', {}).result, {permissions:copy.permissions});
+  const settings=call(appCopy.id,'$.app.manifest.get').manifest.worker.settings;
+  assert.deepEqual(settings.persistent.watcher.subscriptions.incoming,{
+    node:profileCopy.id,events:{ready:{type:'object',properties:{node:{node:profileCopy.id},literal:{const:profile.id}}}},
+  });
+  assert.deepEqual(settings.triggers[0].node,[profileCopy.id,external.id]);
+  assert.deepEqual(settings.triggers[0].run.subscriptions.after,{node:profileCopy.id,events:'done'});
+  assert.deepEqual(settings.triggers[0].run.args,[profile.id]);
+  assert.deepEqual(call(appCopy.id,'$.app.manifest.getApplied').worker.settings,settings);
   assert.equal(named(memberApp.name).targetId, appCopy.id);
   assert.equal(named(memberApp.name).parentId, copy.id);
   assert.equal(named(memberApp.name).status, 'stopped');
@@ -98,49 +104,53 @@ test('clones configuration and remaps internal policy, profile and membership re
   assert.equal(store.get(client.id)?.parentId, user.id);
 });
 
-test('strips saved and applied inline secrets while preserving public options and runner choice', t => {
-  const {db, store, sources, source, target} = fixture(t);
-  const app = store.create(source.id, 'app', {name:'Legacy App', manifest:legacy({TOKEN:{secret:'applied-token'}, PLAIN:'public'})});
-  db.prepare('INSERT INTO manifest_sources VALUES(?,?,?)').run(app.id,
-    JSON.stringify({manifest:legacy({TOKEN:{secret:'saved-token'}, PLAIN:'public'})}), 1);
-  db.prepare('INSERT INTO app_run_choices VALUES(?,?,?,?,?)').run(app.id, 'legacy', 'process',
-    JSON.stringify({actor:'~', explicit:true}), JSON.stringify({hidden:{value:'old-secret-option',secret:true}, public:{value:'work',secret:false}}));
+test('strips saved inline secrets while preserving declarations, public options and runner choice', t => {
+  const {db, store, sources, source, target, call} = fixture(t);
+  const manifest={worker:{options:{hidden:{type:'text',secret:true},public:{type:'text'}},settings:{
+    persistent:{watcher:{command:'echo',env:{TOKEN:{from:'options',select:'/hidden'}}}},
+  }}};
+  const {id:appId}=call(source.id,'$.children.createApp',{name:'Inline APP',source:{manifest}});
+  const app=store.get(appId)!;
+  call(app.id,'$.app.options.set',{values:{hidden:'private',public:'work'}});
 
   const {id, nodes:[copy]} = cloneNode(store, app.id, target.id);
   const resolved = sources.system('~', copy, '$.app.manifest.get', {}).result;
-  assert.deepEqual(resolved, {manifest:legacy({PLAIN:'public'})});
-  assert.deepEqual(copy.manifest, legacy({PLAIN:'public'}));
+  assert.deepEqual(resolved, {manifest});
+  assert.deepEqual(call(copy.id,'$.app.manifest.getApplied'),manifest);
   const choice = db.prepare('SELECT * FROM app_run_choices WHERE appId=?').get(id);
-  assert.deepEqual({...choice}, {appId:id, configuration:'legacy', runner:'process', authority:JSON.stringify({clone:{configuration:'legacy',runner:'process'}}),
+  assert.deepEqual({...choice}, {appId:id, configuration:'worker', runner:'process', authority:JSON.stringify({clone:{configuration:'worker',runner:'process'}}),
     options:JSON.stringify({public:{value:'work',secret:false}})});
   assert.equal(sources.diagnosticSecrets(id).length, 0);
-  assert.equal(sources.diagnosticSecrets(app.id).length, 2);
+  assert.equal(sources.diagnosticSecrets(app.id).length, 1);
 });
 
-test('snapshots file configuration without retaining a path or allowing latent secrets to reappear', t => {
-  const {db, store, sources, source, target} = fixture(t);
-  const app = store.create(source.id, 'app', {name:'File APP', manifest:legacy({FILE_TOKEN:{secret:'base-token'}})});
+test('a file snapshot uses the current source and drops the stale applied configuration', t => {
+  const {db, store, source, target, call} = fixture(t);
+  const stale={settings:{cwd:'.',queue:{slots:1}}};
+  const app = store.create(source.id, 'app', {name:'File APP',
+    manifest:{configuration:'worker',template:stale,run:{type:'process',settings:{features:{}}},executors:{mode:'oneShot'}}});
   db.prepare('INSERT INTO manifest_sources VALUES(?,?,?)').run(app.id,
-    JSON.stringify({file:'/workspace/app/manifest.json', override:{run:{settings:{env:{OVERRIDE_TOKEN:{secret:'override-token'}}}}}}), 1);
+    JSON.stringify({file:'/workspace/app/manifest.json'}), 1);
 
-  const {nodes:[copy]} = cloneNode(store, app.id, target.id);
-  assert.deepEqual(sources.system('~', copy, '$.app.manifest.get', {}).result, {manifest:legacy()});
-  assert.deepEqual(copy.manifest, legacy());
+  const manifest={worker:{settings:{cwd:'.',queue:{slots:2}}}};
+  const {nodes:[copy]} = cloneNode(store, app.id, target.id, {fileManifest:()=>manifest});
+  assert.deepEqual(call(copy.id,'$.app.manifest.get'),{manifest:{
+    worker:{settings:{cwd:resolve('/workspace/app'),queue:{slots:2}}},
+  }});
+  assert.deepEqual(call(copy.id,'$.app.manifest.getApplied'),{});
   assert.deepEqual({...db.prepare('SELECT allowLinks FROM manifest_sources WHERE appId=?').get(copy.id)}, {allowLinks:0});
-  assert.equal(sources.system('~', app, '$.app.manifest.get', {}).result.file, '/workspace/app/manifest.json');
+  assert.equal(call(app.id,'$.app.manifest.get').file, '/workspace/app/manifest.json');
 });
 
 test('named file snapshots keep all recipes and remove secret options even when the saved sensitivity is stale', t => {
   const {db, store, sources, source, target} = fixture(t);
   const application = {
-    options:{token:{type:'text',secret:true}, greeting:{type:'text'}},
-    run:{
-      first:{settings:{cwd:'.', rpc:{command:'echo',cwd:'./script'},features:{}},executors:{mode:'oneShot'}},
-      second:{settings:{cwd:process.cwd(),features:{}},executors:{mode:'oneShot'}},
-    },
+    first:{options:{token:{type:'text',secret:true}, greeting:{type:'text'}},
+      settings:{cwd:'.',persistent:{main:{command:'echo',cwd:'./script'}}}},
+    second:{settings:{cwd:process.cwd()}},
   };
   const id = store.create(source.id, 'app', {name:'Named',
-    manifest:{configuration:'first', template:application.run.first, run:{type:'process', settings:{features:{}}}, executors:{mode:'oneShot'}}}).id;
+    manifest:{configuration:'first', template:application.first, run:{type:'process', settings:{features:{}}}, executors:{mode:'oneShot'}}}).id;
   db.prepare('INSERT INTO manifest_sources VALUES(?,?,?)').run(id, JSON.stringify({file:'/workspace/pkg/manifest.json'}), 1);
   db.prepare('INSERT INTO app_run_choices VALUES(?,?,?,?,?)').run(id, 'first', 'process', '{}',
     JSON.stringify({token:{value:'was-public', secret:false}, greeting:{value:'hello', secret:false}}));
@@ -148,10 +158,10 @@ test('named file snapshots keep all recipes and remove secret options even when 
   const snapshots = cloneNode(store, id, target.id, {fileManifest:() => application});
   const copy = snapshots.nodes[0];
   const saved = sources.system('~', copy, '$.app.manifest.get', {}).result.manifest;
-  assert.deepEqual(Object.keys(saved.run), ['first','second']);
-  assert.deepEqual(saved.options, application.options);
-  assert.equal(saved.run.first.settings.rpc.cwd.endsWith(process.platform === 'win32' ? '\\workspace\\pkg\\script' : '/workspace/pkg/script'), true);
-  assert.deepEqual((copy.manifest as any).template, saved.run.first);
+  assert.deepEqual(Object.keys(saved), ['first','second']);
+  assert.deepEqual(saved.first.options, application.first.options);
+  assert.equal(saved.first.settings.persistent.main.cwd, resolve('/workspace/pkg/script'));
+  assert.deepEqual((copy.manifest as any).template, saved.first);
   assert.deepEqual({...db.prepare('SELECT authority,options FROM app_run_choices WHERE appId=?').get(copy.id)}, {
     authority:JSON.stringify({clone:{configuration:'first',runner:'process'}}),
     options:JSON.stringify({greeting:{value:'hello',secret:false}}),
@@ -175,7 +185,7 @@ test('rejects invalid endpoints and rolls back an entire branch on a copy failur
 
 test('clones a standalone USER with its email and permissions and without CLIENT children', t => {
   const {db, store, source, target} = fixture(t);
-  migrateAuth(db);
+  initializeAuth(db);
   const user = store.create(source.id, 'user', {name:'User', email:'user@example.test'});
   store.manage('~', user.id, '$.permissions.set', {permissions:[{node:user.id, discover:true}]});
   store.create(user.id, 'client', {name:'Client'});
@@ -219,31 +229,4 @@ test('clones a standalone MEMBERSHIP and enforces placement and uniqueness', t =
   assert.throws(() => cloneNode(store, membership.id, nested.id), /target|ancestor/i);
   assert.throws(() => cloneNode(store, source.id, nested.id), /target|ancestor/i);
   assert.equal(db.prepare('SELECT COUNT(*) AS count FROM nodes WHERE parentId=?').get(nested.id)?.count, 0);
-});
-
-test('remaps generated proxy recipe targets and retains literals and custom commands', t => {
-  const {db, store, sources, source, target} = fixture(t);
-  const destination = store.create(source.id, 'app', {name:'Destination', manifest:legacy()});
-  const rules = [{name:'Forward', when:'true', target:destination.id, method:'receive', data:JSON.stringify(destination.id)}];
-  const recipe = (program: string) => ({
-    settings:{rpc:{command:'jq', cwd:process.cwd(), args:['-nc','--unbuffered',program]}, features:{}},
-    templateData:{template:'proxyEvents',version:1,rules},
-    executors:{mode:'oneShot'},
-  });
-  const generated = recipe(proxyProgram(rules));
-  const custom = recipe(proxyProgram(rules) + ' ');
-  const app = store.create(source.id, 'app', {name:'Proxy',
-    manifest:{configuration:'route', template:generated, run:{type:'process', settings:{features:{}}}, executors:generated.executors}});
-  db.prepare('INSERT INTO manifest_sources VALUES(?,?,?)').run(app.id,
-    JSON.stringify({manifest:{run:{route:generated, custom}}}), 0);
-
-  const {nodes} = cloneNode(store, source.id, target.id);
-  const copiedDestination = nodes.find(node => node.name === 'Destination')!;
-  const copy = nodes.find(node => node.name === 'Proxy')!;
-  const {run} = sources.system('~', copy, '$.app.manifest.get', {}).result.manifest;
-  const rewrittenRules = [{...rules[0], target:copiedDestination.id}];
-  assert.deepEqual(run.route.templateData.rules, rewrittenRules);
-  assert.equal(run.route.settings.rpc.args[2], proxyProgram(rewrittenRules));
-  assert.deepEqual((copy.manifest as any).template, run.route);
-  assert.deepEqual(run.custom, custom);
 });

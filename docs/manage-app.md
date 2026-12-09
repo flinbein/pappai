@@ -12,15 +12,15 @@ To create a child, select a workspace or TEAM and choose the creation action for
 
 In the APP pane, open **Manifest** to configure a source or use a runner template. Choose a compatible configuration and runner in the APP pane, then open **Options** to supply required values. The authentication profile can be changed independently. To clear a saved secret, use **Clear value**. [Named manifests and options](dev/named-manifests.md)
 
-The APP pane shows status, the last issue, occupied executor slots and queued calls. Refreshing the APP state preserves unsaved text in the manifest editor.
+The APP pane shows status, the last issue and the executor snapshot supplied by the runner. Use **Refresh executor data** to read current slot usage, executor counts and pending work. Refreshing preserves unsaved text in the manifest editor.
 
-Stopping the APP closes admission and fails queued calls immediately. An active process receives SIGINT and can still send a reply. After ten seconds the runner sends SIGKILL to any remaining process. The APP stays in `stopping` while termination is pending. Start it again to accept work. The first assignment launches a process.
+Stopping an APP closes admission and the runner shuts down its instance. Pending calls fail and the APP stays in `stopping` while shutdown is pending. Start the APP again to accept work. A configuration can launch executors on demand or start permanent processes with `autorun`.
 
-To change the command, arguments or contract, edit the JSON manifest source and save it. Use `{"manifest":{…}}` for an inline source or `{"file":"/absolute/path","override":{…}}` for a file. A validation error preserves the previous source. A persistent process keeps its settings and contract until it exits. Restart it to apply the change while keeping its queue. One-shot pools adopt the new contract immediately. Workers already running finish the work they accepted. [File manifests and webhooks](webhook.md)
+To change the command, arguments or contract, edit the JSON manifest source and save it. Use `{"manifest":{…}}` for an inline source or `{"file":"/absolute/path"}` for a file. A validation error preserves the previous source. The runner can apply independent temporary routes immediately. Restart the APP to apply changes to its persistent processes while keeping its queue. Workers already running finish the work they accepted. [File manifests and webhooks](webhook.md)
 
 ## Choose a runner and configure options
 
-An APP can be created with just a name and configured later. A package can provide named configurations at the manifest root. Legacy packages can use a `run` dictionary. List compatible pairs with `$.app.runnerConfiguration.list({})` and pass one result, for example `{"configuration":"worker","runner":"process"}`, to `$.app.runnerConfiguration.set`. A unique compatible pair is selected automatically when permitted. The APP retains its choice if an installation disappears or the package changes. Use `$.app.runnerConfiguration.get({})` to inspect the saved choice. The authorization PROFILE is a separate APP setting.
+An APP can be created with just a name and configured later. A package provides named configurations at the manifest root. List compatible pairs with `$.app.runnerConfiguration.list({})` and pass one result, for example `{"configuration":"worker","runner":"process"}`, to `$.app.runnerConfiguration.set`. A unique compatible pair is selected automatically when permitted. The APP retains its choice if an installation disappears or the package changes. Use `$.app.runnerConfiguration.get({})` to inspect the saved choice. The authorization PROFILE is a separate APP setting.
 
 Read `$.app.options.get({})` for field labels, types, defaults and local state. Supply `{"values":{"logLevel":"debug"}}` to `$.app.options.set` to save an override. Supply `{"keys":["logLevel"]}` to `$.app.options.unset` to inherit the current default. An explicit value survives a change to the package default. The APP checks all required options before starting or launching new work. A saved secret stays masked after a package update, even if its declaration is removed. If a package changes a secret field to public, unset the saved value before entering a public replacement.
 
@@ -32,14 +32,14 @@ Use `call` with permission for the corresponding method.
 |---|---|---|
 | `$.app.get` | `{}` | `selected`, `applied`, `manifestChanged`, `manifestUpdateError`, `lastIssue` and the assigned `profile`. A pending flag can coexist with changes the runner already applied. |
 | `$.lifecycle.get` | `{}` | An object such as `{"status":"working"}`. Other states are `stopped`, `stopping` and `error`. |
-| `$.app.executors.get` | `{}` | `mode`, `active`, active executor `ids`, `limit`, `queued`, `restarting`. Work that occupies a slot is already excluded from `queued`. |
-| `$.app.executors.stderr` (pipe) | `{}` or `{"executor":"ID"}` | Follow live raw stderr on stdout. An APP-wide stream includes future executors and remains open while the pool is empty. An executor-specific stream ends when that executor exits. Anyone with permission for the method can see secrets the program writes to stderr. |
+| `$.app.executors.get` | `{}` | `{snapshot}` supplies `active` and optional `slots`, `queue` and `restarting`. A null snapshot means the runner has no executor data. |
+| `$.app.stderr` (pipe) | `{}` | Follow live executor stderr and runner errors for the APP on stdout, including launch failures. Anyone with permission for the method can see sensitive values the APP writes to stderr. |
 | `$.lifecycle.stop`, `$.lifecycle.start` | `{}` | `{}` when accepted. Follow transitions through `$.lifecycle.statusChanged`. |
 | `$.app.restart` | `{}` | Requests a restart of a working APP. Queued work is retained. The APP publishes `$.app.restarted` on completion. |
 | `$.app.forceStart` | `{}` | Accepts the risk of a previous executor whose exit could not be confirmed. Requires a separate permit. |
 | `$.app.manifest.get` | `{}` | The saved inline or file source, with secrets masked. |
-| `$.app.manifest.getSchema` | `{"runner":"process"}` | The named installation's configuration schema and manifest authoring guide. |
-| `$.app.manifest.getApplied` | `{}` | The applied manifest after overrides, with secrets masked. |
+| `$.app.manifest.getSettingsSchema` | `{"runner":"process"}` | The installed runner's schema for configuration settings and its manifest authoring guide. |
+| `$.app.manifest.getApplied` | `{}` | The applied configuration in a manifest dictionary, without saved option values. |
 | `$.app.manifest.set` | `{source}` | `{}` after validating and saving the complete source. |
 
 A last issue can change independently of lifecycle status. For example, an unreadable manifest can record a new issue while the APP is stopped. On `$.app.lastIssueChanged`, read `$.app.get` for the latest message. Before using `$.app.forceStart`, check whether the old process is still running.

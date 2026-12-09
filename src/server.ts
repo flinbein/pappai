@@ -39,14 +39,12 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
   const auth = createAuth(db, origin);
   initTempRoot();
   const runner = new RunnerRegistry(store,runnerRoot);
-  store.profileTerminal=method=>runner.profileCliFeatures().has(method);
   const files = new FileDelegations(store);
   const sockets = new AppHttpSockets();
   let sources: ManifestSources;
   let closing=false;
   const controller = new Controller(store, runner, {
     diagnosticSecrets:id=>sources.diagnosticSecrets(id),
-    launchSettings:(...args)=>sources.runtime(...args),
     executorStart(job) {
       const codex=runner.isCodex(job.runnerType ?? 'process');
       const fileSocket=files.socketFor(job.id,job.appId);
@@ -62,7 +60,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
         if (job.sandbox) (job.runtimeMounts ??= []).push({source,target:'/run/pappai/terminal.sock',readonly:true});
         else job.settings={...job.settings,env:{...job.settings.env,PAPPAI_RPC_SOCKET:source}};
       }
-      if (job.runnerType==='process' && job.mode==='persistent' && store.get(job.appId)?.httpName && store.hasHttp(job.appId)) sockets.start(job);
+      if (job.runnerType==='process' && job.mode==='persistent' && store.get(job.appId)?.httpName && store.hasHttp(job.appId,true)) sockets.start(job);
     },
     executorProfileRevoked:id=>files.revokeView(id),
     executorRetire(id) { sockets.retire(id); },
@@ -78,20 +76,20 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       ? terminals.agentRequest(id,app,method,params,()=>controller.isCurrentExecutor(app,id))
       : files.executorRequest(id,app,method,params,signal),
     executorView:id=>files.executorView(id),
-    manifestChanged:id=>sources.manifestChanged(id), beforeRestart:id=>sources.applyPending(id),
+    manifestChanged:id=>sources.manifestChanged(id),
     manifestSelection:id=>sources.manifestSelection(id),
     instanceConfiguration:(id,name)=>sources.instanceConfiguration(id,name),
     desiredInstance:id=>sources.desiredInstance(id),
     instanceApplied:(id,manifest)=>sources.markInstanceApplied(id,manifest),
     instanceRequest:(...args)=>runner.instanceRequest(...args),
+    hasExecutorSnapshot:name=>runner.hasExecutorSnapshot(name),
     profileFeatures:()=>runner.profileFeatures(),
     profileCliFeatures:node=>runner.profileCliFeatures(node),
     supportsProfileMcp:name=>runner.supportsProfileMcp(name),
     workspaceFeatures:()=>runner.workspaceFeatures(),
     workspaceCall:(...args)=>runner.workspaceCall(...args),
     hasRunnerAppMethod:(...args)=>runner.hasAppMethod(...args),
-    runnerAppCall:(name,appId,method,data,signal,timeout,persistent)=>
-      runner.appCall(name,appId,method,data,signal,timeout,persistent,keys=>sources.persistentSettings(appId,name,keys)),
+    runnerAppCall:(...args)=>runner.appCall(...args),
     isCodex:name=>runner.isCodex(name),
     profileCall:(...args)=>runner.profileCall(...args),
     userStopped() { terminals.checkSessions(); events.checkSessions(); },
@@ -108,7 +106,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       events.checkSessions();
     },
     system(actor,node,method,data,context,callerView) {
-      if (method==='$.app.manifest.getSchema' || method==='$.children.appManifestSchema')
+      if (method==='$.app.manifest.getSettingsSchema')
         return {handled:true,result:runner.manifestSchema(data.runner)};
       if (node.type==='app' && method.startsWith('$.app.manifest.template.')) {
         const templates=runner.templates();
@@ -159,8 +157,7 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
   });
   sources = new ManifestSources(store,{
     configurations:()=>runner.configurations(),
-    validateSettings:(name,settings)=>runner.validateSettings(name,settings),
-    hasRunner:name=>runner.has(name), isPersistentRunning:id=>controller.isPersistentRunning(id),
+    isPersistentRunning:id=>controller.isPersistentRunning(id),
     apply:(id,manifest)=>controller.applyManifest(id,manifest),
     failed:(id,issue)=>controller.manifestFailed(id,issue),
     changed:id=>{
@@ -247,7 +244,6 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
 
     let id = null;
     try {
-      const apiPath = path.startsWith('/api/') ? path.slice('/api'.length) : path;
       if (mcpPath(path)) {
         if (address.protocol!=='https:' && !['localhost','127.0.0.1'].includes(address.hostname)) {res.writeHead(404).end();return;}
         mcp ??=createHttpMcp(address,store,controller,auth.browserIdentity,
@@ -255,8 +251,8 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
         mcp(req,res);
         return;
       }
-      if (await auth.handle(req, res, apiPath)) {
-        if (apiPath === '/auth/logout') { terminals.checkSessions(); events.checkSessions(); }
+      if (path.startsWith('/api/auth/') && await auth.handle(req, res, path.slice('/api'.length))) {
+        if (path === '/api/auth/logout') { terminals.checkSessions(); events.checkSessions(); }
         return;
       }
       if (await terminals.http(path,req,res)) return;
@@ -270,13 +266,13 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
       if (path === '/terminal' && !auth.user(req, false)) { res.writeHead(303, {Location: '/'}).end(); return; }
       if (req.method === 'GET' && await serveWeb(path, res, webRoot)) return;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      if (apiPath === '/session' && req.method === 'GET') {
+      if (path === '/api/session' && req.method === 'GET') {
         const identity = auth.browserIdentity(req);
         const admin = !!identity && store.isAdmin(identity.user);
         res.end(JSON.stringify({ ...(identity ?? {user:null}), canChooseSandbox: admin, canManageApps: admin }));
         return;
       }
-      if (apiPath !== '/rpc' || req.method !== 'POST') {
+      if (path !== '/api/rpc' || req.method !== 'POST') {
         res.writeHead(404).end();
         return;
       }
@@ -329,7 +325,6 @@ export function createService({ db, origin, webRoot = process.env.PAPPAI_WEB_ROO
     track:controller.trackStream.bind(controller),
     watchStderr:controller.watchStderr.bind(controller),
     feature:controller.streamFeature.bind(controller),
-    command:(node,method,parameters)=>sources.streamCommand(node,method,parameters),
     queue:controller.queueStream.bind(controller),
     response:controller.responseStream.bind(controller),
     rpc:async (actor,method,params,view,signal,context,onCallAllocated)=>{

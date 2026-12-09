@@ -20,8 +20,12 @@ test('a registered Codex alias inherits via PROFILE scope and stops the APP on r
   mkdirSync(directory);
   const entrypoint=join(directory,'runner.cjs');
   writeFileSync(entrypoint,`
-    process.on('message',message=>{if(message.type==='close')process.disconnect()});
-    process.send({type:'runnerReady',payload:{kind:'codex',runConfigurationSchema:{
+    process.on('message',message=>{
+      if(message.type==='close') process.disconnect();
+      if(message.type==='runnerCall' && ['@instance.configure','@instance.stop'].includes(message.method))
+        process.send({type:'runnerReply',payload:{id:message.id,result:{}}});
+    });
+    process.send({type:'runnerReady',payload:{kind:'codex',appInstances:true,runConfigurationSchema:{
       type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false}},required:['settings'],
     }}});
   `);
@@ -41,9 +45,8 @@ test('a registered Codex alias inherits via PROFILE scope and stops the APP on r
   await assert.rejects(call(child,inherit,{profile:source}),/unavailable/);
   await call(source,'$.profile.scope.set',{scope:[child]});
   await call(child,inherit,{profile:source});
-  const {id}=await configuredApp(call,'~',{name:'Agent',profile:child,source:{manifest:{
-    run:{type:runner,settings:{cwd:process.cwd(),features:{}}},executors:{mode:'oneShot'},
-  }}});
+  const {id}=await configuredApp(call,'~',{name:'Agent',profile:child,source:{manifest:{main:{settings:{}}}}});
+  await call(id,'$.app.runnerConfiguration.set',{configuration:'main',runner});
   await call(child,'$.profile.scope.set',{scope:[id]});
   await call(id,'$.lifecycle.start');
   assert.deepEqual(await call(id,'$.lifecycle.get'),{status:'working'});
@@ -75,12 +78,13 @@ test('PROFILE CLI discovery, method permits and interactive credential import', 
       if(msg.type==='profileFile') send('profileReply',msg.error ? {error:msg.error} : {result:{configured:Buffer.from(msg.content,'base64').toString()==='synthetic'}});
     });
     process.send({type:'profileMethods',payload:{methods:['setup']}});
-    process.send({type:'runnerReady',payload:{runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},profileCli:{authorize:${JSON.stringify(declaration)}}}});
+    process.send({type:'runnerReady',payload:{profileCli:{authorize:${JSON.stringify(declaration)}}}});
   `);
   const db=new DatabaseSync(':memory:');
   const origin='http://localhost';
   const service=createService({db,origin,runnerRoot:root});
   t.after(async()=>{await service.close();db.close();rmSync(root,{recursive:true,force:true});});
+  await service.initialized;
   const {store,runner,controller}=service;
   const admin=store.ensureAdmin('owner@example.test');
   const profile=store.create('~','profile',{name:'CLI test'}).id;
@@ -132,18 +136,17 @@ test('PROFILE CLI discovery, method permits and interactive credential import', 
       });
     const largePipe=await exec('/bin/sh',['-c','head -c 524288 /dev/zero | pappai run cat | wc -c'],{cwd:'/tmp'});
     assert.equal(Number(largePipe.stdout),524288);
-    const embedded=store.create('~','app',{name:'Sandboxed scheduler',permissions:[{node:team,checkPermissions:true}],
-      manifest:{run:{type:'process',settings:{command:'/usr/local/bin/node',cwd:'/tmp',features:{
-        probe:{type:'method',description:'Check the scheduler launch identity.',version:'1'},
-      },args:['-e',`
+    const embeddedManifest={main:{settings:{cwd:'/',features:{
+      probe:{type:'method',description:'Check the scheduler launch identity.',version:'1'},
+    },triggers:[{method:'probe',run:{command:'/usr/local/bin/node',args:['-e',`
         const {execFileSync}=require('node:child_process');
-        require('node:readline').createInterface({input:process.stdin}).once('line',line=>{
-          const request=JSON.parse(line);
-          const args=['-r',request.data.subject,'--with-rpc','run','pappai','me'];
-          const result=JSON.parse(execFileSync('pappai',args,{encoding:'utf8'}));
-          process.stdout.write(JSON.stringify({id:request.id,result})+'\\n',()=>process.exit(0));
-        });
-      `]}},executors:{mode:'oneShot'}}}).id;
+        const {subject}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+        const args=['-r',subject,'--with-rpc','run','pappai','me'];
+        process.stdout.write(execFileSync('pappai',args,{encoding:'utf8'}));
+      `]},input:{stdin:{from:'parameters',select:'/input'}},response:{stdout:'json'}}]}}};
+    const adminCall=(node:string,method:string,data:unknown={})=>controller.call(admin.id,{node,method,data});
+    const {id:embedded}=await configuredApp(adminCall,'~',{name:'Sandboxed scheduler',
+      permissions:[{node:team,checkPermissions:true}],source:{manifest:embeddedManifest}});
     await controller.call(admin.id,{node:embedded,method:'$.lifecycle.start'});
     const identity=await controller.call(admin.id,{node:embedded,method:'probe',data:{subject:team},timeoutMs:10000});
     assert.equal(identity.id,embedded);
@@ -152,11 +155,10 @@ test('PROFILE CLI discovery, method permits and interactive credential import', 
     assert.deepEqual(await cliResult('call',user,'$.node.get'),await controller.call(admin.id,{node:user,method:'$.node.get'}));
     await assert.rejects(cliResult('-u',user,'call','~','$.runners.list'),/Permission denied/);
     await assert.rejects(cliResult('-u',profile,'me'),/active|Permission denied/);
-    const testApp=store.create('~','app',{name:'Impersonation fixture',manifest:{
-      run:{type:'process',settings:{command:'/bin/true',cwd:'/tmp',features:{}}},executors:{mode:'oneShot'},
-    }}).id;
+    const {id:testApp}=await configuredApp(adminCall,'~',{name:'Impersonation fixture',
+      source:{manifest:{main:{settings:{cwd:'/'}}}}});
     await assert.rejects(cliResult('-u',testApp,'me'),/active|Permission denied/);
-    store.setStatus(testApp,'working');
+    await adminCall(testApp,'$.lifecycle.start');
     assert.equal((await cliResult('-u',testApp,'me')).id,testApp);
     assert.match((await exec('pappai',['cli',profile,cli])).stdout,/"configured":\s*true/);
     const adminDirectory=lstatSync('/run/pappai-admin');

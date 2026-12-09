@@ -23,7 +23,7 @@ An acknowledgement containing the same message ID as history lets the panel upda
 
 Each named session can run one turn at a time. A busy session can serve history and status reads during the turn. New chat messages attempt to steer that turn. A definitive steer refusal queues the message. An uncertain reply after a disconnected worker ends the send with an error so a retry cannot happen automatically.
 
-The APP has a common pending-work limit and a separate concurrency setting for turns. A normal runner recovery restores pending entries. A turn interrupted by lost execution is recorded as interrupted. A legacy persistent Codex thread appears as `default` after converting the same APP to a named configuration.
+The APP has a common pending-work limit and a separate concurrency setting for turns. A normal runner recovery restores pending entries. A turn interrupted by lost execution is recorded as interrupted. New APPs start without sessions.
 
 Each session starts with the manifest's named subscriptions. The Codex `sessionSubscriptions` tool can read or replace the current session's map. Event routes can also supply a session key via a Pattern. If both routes match, the session receives one event with the IDs of all matching subscriptions. A route can specify a tracked queue action for an original event that is absent, pending or processing. A trigger's track rule takes precedence over a session subscription's track rule.
 

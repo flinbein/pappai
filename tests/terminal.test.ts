@@ -23,7 +23,7 @@ test('terminal upgrade checks origin, host and session; Linux bridge provides a 
   const sessions = new Map([['test=session', user.id], ['test=admin', admin.id]]);
   const terminals = attachTerminals(server, origin, store, req => sessions.get(req.headers.cookie ?? '') ?? null);
   const base = 'ws://' + origin.host;
-  const url = base + '/api/ws/terminal';
+  const url = base + '/api/ws/terminal?start=manual';
   try {
     for (const [headers, expected] of [
       [{origin: origin.origin}, 401],
@@ -34,18 +34,18 @@ test('terminal upgrade checks origin, host and session; Linux bridge provides a 
       const [error] = await once(ws, 'error');
       assert.match(error.message, new RegExp(String(expected)));
     }
-    for (const path of ['/ws/terminal','/ws/terminal?sandbox=1','/api/ws/terminal?sandbox=1',
-      '/api/ws/terminal?start=manual','/api/ws/terminal?start=manual&sandbox=1']) {
+    for (const path of ['/api/ws/terminal?start=manual','/api/ws/terminal?start=manual&sandbox=1']) {
       const ws = new WebSocket(base+path, {origin:origin.origin});
       assert.match((await once(ws,'error'))[0].message,/401/);
     }
-    for (const path of ['/api/ws/missing','/api/ws/terminal?sandbox=2','/api/ws/web/',
+    for (const path of ['/api/ws/missing','/ws/terminal','/ws/terminal?start=manual','/api/ws/terminal',
+      '/api/ws/terminal?sandbox=1','/api/ws/terminal?sandbox=2','/api/ws/web/',
       '/api/ws/terminal?start=other', '/api/ws/terminal?start=manual&command=echo']) {
       const ws = new WebSocket(base+path, {origin:origin.origin});
       assert.match((await once(ws,'error'))[0].message,/404/);
     }
-    async function manual(command: unknown, cookie = 'test=session', force = false, geometry = {}) {
-      const ws = new WebSocket(url + '?start=manual' + (force ? '&sandbox=1' : ''), {
+    async function manual(payload: object, cookie = 'test=session', force = false) {
+      const ws = new WebSocket(url + (force ? '&sandbox=1' : ''), {
         headers: {origin: origin.origin, cookie},
       });
       const messages: any[] = [];
@@ -59,23 +59,26 @@ test('terminal upgrade checks origin, host and session; Linux bridge provides a 
       });
       const closed = once(ws, 'close');
       await once(ws, 'open');
-      ws.send(JSON.stringify({command, ...geometry}));
+      ws.send(JSON.stringify(payload));
       const [code] = await closed;
       return {messages, code};
     }
-    const invalid = await manual([]);
+    const invalid = await manual({argv:[]});
     assert.equal(invalid.code, 1008);
     assert.deepEqual(invalid.messages.map(m => m.startFailed), [true]);
-    const partialSize = await manual('stty size', 'test=admin', false, {rows: 42});
+    const legacy = await manual({command:'stty size'});
+    assert.equal(legacy.code, 1008);
+    assert.equal(legacy.messages[0].startFailed, true);
+    const partialSize = await manual({argv:['stty','size'],rows:42}, 'test=admin');
     assert.equal(partialSize.code, 1008);
     assert.equal(partialSize.messages[0].startFailed, true);
     sessions.set('test=revoked', user.id);
-    const revoked = new WebSocket(url + '?start=manual', {headers: {origin: origin.origin, cookie: 'test=revoked'}});
+    const revoked = new WebSocket(url, {headers: {origin: origin.origin, cookie: 'test=revoked'}});
     const notices: string[] = [];
     revoked.on('message', raw => notices.push(raw.toString()));
     await once(revoked, 'open');
     sessions.delete('test=revoked');
-    revoked.send(JSON.stringify({command: '/bin/true'}));
+    revoked.send(JSON.stringify({argv:['/bin/true']}));
     assert.equal((await once(revoked, 'close'))[0], 1006);
     assert.deepEqual(notices, []);
 
@@ -86,47 +89,45 @@ test('terminal upgrade checks origin, host and session; Linux bridge provides a 
     store.manage(admin.id,admin.id,'$.user.env.set',{key:'ENV_TEST_MARKER',value:'configured'});
     for (const [cookie, force, sandboxed] of modes) {
       if (cookie==='test=admin') {
-        const env=await manual(`/bin/sh -c 'echo "\${ENV_TEST_MARKER:-absent}"'`,cookie,force);
+        const env=await manual({argv:['/bin/sh','-c','echo "${ENV_TEST_MARKER:-absent}"']},cookie,force);
         assert.equal(env.messages.slice(1,-1).join('').trim(),sandboxed ? 'configured' : 'absent');
       }
-      const size = await manual('stty size', cookie, force, {cols: 101, rows: 38});
+      const size = await manual({argv:['stty','size'],cols:101,rows:38}, cookie, force);
       assert.deepEqual(size.messages, [{started: true, program: 'stty', sandboxed}, '38 101\r\n', {exitCode: 0}]);
-      const run = await manual(`printf '%s' '$(echo expanded) {"exitCode":42}'`, cookie, force);
+      const run = await manual({argv:['printf','%s','$(echo expanded) {"exitCode":42}']}, cookie, force);
       assert.deepEqual(run.messages[0], {started: true, program: 'printf', sandboxed});
       assert.equal(run.messages.slice(1, -1).join(''), '$(echo expanded) {"exitCode":42}');
       assert.deepEqual(run.messages.at(-1), {exitCode: 0});
       assert.equal(run.code, 1000);
-      for (const command of ['/nonexistent/terminal-binary', "echo 'unterminated"]) {
-        const failure = await manual(command, cookie, force);
-        assert.equal(failure.messages.length, 1);
-        assert.equal(failure.messages[0].startFailed, true);
-        assert.ok(failure.messages[0].error);
-        assert.equal(failure.code, 1011);
-      }
+      const failure = await manual({argv:['/nonexistent/terminal-binary']}, cookie, force);
+      assert.equal(failure.messages.length, 1);
+      assert.equal(failure.messages[0].startFailed, true);
+      assert.ok(failure.messages[0].error);
+      assert.equal(failure.code, 1011);
       for (const [script, exitCode] of [['exit 127', 127], ['kill -TERM $$', -15]] as const) {
-        const run = await manual(`/bin/sh -c '${script}'`, cookie, force);
+        const run = await manual({argv:['/bin/sh','-c',script]}, cookie, force);
         assert.deepEqual(run.messages, [{started: true, program: '/bin/sh', sandboxed}, {exitCode}]);
         assert.equal(run.code, 1000);
       }
-      const large = await manual('python3 -c "print(\'x\' * 524288, end=\'\')"', cookie, force);
+      const large = await manual({argv:['python3','-c',"print('x' * 524288, end='')"]}, cookie, force);
       assert.equal(large.messages.slice(1, -1).join(''), 'x'.repeat(524288));
       assert.deepEqual(large.messages.at(-1), {exitCode: 0});
     }
     if (bwrap) {
       const adminSandbox = await manual(
-        `/bin/sh -ec 'file=$(mktemp /workspace/terminal-test.XXXXXX); rm "$file"; file=$(mktemp /tmp/terminal-test.XXXXXX); rm "$file"; if file=$(mktemp /etc/terminal-test.XXXXXX 2>/dev/null); then rm "$file"; exit 1; fi; test ! -e /run/pappai/private; readlink /proc/self/ns/net'`,
+        {argv:['/bin/sh','-ec','file=$(mktemp /workspace/terminal-test.XXXXXX); rm "$file"; file=$(mktemp /tmp/terminal-test.XXXXXX); rm "$file"; if file=$(mktemp /etc/terminal-test.XXXXXX 2>/dev/null); then rm "$file"; exit 1; fi; test ! -e /run/pappai/private; readlink /proc/self/ns/net']},
         'test=admin', true);
       assert.deepEqual(adminSandbox.messages, [
         {started:true,program:'/bin/sh',sandboxed:true},
         readlinkSync('/proc/self/ns/net')+'\r\n',
         {exitCode:0},
       ]);
-      const restrictedWorkspace = await manual("/bin/sh -c 'test ! -e /workspace'",'test=session',true);
+      const restrictedWorkspace = await manual({argv:['/bin/sh','-c','test ! -e /workspace']},'test=session',true);
       assert.deepEqual(restrictedWorkspace.messages.at(-1),{exitCode:0});
       const restricted = store.create('~', 'user', {name: 'masked interpreter', email: 'masked@example.test',
         permissions: [{read: '/usr', deny: true}]});
       sessions.set('test=masked', restricted.id);
-      const setupFailure = await manual('/bin/true', 'test=masked');
+      const setupFailure = await manual({argv:['/bin/true']}, 'test=masked');
       assert.equal(setupFailure.code, 1011);
       assert.equal(setupFailure.messages.length, 1);
       assert.equal(setupFailure.messages[0].startFailed, true);
@@ -138,11 +139,11 @@ test('terminal upgrade checks origin, host and session; Linux bridge provides a 
         else {
           const info = JSON.parse(data.toString());
           if (info.error) output += info.error;
-          else mode = info.sandboxed;
+          else if (info.started) mode = info.sandboxed;
         }
       });
       await once(ws, 'open');
-      ws.send(JSON.stringify({rows: 35, cols: 90}));
+      ws.send(JSON.stringify({argv:['/bin/sh','-i'],rows:35,cols:90}));
       ws.send(Buffer.from("test -t 0 && test ! -e /opt/pappai/src && stty size; exit\r"));
       await once(ws, 'close');
       assert.equal(mode, true);

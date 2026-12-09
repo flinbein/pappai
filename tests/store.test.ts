@@ -13,6 +13,9 @@ test('workspace and durable nodes, defaults, shared email and admin recovery', (
   t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   let store = new Store(db);
   assert.equal(store.get('~')?.type, 'workspace');
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1);
+  assert.equal(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys, 1);
+  assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('store_migrations','migrated_profile_methods','replace_migrated_methods','personal_subscriptions')").get(), undefined);
   assert.equal(store.visible('missing').length, 0);
   const team = store.create('~', 'team', { name: 'Finance' });
   const user = store.create(team.id, 'user', { name: 'Ana', email: 'ana@example.org' });
@@ -38,6 +41,23 @@ test('workspace and durable nodes, defaults, shared email and admin recovery', (
   const second = store.create(team.id, 'user', { name: 'Second account', email: 'ANA@EXAMPLE.ORG' });
   assert.deepEqual(new Set(store.usersByEmail('ana@example.org').map(node => node.id)), new Set([user.id, second.id]));
   assert.throws(() => store.ensureAdmin('ana@example.org'), /multiple users/i);
+});
+
+test('an unknown workspace schema version is rejected before bootstrapping', t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec('PRAGMA user_version=65535');
+  assert.throws(()=>new Store(db),/Unsupported workspace database/);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version,65535);
+  assert.deepEqual(db.prepare('SELECT name FROM sqlite_schema').all(),[]);
+});
+
+test('a different SQLite application using the same schema version is rejected', t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  db.exec('PRAGMA application_id=42; PRAGMA user_version=1; CREATE TABLE foreign_data(value TEXT)');
+  assert.throws(()=>new Store(db),/Unsupported workspace database/);
+  assert.deepEqual(db.prepare('SELECT name FROM sqlite_schema').all().map(row=>row.name),['foreign_data']);
 });
 
 test('ordered first matching method rule at each level uses selectors relative to its owner', (t) => {
@@ -219,28 +239,17 @@ test('membership creation can restrict its target with a method input schema', t
   assert.equal(allows({target:profile.id}),true);
 });
 
-test('migrated PROFILE terminal rules preserve ordered grants and denies until explicit replacement', t=>{
+test('PROFILE terminal and RPC methods use the same stored ordered rules', t=>{
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
-  const original=new Store(db);
-  const profile=original.create('~','profile',{name:'profile'}).id;
-  const team=original.create('~','team',{name:'ops',permissions:[]}).id;
-  const rules=[{node:profile,cli:{'fixture.login':{const:{reject:true}}},deny:true},
-    {node:profile,cli:'fixture.login'},{node:profile,methods:true}];
-  db.exec('DROP TRIGGER replace_migrated_methods; DROP TABLE migrated_profile_methods');
-  db.prepare('UPDATE nodes SET permissions=? WHERE id=?').run(JSON.stringify(rules),team);
-  const migrated=new Store(db);
-  migrated.profileTerminal=method=>['fixture.login','fixture.secret'].includes(method);
-  assert.equal(migrated.allows(team,profile,'fixture.login',{}),true);
-  assert.equal(migrated.allows(team,profile,'fixture.login',{reject:true}),false);
-  assert.equal(migrated.allows(team,profile,'fixture.secret',{}),false);
-  assert.equal(migrated.allows(team,profile,'fixture.status',{}),true);
-  assert.equal(migrated.get(team)!.permissions!.some(rule=>'cli' in rule),false);
-  const inspected=migrated.manage('~',team,'$.permissions.get',{}).result;
-  assert.equal(inspected.migratedProfileMethods.length,2);
-  assert.equal(inspected.migratedProfileMethods[0].deny,true);
-  assert.throws(()=>migrated.create('~','team',{name:'new',permissions:rules}),/Unsupported permission/);
-  const result=migrated.manage('~',team,'$.permissions.set',{permissions:[{node:profile,methods:'fixture.secret'}]});
-  assert.ok(result);
-  assert.equal(migrated.allows(team,profile,'fixture.secret',{}),true);
-  assert.equal(migrated.allows(team,profile,'fixture.login',{}),false);
+  const store=new Store(db);
+  const profile=store.create('~','profile',{name:'profile'}).id;
+  const rules=[{node:profile,methods:{'fixture.login':{const:{reject:true}}},deny:true},
+    {node:profile,methods:true}];
+  const team=store.create('~','team',{name:'ops',permissions:rules}).id;
+  assert.equal(store.allows(team,profile,'fixture.login',{}),true);
+  assert.equal(store.allows(team,profile,'fixture.login',{reject:true}),false);
+  assert.equal(store.allows(team,profile,'fixture.status',{}),true);
+  assert.deepEqual(store.manage('~',team,'$.permissions.get',{}).result,{permissions:rules});
+  assert.equal(store.manage('~',team,'$.permissions.set',{permissions:rules}).changed,false);
+  assert.throws(()=>store.create('~','team',{name:'old',permissions:[{node:profile,cli:true}]}),/Unsupported permission/);
 });

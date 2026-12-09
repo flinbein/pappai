@@ -1,30 +1,20 @@
 {
-  "run": {
-    "type": "process",
+  "webhook": {
+    "options": {
+      "webhookSecret": {"type": "text", "label": "Telegram webhook secret", "required": true, "secret": true}
+    },
     "settings": {
-      "command": "node",
-      "args": ["webhook.mjs"],
-      "features": {}
-    }
-  },
-  "executors": {
-    "mode": "persistent",
-    "maxRestarts": 3,
-    "idleTimeoutMs": null
-  },
-  "subscriptions": [
-    {
-      "node": ".",
-      "events": {
-        "$.lifecycle.statusChanged": {
-          "type": "object",
-          "properties": {"status": {"const": "working"}},
-          "required": ["status"]
+      "persistent": {
+        "listener": {
+          "command": "node",
+          "args": ["webhook.mjs"],
+          "autorun": true,
+          "http": true,
+          "env": {
+            "TELEGRAM_WEBHOOK_SECRET": {"from": "options", "select": "/webhookSecret"}
+          }
         }
       }
-    },
-    {"node": ".", "events": "$.node.init"},
-    {"node": ".", "events": "$.app.restarted"},
-    {"node": ".", "events": "$.app.executors.failed"}
-  ]
+    }
+  }
 }

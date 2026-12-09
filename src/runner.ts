@@ -21,10 +21,10 @@ export class ProcessRunner extends EventEmitter {
   #closing = false;
   #lost = false;
 
-  constructor(entrypoint = new URL('./runner-host.ts', import.meta.url), config = '{}', name = 'process', directory = '', inventoryFile?:string) {
+  constructor(entrypoint = new URL('./runner-host.ts', import.meta.url), name = 'process', directory = '', inventoryFile?:string) {
     super();
     this.#host = fork(entrypoint, [], {
-      env:{...process.env,PAPPAI_RUNNER_CONFIG:config,PAPPAI_RUNNER_NAME:name,PAPPAI_RUNNER_DIR:directory,
+      env:{...process.env,PAPPAI_RUNNER_CONFIG:undefined,PAPPAI_RUNNER_NAME:name,PAPPAI_RUNNER_DIR:directory,
         PAPPAI_RUNNER_NODE_INVENTORY:undefined,PAPPAI_RUNNER_NODE_INVENTORY_FILE:inventoryFile,
         PAPPAI_EXEC_ENVIRONMENT_MODULE:new URL('./exec-environment.ts',import.meta.url).href,
         PAPPAI_PATTERN_MODULE:new URL('./manifest-pattern.ts',import.meta.url).href,
@@ -35,7 +35,7 @@ export class ProcessRunner extends EventEmitter {
     this.#host.on('message', (msg: any) => {
       if (msg?.type === 'runnerReply' && typeof msg.payload?.id === 'string') {
         this.emit('adminReply:'+msg.payload.id,msg.payload);
-      } else if (['reply','exit','started','written','steered','stderr','request','appEvent','instanceExecutor','instanceSelectors','instanceCallAssign','profileMcpCatalog','profileMethods','profileRead','profileReply','runnerReady'].includes(msg?.type) && msg.payload) this.emit(msg.type, msg.payload);
+      } else if (['exit','stderr','request','appEvent','instanceStderr','instanceExecutor','instanceSelectors','instanceCallAssign','profileMcpCatalog','profileMethods','profileRead','profileReply','runnerReady'].includes(msg?.type) && msg.payload) this.emit(msg.type, msg.payload);
     });
     this.#host.once('error', error => this.#reportLoss(error.message));
     this.#host.once('disconnect', () => this.#reportLoss('IPC disconnected'));
@@ -55,7 +55,6 @@ export class ProcessRunner extends EventEmitter {
     this.#host.send(message, error => { if (error) this.#reportLoss(error.message); });
   }
 
-  dispatch(job: Assignment) { this.#send({type: 'dispatch', job}); }
   profileSend(message:object) { this.#send(message); }
   adminCall(method:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number) {
     if (this.#closing || signal?.aborted) throw Error('Runner operation cancelled');
@@ -83,13 +82,9 @@ export class ProcessRunner extends EventEmitter {
       try { this.#send({type:'runnerCall',id,method,data}); } catch { lost(); }
     });
   }
-  deliver(workerId:string,item:InputRecord) { this.#send({type:'deliver', id:workerId, item}); }
-  notify(workerId:string,notification:object) { this.#send({type:'notify',id:workerId,notification}); }
   respond(workerId:string, id:string, response:{result?:unknown;error?:unknown}) {
     this.#send({type:'response',id:workerId,requestId:id,response});
   }
-  rejectReply(id: string, message: string, workerId = id) { this.#send({type:'reject',id:workerId,callId:id,message}); }
-  stop(id: string) { this.#send({type: 'stop', id}); }
 
   close(): Promise<void> {
     if (!this.#closing) {

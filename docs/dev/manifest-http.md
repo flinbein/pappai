@@ -1,6 +1,6 @@
 # File-based manifests and the APP HTTP socket
 
-The controller stores both the source and the applied JSON in SQLite. When creating an APP it obtains the stopped APP's ID within a savepoint, reads the file using the APP's effective permissions, validates the schema and publishes the configuration. An error rolls the database back to its pre-call state. The controller treats older records containing only a manifest as inline sources. The private platform database and its backups contain secrets.
+The controller stores both the source and the applied JSON in SQLite. A file source names an absolute path to a dictionary of named configurations. When creating an APP the controller obtains its ID within a savepoint, reads the file using the APP's effective permissions, validates the schema and publishes the configuration. An error rolls the database back to its pre-call state. Local option values are stored separately from the file or inline source. The private platform database and its backups contain secrets.
 
 A restricted RPC that creates, replaces or reloads a file source must also be able to read that file in the caller's restricted filesystem view. The source may follow symlinks only when the installing caller and every restriction retain full administrator access. Subsequent watcher updates use the APP's current permissions and the source's saved symlink policy.
 

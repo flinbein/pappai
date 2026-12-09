@@ -34,7 +34,7 @@ test('mail recovery sends only to the stored address, enforces permissions and l
   await auth.close();
 });
 
-test('existing recovery attempts migrate to the address quota, and failed deliveries retain their attempt', async t => {
+test('a failed recovery delivery consumes the address quota across accounts', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   const store = new Store(db);
@@ -42,22 +42,15 @@ test('existing recovery attempts migrate to the address quota, and failed delive
   const users = ['Old', 'New'].map(name => store.create('~', 'user', {
     name, email, permissions:[{node:'.',methods:'$.user.recovery.send'}],
   }));
-  db.exec('CREATE TABLE recovery_requests(user_id TEXT NOT NULL, at INTEGER NOT NULL)');
-  db.prepare('INSERT INTO recovery_requests VALUES(?,?)').run(users[0].id,Date.now());
   let attempts = 0;
   const auth = createAuth(db, 'https://workspace.example.test', async () => {
     attempts++;
     throw new Error('test SMTP failure');
   });
-  const send = () => auth.requestMail(users[1].id, users[1].id);
-  await assert.rejects(send(), /rate limit/);
-  assert.equal(attempts, 0);
-
-  db.exec(`UPDATE recovery_address_requests SET at=at-${11*60_000}`);
-  await assert.rejects(send(), /could not be delivered/);
+  await assert.rejects(auth.requestMail(users[0].id, users[0].id), /could not be delivered/);
   assert.equal(db.prepare('SELECT count(*) AS total FROM email_tokens').get()?.total, 0);
   assert.equal(db.prepare('SELECT count(*) AS total FROM recovery_principals').get()?.total, 0);
-  await assert.rejects(send(), /rate limit/);
+  await assert.rejects(auth.requestMail(users[1].id, users[1].id), /rate limit/);
   assert.equal(attempts, 1);
   await auth.close();
 });

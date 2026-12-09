@@ -1,6 +1,6 @@
 # Upgrading stored node service contracts
 
-The service catalog changes RPC and event names in existing installations. SQLite retains stored permission rules, personal subscriptions, applied manifests and manifest sources. The controller starts normally with these records. Before deploying, run the advisory inventory from the new controller checkout with its dependencies installed. Supply the workspace database path or a consistent SQLite backup.
+The current controller starts with a fresh workspace database. To recover the configuration details you plan to recreate, run the advisory inventory against a consistent backup of the previous SQLite database. The tool reports older method and event names in saved permission rules, subscriptions and manifests.
 
 ```sh
 node src/catalog-upgrade.ts /path/to/pappai.sqlite

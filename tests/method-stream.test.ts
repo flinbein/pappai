@@ -4,6 +4,7 @@ import {promisify} from 'node:util';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {createService} from '../src/server.ts';
+import {configuredApp} from './configured-app.mjs';
 
 const exec=promisify(execFile);
 test('stream dispatcher enforces mode and input, command and assigned executor preserve binary channels', {timeout:45000}, async t=>{
@@ -18,7 +19,8 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
   const worker=`
     const {execFileSync}=require('child_process');
     const cli=(...args)=>execFileSync('pappai',args,{encoding:'utf8'});
-    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+    const socket=require('node:net').createConnection(process.env.PAPPAI_PROCESS_SOCKET);
+    require('readline').createInterface({input:socket}).on('line',line=>{
       const {id,method}=JSON.parse(line);
       if (method==='early') {cli('response',id,'return','{"early":true}');return;}
       if (method==='nested') {
@@ -37,23 +39,29 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
         cli('response',id,'exec','sh','-c','cat; printf diag >&2');
       }
     });`;
-  const app=store.create('~','app',{name:'Stream fixture',permissions:[],manifest:{
-    run:{type:'process',settings:{command:'/usr/local/bin/node',args:['-e',worker],cwd:'/tmp',features:{
+  const call=(node:string,method:string,data:any={})=>controller.call(user,{node,method,data});
+  const {id:app}=await configuredApp(call,'~',{name:'Stream fixture',permissions:[],source:{manifest:{worker:{settings:{
+    cwd:'/tmp',features:{
       rpc:feature,nested:{...feature,pipe:true},channels:{...feature,pipe:true},early:{...feature,pipe:true},queued:{...feature,pipe:true},
-      broken:{...feature,pipe:true,command:{command:{select:'/input/token',from:'parameters'}}},
-      hold:{...feature,pipe:true,command:{command:'sh',args:['-c','echo ready; exec sleep 30']}},
-      geometry:{...feature,terminal:true,command:{command:'sh',args:['-c','read value; stty size; exit 9']}},
-      binary:{...feature,schema,terminal:true,pipe:true,command:{command:'sh',args:['-c','cat; printf "%s" "$LABEL" >&2'],
-        env:{LABEL:{select:'/input/label',from:'parameters'}}}},
-    }}},executors:{mode:'persistent'}}}).id;
-  store.setStatus(app,'working');
+      broken:{...feature,pipe:true},hold:{...feature,pipe:true},geometry:{...feature,terminal:true},
+      binary:{...feature,schema,terminal:true,pipe:true},
+    },
+    persistent:{main:{command:'/usr/local/bin/node',args:['-e',worker],methods:['rpc','nested','channels','early','queued']}},
+    triggers:[
+      {method:'broken',run:{command:{select:'/input/token',from:'parameters'}},response:'stdio'},
+      {method:'hold',run:{command:'sh',args:['-c','echo ready; exec sleep 30']},response:'stdio'},
+      {method:'geometry',run:{command:'sh',args:['-c','read value; stty size; exit 9']},response:'stdio'},
+      {method:'binary',run:{command:'sh',args:['-c','cat; printf "%s" "$LABEL" >&2'],
+        env:{LABEL:{select:'/input/label',from:'parameters'}}},response:'stdio'},
+    ],
+  }}}}});
+  await call(app,'$.lifecycle.start');
   assert.equal(controller.help(user,{node:app,features:'binary'}).binary.pipe,true);
   assert.throws(()=>controller.streamFeature(user,app,'rpc',{},'pipe'),/does not support/);
   assert.throws(()=>controller.streamFeature(user,app,'binary',{},'terminal'),/schema/);
   await assert.rejects(controller.call(user,{node:app,method:'queued'}),/requires a stream/);
   if (process.env.PAPPAI_TEST_BWRAP!=='1') return;
   await service.enableAdminCli();
-  const call=(node:string,method:string,data:any={})=>controller.call(user,{node,method,data});
   const {id:generated}=await call('~','$.children.createApp',{name:'Generated commands'});
   const template={runner:'process',template:'commandMethods'};
   const {formData}=await call(generated,'$.app.manifest.template.createForm',template);
@@ -95,13 +103,14 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
     assert.match(error.stderr,/APP stream command failed/);assert.equal(error.stderr.includes(secret),false);return true;
   });
   const agentCode=`
-    const lines=require('node:readline').createInterface({input:process.stdin})[Symbol.asyncIterator]();
-    const send=msg=>process.stdout.write(JSON.stringify(msg)+'\\n');
+    const socket=require('node:net').createConnection(process.env.PAPPAI_PROCESS_SOCKET);
+    const lines=require('node:readline').createInterface({input:socket})[Symbol.asyncIterator]();
+    const send=msg=>new Promise((resolve,reject)=>socket.write(JSON.stringify(msg)+'\\n',error=>error?reject(error):resolve()));
     (async()=>{
       const job=JSON.parse((await lines.next()).value);
       let seq=0;
       const rpc=async(method,params)=>{
-        send({id:'request'+(++seq),method,params});
+        await send({id:'request'+(++seq),method,params});
         const msg=JSON.parse((await lines.next()).value);
         if(msg.error)throw Error(msg.error.message);
         return msg.result;
@@ -113,16 +122,17 @@ test('stream dispatcher enforces mode and input, command and assigned executor p
         let output='';
         while(true) {
           const frame=await rpc('stream.read',{id});
-          if ('exitCode' in frame) {send({id:job.id,result:{output,exit:frame.exitCode}});break;}
+          if ('exitCode' in frame) {await send({id:job.id,result:{output,exit:frame.exitCode}});break;}
           output+=Buffer.from(frame.data,'base64').toString();
         }
-      } catch(e) {send({id:job.id,error:e.message});}
-      process.exit(0);
+      } catch(e) {await send({id:job.id,error:e.message});}
+      socket.end();
     })();`;
-  const agent=store.create('~','app',{name:'Stream caller',permissions:[{node:app,methods:'geometry'}],manifest:{
-    run:{type:'process',settings:{command:'/usr/local/bin/node',args:['-e',agentCode],cwd:'/tmp',features:{test:feature}}},
-    executors:{mode:'oneShot'}}}).id;
-  store.setStatus(agent,'working');
+  const {id:agent}=await configuredApp(call,'~',{name:'Stream caller',permissions:[{node:app,methods:'geometry'}],source:{manifest:{worker:{settings:{
+    cwd:'/tmp',features:{test:feature},triggers:[{method:'test',run:{command:'/usr/local/bin/node',args:['-e',agentCode]},
+      input:{rpc:true},response:'rpc'}],
+  }}}}});
+  await call(agent,'$.lifecycle.start');
   const geometry=await controller.call(user,{node:agent,method:'test',data:{node:app},timeoutMs:10000});
   assert.match(geometry.output,/31 99/);
   assert.equal(geometry.exit,9);

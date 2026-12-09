@@ -169,7 +169,7 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
       }).on('error',reject).end();
     });
     assert.equal(await get(),503);
-    assert.equal((await call(id,'$.app.executors.get')).active,0);
+    assert.equal((await call(id,'$.app.executors.get')).snapshot.active,0);
     service.controller.emitSystem('~','wake',{},id);
     for (let count=0;count<80;count++) {
       if (await get()===200) break;

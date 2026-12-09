@@ -6,7 +6,7 @@ The controller stores PROFILE nodes and checks whether an APP is in scope before
 
 A PROFILE is a leaf in the workspace or TEAM tree with its own ID, name and state. It can hold independent connections for several installed runners. It has no queue or workers. Its system methods manage its lifecycle and `scope`. Ordinary method permits control who can create a profile in a TEAM or configure a particular connection. A USER working from the panel and an agent acting as its APP use the same methods.
 
-An APP stores an optional profile ID in its own settings. The manifest selects the runner through `run.type`. Copying or updating the manifest preserves the existing profile binding. At launch the runner gets access to its own connection. Each worker's session history and working state are separate from the shared connection.
+An APP stores an optional profile ID in its own settings. Select a manifest configuration and runner as a pair on the APP. Copying or updating the manifest preserves the existing profile binding. At launch the runner gets access to its own connection. Each worker's session history and working state are separate from the shared connection.
 
 ## Who can use a connection
 

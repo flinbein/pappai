@@ -57,8 +57,6 @@ A trigger can set `input.stdin` to a literal, a Pattern, or an array of literals
 
 A JSON method can return `{"stdout":"text"}`, `{"stdout":"json"}`, or respond over RPC by selecting `"rpc"` in `response`. CLI methods can use `"stdio"` to attach the client directly, or `"rpc"` to open response channels with `pappai response`. A process can obtain the call ID from an incoming RPC record or a Pattern such as `{"from":"parameters","select":"/id"}`. See [streaming methods](../terminal-cli.md#streaming-methods).
 
-The legacy manifest shape continues to use the original stdin/stdout JSONL protocol. Use the named configuration dictionary for new APPs.
-
 ## Starting the sandbox
 
 Linux process executors always use bubblewrap. A fully unrestricted APP receives writable /workspace and private /tmp. Its system directories remain read-only. A failed sandbox launch fails the assignment.
@@ -67,7 +65,7 @@ A sandboxed executor can invoke the installed `pappai` command as the APP. Use `
 
 The Linux runner builds mounts from the APP's allowed paths and exclusions. An explicit file grant requires an existing absolute path without symbolic links. The sandbox gets new `/proc` and `/dev` mounts, the APP's private directory as `/tmp`, and read-only system directories `/bin`, `/sbin`, `/lib`, `/usr` and `/etc` subject to masks. Selecting a working directory does not grant access to its contents. With network access denied, the process gets a separate network namespace.
 
-The host limits process lifetime when `maxLifetimeMs` is set. On shutdown it sends SIGINT, then SIGKILL after 10 seconds. If the host crashes, bubblewrap and the PID namespace terminate sandboxed processes. Each runner host belongs to one controller.
+The host limits process lifetime when `maxLifetimeMs` is set. Stopping an APP closes its instance and terminates its processes. If the host crashes, bubblewrap and the PID namespace terminate sandboxed processes. Each runner host belongs to one controller.
 
 ## Linux tests
 

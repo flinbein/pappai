@@ -21,28 +21,19 @@ Open **Console** in the panel menu, select **RPC**, choose `call`, switch **Para
 }
 ```
 
-Use the returned APP ID to call `$.permissions.set` with `{"permissions":[{"read":"/workspace/extract-text"}]}`. Then install its manifest:
+Use the returned APP ID to call `$.permissions.set` with `{"permissions":[{"read":"/workspace/extract-text"}]}`. Then set its manifest to the bundled file:
 
 ```json
 {
   "node": "APP_ID",
   "method": "$.app.manifest.set",
   "data": {
-    "source": {"manifest": {
-      "run": {"type":"process","settings":{
-        "cwd":"/workspace/extract-text","command":"node","args":["extract.cjs"],
-        "features":{"message.extractText":{"type":"method","description":"Trim leading and trailing whitespace","version":"1","schema":{
-          "input":{"type":"object","required":["text"],"properties":{"text":{"type":"string"}},"additionalProperties":false},
-          "output":{"type":"string"}
-        }}}
-      }},
-      "executors":{"mode":"oneShot","poolSize":1}
-    }}
+    "source": {"file": "/workspace/extract-text/manifest.json"}
   }
 }
 ```
 
-Replace `APP_ID` with the returned `id` and submit these requests through the same form.
+Replace `APP_ID` with the returned `id` and submit these requests through the same form. The file declares one named configuration, `extract`. The process runner uses a method trigger to start `extract.cjs`, passes the arguments as JSON on stdin and returns the JSON value written to stdout. [Example manifest](../examples/extract-text/manifest.json)
 
 | Operation | JSON parameters | Result |
 |---|---|---|

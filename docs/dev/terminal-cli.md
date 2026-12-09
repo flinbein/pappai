@@ -36,7 +36,7 @@ By default the child has no RPC socket. `--with-rpc` passes a separate socket re
 
 The terminal launcher pins filesystem grants by descriptor before starting bubblewrap. A read-only directory can contain a separate writable grant. A nested overlay requires a stable destination. The launcher rejects overlays beneath writable mounts and paths whose intermediate directory the enclosing caller can rename. Give writable data its own directory when a sibling must remain private.
 
-An ordinary manual WebSocket launch accepts `{argv,env?,cols?,rows?}` or the older `{command,cols?,rows?}`. The Python bridge passes the argument array directly to exec. It splits the legacy command with POSIX quoting. Environment overrides apply only to the requested program. The controller reserves names starting with `PAPPAI_`.
+An ordinary manual WebSocket launch accepts `{argv,env?,cols?,rows?}`. The Python bridge passes the argument array directly to exec. Environment overrides apply only to the requested program. The controller reserves names starting with `PAPPAI_`.
 
 A feature launch accepts `{cli:{node,method,input},cols?,rows?}`. The controller checks the caller's method grant and asks the runner to prepare the action. It pins each approved regular file by descriptor and mounts that inode read-only at `/run/pappai/cli/0`, `/run/pappai/cli/1`, and so on inside a new sandbox. An unrestricted caller's action receives the standard read-only system mounts, private `/tmp` and network access. The optional forced sandbox of an ordinary unrestricted shell also restricts its nested actions' network access. For a restricted caller, the caller's sandbox determines filesystem and network access.
 

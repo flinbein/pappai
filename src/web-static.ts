@@ -33,7 +33,7 @@ export function isWebPage(path: string) {
 
 export async function serveWeb(path: string, res: ServerResponse, releaseRoot?: string) {
   const page = isWebPage(path);
-  const sharedWorker = path === '/api/web-worker-v1.js' || path === '/api/web-worker-v2.js';
+  const sharedWorker = path === '/api/web-worker-v2.js';
   if (!page && !sharedWorker && !path.startsWith('/_web/')) return false;
   try {
     if (page || sharedWorker) {
@@ -52,10 +52,9 @@ export async function serveWeb(path: string, res: ServerResponse, releaseRoot?: 
           .end(`import "/_web/${version}/assets/shared-worker.js";\n`);
         return true;
       }
-      // Older releases ship a standalone terminal under this entry name.
       const standaloneConsole = path === '/console' || path === '/rpc';
-      const entry = path === '/terminal' ? 'terminal.html' : standaloneConsole ? 'console.html' : 'index.html';
-      const html = await readOptional(join(dist, entry)) ?? (standaloneConsole ? await readFile(join(dist, 'index.html')) : await readFile(join(dist, entry)));
+      const consoleHtml = standaloneConsole ? await readOptional(join(dist, 'console.html')) : undefined;
+      const html = consoleHtml ?? await readFile(join(dist, 'index.html'));
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
       return true;
     }

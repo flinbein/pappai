@@ -6,7 +6,6 @@ import os
 import pty
 import re
 import select
-import shlex
 import signal
 import stat
 import struct
@@ -46,8 +45,6 @@ def run():
         if launch.get('verifyMounts'):
             verify_mounts(launch['verifyMounts'])
         argv = launch.get('argv')
-        if argv is None:
-            argv = shlex.split(launch['command'])
         if not argv:
             raise ValueError('Terminal command is empty')
     except (OSError, ValueError) as exc:
@@ -68,7 +65,10 @@ def run():
     errors, report = os.pipe2(os.O_CLOEXEC)
     signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
     use_pty = launch.get('tty', True)
+    split_stderr = use_pty and launch.get('splitStderr', False)
     if use_pty:
+        if split_stderr:
+            stderr, child_error = pty.openpty()
         pid, master = pty.fork()
     else:
         child_input, sink = os.pipe()
@@ -80,7 +80,13 @@ def run():
         try:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
             if use_pty:
-                fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+                size = struct.pack('HHHH', rows, cols, 0, 0)
+                fcntl.ioctl(0, termios.TIOCSWINSZ, size)
+                if split_stderr:
+                    os.close(stderr)
+                    fcntl.ioctl(child_error, termios.TIOCSWINSZ, size)
+                    os.dup2(child_error, 2)
+                    os.close(child_error)
             else:
                 os.setsid()
                 for source, target in [(child_input, 0), (child_output, 1), (child_error, 2)]:
@@ -92,6 +98,9 @@ def run():
     os.close(report)
     if use_pty:
         sink, streams = master, {master: 1}
+        if split_stderr:
+            os.close(child_error)
+            streams[stderr] = 2
     else:
         for fd in (child_input, child_output, child_error):
             os.close(fd)
@@ -147,6 +156,8 @@ def run():
                         if len(data) == 4:
                             data += bytes(4)
                         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack('HHHH', *struct.unpack('!HHHH', data)))
+                        if split_stderr and stderr in streams:
+                            fcntl.ioctl(stderr, termios.TIOCSWINSZ, struct.pack('HHHH', *struct.unpack('!HHHH', data)))
                     elif not use_pty and kind == 3 and size == 0:
                         eof = True
                     elif kind != 2 or not use_pty:

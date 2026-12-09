@@ -1,3 +1,4 @@
+import {configuredApp} from './configured-app.mjs';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -21,20 +22,24 @@ test('local MCP inherits socket permissions, mounted files and connection-owned 
   const {store,controller}=service;
   const user=store.ensureAdmin('mcp@fixture.test').id;
   const receiver=`
-    const lines=require('node:readline').createInterface({input:process.stdin})[Symbol.asyncIterator]();
-    const send=msg=>process.stdout.write(JSON.stringify(msg)+'\\n');
+    const socket=require('node:net').createConnection(process.env.PAPPAI_PROCESS_SOCKET);
+    const lines=require('node:readline').createInterface({input:socket})[Symbol.asyncIterator]();
+    const send=msg=>socket.write(JSON.stringify(msg)+'\\n');
     (async()=>{
       const job=JSON.parse((await lines.next()).value);
       send({id:'copy',method:'files.copy',params:{callId:job.id,from:{caller:'/tmp/mcp-source'},to:{self:'/tmp/mcp-result'}}});
       const reply=JSON.parse((await lines.next()).value);
-      if(reply.error) send({id:job.id,error:{message:reply.error.message+' (record id '+job.id+')'}});
-      else send({id:job.id,result:require('node:fs').readFileSync('/tmp/mcp-result','utf8')});
-      process.exit(0);
+      const response=reply.error
+        ? {id:job.id,error:{message:reply.error.message+' (record id '+job.id+')'}}
+        : {id:job.id,result:require('node:fs').readFileSync('/tmp/mcp-result','utf8')};
+      socket.end(JSON.stringify(response)+'\\n',()=>process.exit(0));
     })();`;
-  const app=store.create('~','app',{name:'MCP receiver',permissions:[],manifest:{
-    executors:{mode:'oneShot'},run:{type:'process',settings:{cwd:'/tmp',command:'node',args:['-e',receiver],
-      features:{read:{type:'method',version:'1',description:'Read the delegated test file.'}}}}}}).id;
-  store.setStatus(app,'working');
+  const invoke=(node:string,method:string,data:unknown={})=>controller.call(user,{node,method,data});
+  const {id:app}=await configuredApp(invoke,'~',{name:'MCP receiver',permissions:[],source:{manifest:{
+    main:{settings:{cwd:'/tmp',features:{read:{type:'method',version:'1',description:'Read the delegated test file.'}},
+      triggers:[{method:'read',run:{command:'node',args:['-e',receiver]},input:{rpc:true},response:'rpc'}]}},
+  }}});
+  await invoke(app,'$.lifecycle.start');
   async function connect(args:string[]) {
     const client=new Client({name:'Local test',version:'1'});clients.push(client);
     await client.connect(new StdioClientTransport({command:'/usr/local/bin/pappai',args,stderr:'pipe'}));
@@ -55,7 +60,7 @@ test('local MCP inherits socket permissions, mounted files and connection-owned 
     mcpTools.map(t=>[t.name,t.description,t.inputSchema]));
   await assert.rejects(call(first,'me',{asNode:user}),/Invalid tool arguments/);
   const bounds=store.create('~','team',{name:'MCP bound',permissions:null}).id;
-  const granted=JSON.stringify([{node:app,methods:['read','$.app.executors.stderr']}]);
+  const granted=JSON.stringify([{node:app,methods:['read','$.app.stderr']}]);
   const nested=await connect(['-u',user,'-r',bounds,'--with-rpc','run','sh','-ec',
     'printf private > /tmp/mcp-source; exec pappai mcp --permissions "$1"', 'sh',granted]);
   assert.equal((await call(nested,'me')).id,user);
@@ -68,7 +73,7 @@ test('local MCP inherits socket permissions, mounted files and connection-owned 
   const receivedId=/\(record id ([^)]+)\)$/.exec(deniedText)?.[1];
   assert.ok(receivedId);
   assert.deepEqual(denied.structuredContent,{callId:receivedId,message:deniedText});
-  const streams=(client:Client)=>call(client,'stream_open',{node:app,method:'$.app.executors.stderr',mode:'pipe'});
+  const streams=(client:Client)=>call(client,'stream_open',{node:app,method:'$.app.stderr',mode:'pipe'});
   const handle=await streams(first);
   await assert.rejects(call(second,'stream_read',handle),/Unknown stream/);
   const blocked=assert.rejects(call(first,'stream_read',handle));

@@ -1,6 +1,6 @@
 import {document, event, method} from './feature.ts';
 import {array, boolean, either, empty, id, nil, nodeName, object,
-  manifestSchemaInput, manifestSchemaOutput, runnerName, schemaValue, string} from './schema.ts';
+  runnerName, schemaValue, string} from './schema.ts';
 
 const created = object({id});
 const child = {name: nodeName};
@@ -14,8 +14,7 @@ export const children = {
   '$.children.createTeam': method('Create a working team under this parent.',
     'The team starts working with the default delegation rules. Configure its permissions after creation.',object(child),created),
   '$.children.createUser': method('Create a stopped user.', 'Supply a name and optionally a recovery email address. Configure permissions and start the user to allow sign-in.',object({...child,email:string},['name']),created),
-  '$.children.createApp': method('Create a stopped APP.', 'To prepare a manifest before creation, call $.children.appManifestSchema on this parent. Configure the new APP with $.app.manifest.set and its permissions before starting it.',object(child),created),
-  '$.children.appManifestSchema': method('Read a runner manifest schema before creating an APP.', 'Supply the installed runner name. Returns the same schema and authoring instructions as $.app.manifest.getSchema on an APP.',manifestSchemaInput,manifestSchemaOutput),
+  '$.children.createApp': method('Create a stopped APP.', 'Call $.app.manifest.getSettingsSchema on the new APP for the runner settings schema. Configure the APP before starting it.',object(child),created),
   '$.children.createProfile': method('Create a stopped profile.', 'Configure its scope and permissions after creation.',object(child),created),
   '$.children.move': method('Move a node within this structural branch.', 'Call on the common ancestor. A membership must move to a TEAM. Other supported nodes can move to a TEAM or the workspace. CLIENT nodes move with their owning USER.',object({source:id,target:id}),empty),
   '$.children.clone': method('Copy an APP, TEAM, PROFILE, USER or membership within this structural branch.', 'Call on the common ancestor and supply a target TEAM. Copied nodes with a lifecycle start stopped. A copied USER keeps its email and gets its own identity. The result identifies the copy root.',object({source:id,target:id}),created),
@@ -29,7 +28,7 @@ export const createMembership = {
 
 const registration = object({
   name: runnerName, entrypoint: either(string, nil), previousEntrypoint: either(string, nil),
-  enabled: boolean, available: boolean, runConfigurationSchema:schemaValue, settingsSchema: schemaValue,
+  enabled: boolean, available: boolean, runConfigurationSchema:schemaValue,
   source: object({type: {enum: ['git', 'npm']}, spec: string, ref: string}, ['type', 'spec']),
 }, ['name', 'entrypoint', 'previousEntrypoint', 'enabled', 'available']);
 const installation = object({name: runnerName});

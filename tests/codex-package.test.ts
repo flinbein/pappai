@@ -167,7 +167,23 @@ test('installed Codex package imports an authorized profile and handles typed wo
     await rm(source,{recursive:true,force:true});
   });
   const admin=service.store.ensureAdmin('operator@example.test');
-  const call=(node:string,method:string,data:unknown={})=>service.controller.call(admin.id,{node,method,data,timeoutMs:30000});
+  const call=async (node:string,method:string,data:unknown={})=>{
+    try { return await service.controller.call(admin.id,{node,method,data,timeoutMs:30000}); }
+    catch (error) { throw Error(`${method}: ${(error as Error).message}`,{cause:error}); }
+  };
+  const sessionCall=(app:string,method:string,data:object={})=>call(app,'agent.session.'+method,{session:'main',...data});
+  const waitFor=async <T>(read:()=>Promise<T>,ready:(value:T)=>boolean)=>{
+    for (let attempt=0;attempt<400;attempt++) {
+      const value=await read();
+      if (ready(value)) return value;
+      await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    throw Error('Timed out waiting for the Codex fixture');
+  };
+  const executeFeature=(description:string,input?:unknown)=>({type:'method',description,version:'1',
+    schema:{...(input!==undefined && {input}),output:{type:'integer'}}});
+  const waitIdle=(app:string)=>waitFor(()=>call(app,'$.app.executors.get'),({snapshot})=>
+    snapshot?.active===0 && snapshot?.slots?.busy===0 && snapshot?.queue?.pending===0);
   const profilesDir=join(root,'profiles');
   await mkdir(profilesDir,{mode:0o700});
   const config={codexExecutablePath:process.env.PAPPAI_TEST_CODEX_CLI,profilesDir,stateDir:join(root,'state'),
@@ -179,33 +195,46 @@ test('installed Codex package imports an authorized profile and handles typed wo
   await call('~','$.runners.add',{name:'codex',entrypoint});
   const {id:profile}=await call('~','$.children.createProfile',{name:'test profile'});
   assert.deepEqual(await call(profile,'codex.setup',{authFile}),{configured:true});
-  for (const mode of ['oneShot','persistent']) {
-    const {id:app}=await configuredApp(call,'~',{name:mode,profile,permissions:[],source:{manifest:{
-      executors:{mode},run:{type:'codex',settings:{cwd:'/tmp',model:'gpt-5.4',features:{
-        'agent.execute':{type:'method',description:'Count turns',version:'1',schema:{output:{type:'integer'}}},
-        ...(mode==='persistent' && {
-          'agent.getHistory':{type:'method',description:'Read conversation messages',version:'1'},
-          'agent.interrupt':{type:'method',description:'Interrupt the running turn',version:'1'},
-        })}}}}}});
-    await call(profile,'$.profile.scope.set',{scope:[app]});
-    await call(profile,'$.lifecycle.start');
-    await call(app,'$.lifecycle.start');
-    assert.equal(await call(app,'agent.execute',{input:'first '+mode}),turns.length);
-    if (mode==='persistent') {
-      persistentApp=app;
-      await call(app,'$.app.restart');
-      assert.equal(await call(app,'agent.execute',{input:'continue'}),3);
-      assert.ok(turns[2].includes('first persistent'));
-      assert.ok(!turns[2].includes('first oneShot'));
-      const {messages}=await call(app,'agent.getHistory');
-      assert.ok(messages.some((item:{role:string,text:string})=>item.role==='event' && item.text.includes('first persistent')));
-      assert.ok(messages.some((item:{role:string,text:string})=>item.role==='assistant' && item.text.includes('"result":2')));
-    }
-  }
-  assert.equal(turns.length,3);
   const createApp = (name:string,permissions:unknown[])=>configuredApp(call,'~',{name,profile,permissions,source:{manifest:{
-    executors:{mode:'oneShot'},run:{type:'codex',settings:{cwd:'/tmp',model:'gpt-5.4',features:{
-      execute:{type:'method',description:'Check visible workspace state',version:'1',schema:{output:{type:'integer'}}}}}}}}});
+    main:{settings:{model:'gpt-5.4',cwd:'/tmp',features:{execute:executeFeature('Execute a request')},
+      triggers:[{method:'execute',run:{}}]}},
+  }}});
+  const {id:oneShot}=await createApp('one-shot',[]);
+  const {schema}=await call(oneShot,'$.app.manifest.getSettingsSchema',{runner:'codex'});
+  assert.ok(schema.properties.triggers);
+  assert.equal(schema.properties.settings,undefined);
+  const oneShotContract=service.controller.help(admin.id,{node:oneShot,features:true,schema:true});
+  assert.ok(oneShotContract['$.app.stderr']?.pipe);
+  assert.ok(oneShotContract['$.app.manifest.getSettingsSchema']);
+  assert.equal(oneShotContract['$.app.manifest.getSchema'],undefined);
+  assert.equal(oneShotContract['$.app.executors.stderr'],undefined);
+  assert.deepEqual(await call(oneShot,'$.app.executors.get'),{snapshot:null});
+  await call(profile,'$.profile.scope.set',{scope:[oneShot]});
+  await call(profile,'$.lifecycle.start');
+  await call(oneShot,'$.lifecycle.start');
+  assert.deepEqual(await call(oneShot,'$.app.executors.get'),{
+    snapshot:{active:0,slots:{busy:0,limit:10},queue:{pending:0,limit:100},restarting:false},
+  });
+  assert.equal(await call(oneShot,'execute',{input:'first oneShot'}),1);
+  const persistent=await configuredApp(call,'~',{name:'persistent',profile,permissions:[],source:{manifest:{
+    main:{settings:{model:'gpt-5.4',cwd:'/tmp',maxConcurrentTurns:10}},
+  }}});
+  persistentApp=persistent.id;
+  await call(profile,'$.profile.scope.set',{scope:[persistentApp]});
+  await call(persistentApp,'$.lifecycle.start');
+  await sessionCall(persistentApp,'sendMessage',{input:'first persistent'});
+  await waitIdle(persistentApp);
+  const initialHistory=await sessionCall(persistentApp,'getHistory');
+  assert.ok(initialHistory.messages.some(item=>item.role==='assistant' && item.text.includes('"result":2')));
+  await call(persistentApp,'$.app.restart');
+  await sessionCall(persistentApp,'sendMessage',{input:'continue'});
+  await waitIdle(persistentApp);
+  const {messages}=await sessionCall(persistentApp,'getHistory');
+  assert.ok(messages.some(item=>item.role==='assistant' && item.text.includes('"result":3')));
+  assert.ok(messages.some(item=>item.role==='user' && item.text.includes('first persistent')));
+  assert.ok(turns[2].includes('first persistent'));
+  assert.ok(!turns[2].includes('first oneShot'));
+  assert.equal(turns.length,3);
   toolTarget=(await createApp('inspectee',[])).id;
   const {id:inspector}=await createApp('inspector',[{node:toolTarget,methods:'$.lifecycle.get',discover:true}]);
   await call(profile,'$.profile.scope.set',{scope:[inspector]});
@@ -219,43 +248,45 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.ok(workspaceResults.get('workspace_4')?.includes(inspector));
   await call(profile,'$.profile.scope.set',{scope:[persistentApp]});
   await call(persistentApp,'$.lifecycle.start');
-  const interrupted=assert.rejects(call(persistentApp,'agent.execute',{input:'HOLD-UNTIL-INTERRUPTED'}),/interrupted/);
+  assert.equal((await sessionCall(persistentApp,'sendMessage',{input:'HOLD-UNTIL-INTERRUPTED'})).accepted,true);
   await waitingForInterrupt.promise;
-  assert.deepEqual(await call(persistentApp,'agent.interrupt'),{interrupted:true});
-  await interrupted;
+  assert.deepEqual(await sessionCall(persistentApp,'interrupt'),{interrupted:true});
+  await waitFor(()=>sessionCall(persistentApp,'status.get'),result=>result.status==='idle');
   assert.equal(turns.length,6);
   const named = async (name:string, variant:unknown) => {
     const {id} = await configuredApp(call,'~',{name,profile,permissions:[{write:work}],
-      source:{manifest:{run:{asAgent:variant}}}});
+      source:{manifest:{asAgent:variant}}});
+    await call(id,'$.app.runnerConfiguration.set',{configuration:'asAgent',runner:'codex'});
     await call(profile,'$.profile.scope.set',{scope:[id]});
     await call(id,'$.lifecycle.start');
     return id;
   };
-  const namedShot = await named('named method',{executors:{mode:'oneShot'},settings:{model:'gpt-5.4',methods:{
-    classify:{cwd:work,inputSchema:{type:'string'},outputSchema:{type:'integer'},instructions:'Classify the supplied string.'},
-  }}});
+  const namedShot = await named('named method',{settings:{model:'gpt-5.4',cwd:work,
+    features:{classify:executeFeature('Classify the supplied string.',{type:'string'})},
+    triggers:[{method:'classify',run:{instructions:'Classify the supplied string.'}}],
+  }});
   assert.equal(await call(namedShot,'classify','NAMED-INPUT'),7);
   const userInputs=JSON.parse(turns[6]).filter((item:any)=>item.role==='user')
     .flatMap((item:any)=>item.content).map((item:any)=>item.text);
-  assert.ok(userInputs.includes(JSON.stringify('NAMED-INPUT')));
+  assert.ok(userInputs.some((part:string)=>part?.includes('"data":"NAMED-INPUT"') && part.includes('"method":"classify"')));
   assert.ok(turns[6].includes('PROJECT-INSTRUCTION-MARKER'));
-  assert.ok(!userInputs.some((text:string)=>text?.includes('"method":"classify"')));
 
-  const namedSession = await named('named session',{executors:{mode:'persistent'},settings:{model:'gpt-5.4',cwd:'/tmp'}});
+  const namedSession = await named('named session',{settings:{model:'gpt-5.4',cwd:'/tmp'}});
   const sessionCreated=Promise.withResolvers<any>();
   const stopWatchingSession=service.controller.connectUser(admin.id,item=>{
     if (item.from===namedSession && item.event==='agent.session.updated') sessionCreated.resolve(item.data);
     return true;
   });
-  const sent=await call(namedSession,'agent.sendMessage',{input:'NAMED-SESSION-MESSAGE'});
+  const sent=await sessionCall(namedSession,'sendMessage',{input:'NAMED-SESSION-MESSAGE'});
   try {
     await firstSessionRequest.promise;
-    const {previous,current}=await sessionCreated.promise;
+    const {previous,current,session}=await sessionCreated.promise;
+    assert.equal(session,'main');
     assert.equal(previous,null);
     assert.ok(Date.parse(current.startedAt)>0);
     assert.equal(current.sizeBytes,null);
-    assert.deepEqual(await call(namedSession,'agent.session.get'),current);
-    assert.equal((await call(namedSession,'agent.status.get')).status,'working');
+    assert.deepEqual(await sessionCall(namedSession,'get'),current);
+    assert.equal((await sessionCall(namedSession,'status.get')).status,'working');
   } finally {
     stopWatchingSession();
     releaseFirstSessionResponse.resolve();
@@ -264,29 +295,29 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.equal(typeof sent.messageId,'string');
   let replies;
   for (let i=0;i<400;i++) {
-    const history=await call(namedSession,'agent.getHistory');
+    const history=await sessionCall(namedSession,'getHistory');
     if (history.messages.some((m:any)=>m.role==='assistant')) {
       const message=history.messages.find((m:any)=>m.id===sent.messageId);
       assert.equal(message.role,'user');
       assert.equal(message.sender,admin.id);
       assert.equal(message.text,'NAMED-SESSION-MESSAGE');
-      replies=await call(namedSession,'agent.getHistory',{after:sent.messageId});
+      replies=await sessionCall(namedSession,'getHistory',{after:sent.messageId});
       break;
     }
     await new Promise(resolve=>setTimeout(resolve,50));
   }
   assert.equal(replies?.messages[0]?.role,'assistant');
-  const previous=await call(namedSession,'agent.getHistory',{before:replies.messages[0].id,limit:1});
+  const previous=await sessionCall(namedSession,'getHistory',{before:replies.messages[0].id,limit:1});
   assert.equal(previous.messages[0]?.id,sent.messageId);
-  let firstSession=await call(namedSession,'agent.session.get');
+  let firstSession=await sessionCall(namedSession,'get');
   for (let i=0;i<200 && !(firstSession?.sizeBytes>0);i++) {
     await new Promise(resolve=>setTimeout(resolve,25));
-    firstSession=await call(namedSession,'agent.session.get');
+    firstSession=await sessionCall(namedSession,'get');
   }
   assert.equal(typeof firstSession?.sessionId,'string');
   assert.ok(firstSession.sizeBytes>0);
   assert.ok(Date.parse(firstSession.startedAt)>0);
-  assert.equal(service.controller.help(admin.id,{node:namedShot,features:'agent.model.get'})['agent.model.get'],undefined);
+  assert.equal(service.controller.help(admin.id,{node:namedShot,features:'agent.model.get'})['agent.model.get'].type,'method');
   assert.deepEqual(await call(namedSession,'agent.model.get'),{model:'gpt-5.4',effort:null});
   const {models}=await call(namedSession,'agent.model.list');
   const choice=models.find(candidate=>candidate.id==='gpt-6.2-sol');
@@ -298,42 +329,42 @@ test('installed Codex package imports an authorized profile and handles typed wo
     return true;
   });
   t.after(disconnect);
-  await call(namedSession,'agent.sendMessage',{input:'HOLD-MODEL-CHANGE'});
+  await sessionCall(namedSession,'sendMessage',{input:'HOLD-MODEL-CHANGE'});
   await heldModelRequest.promise;
   try {
     assert.equal(modelRequests.at(-1)?.model,'gpt-5.4');
     assert.deepEqual(await call(namedSession,'agent.model.set',pair),pair);
     await assert.rejects(call(namedSession,'agent.model.set',{effort:'unsupported'}),/effort/i);
     assert.deepEqual(await call(namedSession,'agent.model.get'),pair);
-    const steered=await call(namedSession,'agent.sendMessage',{input:'STEER-OLD-MODEL'});
-    for (let i=0;i<120 && !(await call(namedSession,'agent.getHistory')).messages.some(m=>m.id===steered.messageId);i++)
+    const steered=await sessionCall(namedSession,'sendMessage',{input:'STEER-OLD-MODEL'});
+    for (let i=0;i<120 && !(await sessionCall(namedSession,'getHistory')).messages.some(m=>m.id===steered.messageId);i++)
       await new Promise(resolve=>setTimeout(resolve,25));
-    assert.ok((await call(namedSession,'agent.getHistory')).messages.some(m=>m.id===steered.messageId));
+    assert.ok((await sessionCall(namedSession,'getHistory')).messages.some(m=>m.id===steered.messageId));
   } finally { releaseModelResponse.resolve(); }
   assert.deepEqual(updates,[{previous:{model:'gpt-5.4',effort:null},current:pair,changed:['model','effort']}]);
-  for (let i=0;i<200 && (await call(namedSession,'agent.status.get')).status!=='idle';i++)
+  for (let i=0;i<200 && (await sessionCall(namedSession,'status.get')).status!=='idle';i++)
     await new Promise(resolve=>setTimeout(resolve,25));
   const marker='NEW-MODEL-TURN-'+firstSession.sessionId;
-  await call(namedSession,'agent.sendMessage',{input:marker});
+  await sessionCall(namedSession,'sendMessage',{input:marker});
   for (let i=0;i<200 && !modelRequests.some(turn=>turn.input.includes(marker));i++)
     await new Promise(resolve=>setTimeout(resolve,25));
   const newTurn=modelRequests.find(turn=>turn.input.includes(marker));
   assert.equal(newTurn?.model,pair.model);
   assert.equal(newTurn?.effort,pair.effort);
-  assert.equal((await call(namedSession,'agent.session.get'))?.sessionId,firstSession.sessionId);
-  assert.deepEqual(await call(namedSession,'agent.session.clear'),{accepted:true});
-  for (let i=0;i<200 && await call(namedSession,'agent.session.get');i++)
+  assert.equal((await sessionCall(namedSession,'get'))?.sessionId,firstSession.sessionId);
+  assert.deepEqual(await sessionCall(namedSession,'clear'),{accepted:true});
+  for (let i=0;i<200 && await sessionCall(namedSession,'get');i++)
     await new Promise(resolve=>setTimeout(resolve,25));
-  assert.equal(await call(namedSession,'agent.session.get'),null);
+  assert.equal(await sessionCall(namedSession,'get'),null);
   assert.deepEqual(await call(namedSession,'agent.model.get'),pair);
-  assert.deepEqual((await call(namedSession,'agent.getHistory')).messages,[]);
-  const replacement=await call(namedSession,'agent.sendMessage',{input:'AFTER-SESSION-CLEAR'});
-  for (let i=0;i<400 && !(await call(namedSession,'agent.getHistory')).messages.some(m=>m.role==='assistant');i++)
+  assert.deepEqual((await sessionCall(namedSession,'getHistory')).messages,[]);
+  const replacement=await sessionCall(namedSession,'sendMessage',{input:'AFTER-SESSION-CLEAR'});
+  for (let i=0;i<400 && !(await sessionCall(namedSession,'getHistory')).messages.some(m=>m.role==='assistant');i++)
     await new Promise(resolve=>setTimeout(resolve,25));
-  const nextSession=await call(namedSession,'agent.session.get');
+  const nextSession=await sessionCall(namedSession,'get');
   assert.notEqual(nextSession?.sessionId,firstSession.sessionId);
-  assert.ok((await call(namedSession,'agent.getHistory')).messages.some(m=>m.id===replacement.messageId));
-  for (const [app,method,data] of [[namedSession,'agent.sendMessage',{input:'VERIFY-APP-SHELL'}],
+  assert.ok((await sessionCall(namedSession,'getHistory')).messages.some(m=>m.id===replacement.messageId));
+  for (const [app,method,data] of [[namedSession,'agent.session.sendMessage',{session:'main',input:'VERIFY-APP-SHELL'}],
     [namedShot,'classify','VERIFY-APP-SHELL']] as const) {
     workspaceResults.delete('shell-probe');
     await call(profile,'$.profile.scope.set',{scope:[app]});
@@ -345,12 +376,13 @@ test('installed Codex package imports an authorized profile and handles typed wo
   }
   const lock=join(work,'active.lock');
   const {id:target}=await configuredApp(call,'~',{name:'stream destination',permissions:[{write:work}],source:{manifest:{
-    executors:{mode:'oneShot'},run:{type:'process',settings:{command:'/bin/true',cwd:'/tmp',features:{
-      greet:{type:'method',version:'1',description:'Print a greeting',terminal:true,pipe:true,
-        command:{command:'/bin/sh',cwd:work,args:['-c','echo invoked >>greet-count; if test -t 0; then read value; test "$value" = finish && echo stream-ok; else cat; echo diag >&2; fi; exit 7']}},
-      hold:{type:'method',version:'1',description:'Hold a lock until stopped',terminal:true,
-        command:{command:'python3',args:['-c','import sys,fcntl,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); print("locked",flush=True); time.sleep(120)',lock]}},
-    }}},
+    main:{settings:{cwd:work,features:{
+      greet:{type:'method',version:'1',description:'Print a greeting',terminal:true,pipe:true},
+      hold:{type:'method',version:'1',description:'Hold a lock until stopped',terminal:true},
+    },triggers:[
+      {method:'greet',response:'stdio',run:{command:'/bin/sh',args:['-c','echo invoked >>greet-count; if test -t 0; then read value; test "$value" = finish && echo stream-ok; else cat; echo diag >&2; fi; exit 7']}},
+      {method:'hold',response:'stdio',run:{command:'python3',args:['-c','import sys,fcntl,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); print("locked",flush=True); time.sleep(120)',lock]}},
+    ]}},
   }}});
   streamTarget=target;
   await call(target,'$.lifecycle.start');
@@ -377,9 +409,10 @@ test('installed Codex package imports an authorized profile and handles typed wo
   await writeFile(join(work,'pixel.png'),Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAALSURBVBhXY2BABwAAEgABp3qZbgAAAABJRU5ErkJggg==','base64'));
   await mkdir(join(work,'.agents/skills/probe-skill'),{recursive:true});
   await writeFile(join(work,'.agents/skills/probe-skill/SKILL.md'),'---\nname: probe-skill\ndescription: Project-specific fixture skill.\n---\n');
-  const fileApp=await named('native tools',{executors:{mode:'oneShot'},settings:{model:'gpt-6.2-sol',methods:{
-    files:{cwd:work,imagegen:true},noImages:{cwd:work},
-  }}});
+  const fileApp=await named('native tools',{settings:{model:'gpt-6.2-sol',cwd:work,features:{
+    files:executeFeature('Inspect workspace files'),noImages:executeFeature('Inspect tools without images'),
+  },triggers:[{method:'files',run:{imagegen:true}},{method:'noImages',run:{}}],
+  }});
   fileProbe=true;
   await call(fileApp,'files',{});
   assert.equal(await readFile(join(work,'patch.txt'),'utf8'),'changed\n');
@@ -425,10 +458,10 @@ test('installed Codex package imports an authorized profile and handles typed wo
     asAgent:{settings:{model:'gpt-5.4',cwd:'/tmp'}},
   }}});
   await call(namedSession,'$.lifecycle.start');
-  assert.deepEqual(await call(namedSession,'agent.session.list'),{sessions:['default']});
-  const migrated=await call(namedSession,'agent.session.get',{session:'default'});
-  assert.equal(migrated.sessionId,nextSession.sessionId);
-  const migratedHistory=await call(namedSession,'agent.session.getHistory',{session:'default'});
-  assert.ok(migratedHistory.messages.some(item=>item.id===replacement.messageId));
+  assert.deepEqual(await call(namedSession,'agent.session.list'),{sessions:['main']});
+  assert.equal(await call(namedSession,'agent.session.get',{session:'default'}),null);
+  assert.equal((await sessionCall(namedSession,'get')).sessionId,nextSession.sessionId);
+  const restoredHistory=await sessionCall(namedSession,'getHistory');
+  assert.ok(restoredHistory.messages.some(item=>item.id===replacement.messageId));
   assert.deepEqual(await call(profile,'codex.remove'),{configured:false});
 });

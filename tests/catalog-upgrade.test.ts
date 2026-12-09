@@ -38,8 +38,12 @@ test('read-only inventory checks applied, personal, inline and file override fil
   const manifest={subscriptions:[{events:'$.app.executor.failed'}]};
   const external=store.create('~','app',{name:'private-app',manifest}).id;
   const inline=store.create('~','app',{name:'another-private-app',manifest:{}}).id;
-  store.setSubscriptions(external,[{id:'private-id',enabled:false,events:{'$.node.**':'*'},deny:true}]);
-  db.exec('CREATE TABLE manifest_sources(appId TEXT PRIMARY KEY, source TEXT NOT NULL)');
+  db.exec(`
+    CREATE TABLE personal_subscriptions(node TEXT PRIMARY KEY, rules TEXT NOT NULL);
+    CREATE TABLE manifest_sources(appId TEXT PRIMARY KEY, source TEXT NOT NULL);
+  `);
+  db.prepare('INSERT INTO personal_subscriptions VALUES(?,?)')
+    .run(external,JSON.stringify([{id:'private-id',enabled:false,events:{'$.node.**':'*'},deny:true}]));
   const source=db.prepare('INSERT INTO manifest_sources VALUES(?,?)');
   source.run(external,JSON.stringify({file:'/private-package/manifest.json',override:{subscriptions:[{events:true}]}}));
   source.run(inline,JSON.stringify({manifest:{subscriptions:[{events:{'$.subscriptions.changed':true}}]}}));

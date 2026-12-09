@@ -50,26 +50,7 @@ const subscriptionFields = {
   canEvict: boolean, deny: boolean,
 };
 export const subscriptions = {...array(object({id: ruleId, ...subscriptionFields}, ['id'])), maxItems: 512};
-const manifestSubscriptions = {...array(object(subscriptionFields, [])), maxItems: 512};
-const duration = {type: 'integer', minimum: 1, maximum: 2147483647};
-const executorOptions = {
-  poolSize: {type: 'integer', minimum: 1, maximum: 20}, maxLifetimeMs: duration,
-  idleTimeoutMs: either(duration, nil), maxRestarts: {type: 'integer', minimum: 0, maximum: 10},
-};
-const mode = {enum: ['oneShot', 'persistent']};
-const legacyManifest = object({
-  run: object({type: runnerName, settings: {type: 'object', description: 'Settings and application features declared by this runner.'}}),
-  executors: object({mode, ...executorOptions}, ['mode']),
-  subscriptions: manifestSubscriptions,
-}, ['run', 'executors']);
-export const manifest = either(legacyManifest,namedManifestSchema);
-const environment = {
-  type: 'object', additionalProperties: either(string, nil, object({secret: either(string, {const: true})})),
-};
-const override = object({
-  run: object({settings: object({cwd: string, env: environment}, [])}, []),
-  executors: object(executorOptions, []), subscriptions: manifestSubscriptions,
-}, []);
+export const manifest = namedManifestSchema;
 const templateOrigin = object({runner:runnerName,template:{type:'string',pattern:'^[A-Za-z0-9_.-]{1,128}$'}});
 const inlineSource = {...object({
   manifest,
@@ -80,9 +61,8 @@ const fileSource = {...object({
   file:{...id,pattern:sep==='\\' ? '^(?:[/\\\\]|[A-Za-z]:[/\\\\])' : '^/',
     not:{pattern:'(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$)|\\u0000'},
     description:'Absolute manifest file path readable by the APP. Parent path segments are forbidden.'},
-  override:{...override,description:'Overrides for legacy single-run manifests only. Named configurations use APP options.'},
 },['file']),title:'Manifest file'};
 export const source = either(inlineSource,fileSource);
 export const manifestSchemaInput = object({runner:{...runnerName,description:'Installed runner name, such as process or codex.'}});
-export const manifestSchemaOutput = object({runner:runnerName,format:{enum:['dictionary','legacyRun']},
-  schema:{type:'object',description:'Standalone JSON Schema for one configuration entry.'},doc:string});
+export const manifestSchemaOutput = object({runner:runnerName,format:{const:'dictionary'},
+  schema:{type:'object',description:'Standalone JSON Schema for the settings of one configuration.'},doc:string});

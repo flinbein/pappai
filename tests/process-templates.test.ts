@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { once } from 'node:events';
-import { ProcessRunner } from '../src/runner.ts';
 import { generateProcessTemplate as generate, processTemplateForm as form } from '../src/process-templates.ts';
 
 test('event handler validates its trigger, preserves other configurations and restores secret references',()=>{
@@ -59,14 +57,4 @@ test('persistent process autorun starts the worker without adding an event rule'
   assert.equal(manifest.persistentProcess.settings.triggers,undefined);
   assert.equal(form('persistentProcess',manifest).formData.autorun,true);
   assert.equal(generate('persistentProcess',{...data,autorun:false},{manifest}).persistentProcess.settings.persistent.main.autorun,false);
-});
-
-test('one-shot event command reads one complete record through EOF and may write ordinary stdout',{timeout:8000},async t=>{
-  const runner=new ProcessRunner();
-  t.after(()=>runner.close());
-  const exit=once(runner,'exit');
-  const code="let input='';process.stdin.on('data',b=>input+=b);process.stdin.on('end',()=>{const r=JSON.parse(input);console.log('done');if(r.from!=='src'||r.event!=='changed'||r.data!==17||r.subscription!=='rule')process.exitCode=1})";
-  runner.dispatch({id:'event',appId:'app',from:'src',event:'changed',subscription:'rule',data:17,mode:'oneShot',sandbox:{read:[],write:[],network:false},
-    settings:{eventInput:true,command:process.execPath,args:['-e',code],cwd:'/tmp'}});
-  assert.deepEqual((await exit)[0],{id:'event',appId:'app'});
 });

@@ -1,5 +1,5 @@
 import {compilePolicySchema} from './policy-schema.ts';
-import {record,validateOptionReferences} from './manifest-pattern.ts';
+import {record} from './manifest-pattern.ts';
 
 export type RunPair = {configuration:string; runner:string};
 type Declaration = {type:'text'|'enum';label?:string;secret?:boolean;required?:boolean;values?:string[];default?:string};
@@ -15,40 +15,20 @@ const option = {type:'object',additionalProperties:false,required:['type'],prope
 ]};
 export const optionsSchema = {type:'object',maxProperties:256,propertyNames:name,additionalProperties:option,
   description:'APP option declarations. Enum options require values, and their default must be one of those values. Secret options cannot have defaults. Save actual values through $.app.options.set.'};
-const configurationDictionarySchema = {type:'object',maxProperties:64,propertyNames:name,
+export const namedManifestSchema = {type:'object',maxProperties:64,propertyNames:name,
   description:'A dictionary of named APP configurations. Each entry contains runner settings and optional APP option declarations.',
   additionalProperties:{
   type:'object',required:['settings'],additionalProperties:false,properties:{settings:{type:'object'},options:optionsSchema},
 }};
-const previousNamedManifestSchema = {type:'object',additionalProperties:false,required:['run'],
-  description:'Legacy named worker manifest. The run dictionary contains settings and executors for each variant.',
-  properties:{
-  options:optionsSchema,
-  run:{type:'object',maxProperties:64,propertyNames:name,additionalProperties:{
-    type:'object',required:['settings','executors'],properties:{settings:{type:'object'},executors:{type:'object'},templateData:{type:'object'}}}},
-  subscriptions:{type:'array'},
-}};
-export const namedManifestSchema = {anyOf:[configurationDictionarySchema,previousNamedManifestSchema]};
-
 export function configurationDictionary(value: unknown): boolean {
-  return compilePolicySchema(configurationDictionarySchema)(value);
-}
-
-export function namedManifest(value:any) {
-  return record(value) && typeof value.run?.type!=='string';
+  return compilePolicySchema(namedManifestSchema)(value);
 }
 function valid(declaration:Declaration,value:unknown) {
   return typeof value==='string' && (declaration.type==='text' || declaration.values?.includes(value));
 }
 export function validateNamedManifest(value:any) {
-  const validManifest:boolean=compilePolicySchema(namedManifestSchema)(value);
-  if (!validManifest) throw Error('Invalid named manifest');
-  if (configurationDictionary(value)) {
-    for (const variant of Object.values<any>(value)) validateDeclarations(variant.options ?? {});
-    return;
-  }
-  validateDeclarations(value.options ?? {});
-  for (const variant of Object.values<any>(value.run)) validateOptionReferences(variant.settings,value.options ?? {});
+  if (!configurationDictionary(value)) throw Error('Invalid named manifest');
+  for (const variant of Object.values<any>(value)) validateDeclarations(variant.options ?? {});
 }
 
 function validateDeclarations(declarations: Declarations) {

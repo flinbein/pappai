@@ -18,7 +18,6 @@ test('PROFILE MCP catalogs expose only names on the affected terminal and test i
   const entrypoint=join(installation,'adapter.cjs');
   writeFileSync(entrypoint,`
     process.send({type:'runnerReady',payload:{kind:'codex',profileMcp:true,
-      runConfigurationSchema:{type:'object',properties:{},additionalProperties:false},
       profileTerminalMethods:{terminal:{description:'Open terminal',schema:{input:{type:'object'}}}}}});
     process.send({type:'profileMethods',payload:{methods:['mcp.set','mcp.test','mcp.authorize','mcp.authorize.complete']}});
     process.on('message',message=>{
@@ -61,7 +60,7 @@ test('own pappai HTTP MCP uses the OAuth identity of a different account',{ skip
   const entrypoint=join(installation,'adapter.mjs');
   writeFileSync(entrypoint,`
     const { attachProfileMethods }=await import(process.env.PAPPAI_TEST_RUNNER_MCP);
-    process.send({type:'runnerReady',payload:{kind:'codex',profileMcp:true,runConfigurationSchema:{type:'object',properties:{},additionalProperties:false}}});
+    process.send({type:'runnerReady',payload:{kind:'codex',profileMcp:true}});
     attachProfileMethods({profilesDir:process.env.PAPPAI_TEST_PROFILES_DIR,runnerName:'fixture'});
     process.on('message',message=>{if(message.type==='close')process.disconnect();});
   `);
@@ -136,8 +135,7 @@ test('own pappai HTTP MCP uses the bearer identity of a different account',{
   const entrypoint=join(installation,'adapter.mjs');
   writeFileSync(entrypoint,`
     const { attachProfileMethods }=await import(process.env.PAPPAI_TEST_RUNNER_MCP);
-    process.send({type:'runnerReady',payload:{kind:'codex',profileMcp:true,
-      runConfigurationSchema:{type:'object',properties:{},additionalProperties:false}}});
+    process.send({type:'runnerReady',payload:{kind:'codex',profileMcp:true}});
     attachProfileMethods({profilesDir:process.env.PAPPAI_TEST_PROFILES_DIR,runnerName:'fixture'});
     process.on('message',message=>{if(message.type==='close')process.disconnect();});
   `);

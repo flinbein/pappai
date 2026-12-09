@@ -1,9 +1,4 @@
-const {createInterface} = require('node:readline');
+const {readFileSync} = require('node:fs');
 
-const input = createInterface({input: process.stdin});
-input.once('line', line => {
-  const call = JSON.parse(line);
-  input.close();
-  const reply = {id: call.id, result: call.data.text.trim()};
-  process.stdout.write(JSON.stringify(reply) + '\n', error => process.exit(error ? 1 : 0));
-});
+const {text} = JSON.parse(readFileSync(0, 'utf8'));
+process.stdout.write(JSON.stringify(text.trim()));

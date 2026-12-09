@@ -15,6 +15,7 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {createService} from '../src/server.ts';
 import {sandboxPrivateTmp} from '../src/sandbox.ts';
+import {configuredApp} from './configured-app.mjs';
 
 test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_000},async t=>{
   const linux=process.platform==='linux' && process.env.PAPPAI_TEST_BWRAP==='1';
@@ -38,10 +39,10 @@ test('named Codex terminal admission, origin, cwd and revocation', {timeout:45_0
   const grants=[{node:profile,methods:method}];
   const user=store.create('~','user',{name:'Member',email:'member@example.test',permissions:grants}).id;
   const client=store.create(admin,'client',{name:'Full grant',permissions:null}).id;
-  const app=store.create('~','app',{name:'Runtime',permissions:null,manifest:{
-    run:{type:'process',settings:{command:'/bin/true',cwd:'/tmp',features:{}}},executors:{mode:'oneShot'},
-  }}).id;
-  for (const id of [user,client,app]) store.setStatus(id,'working');
+  const {id:app}=await configuredApp(call,'~',{name:'Runtime',permissions:null,
+    source:{manifest:{main:{settings:{cwd:'/'}}}}});
+  await call(app,'$.lifecycle.start');
+  for (const id of [user,client]) store.setStatus(id,'working');
   const feature=(actor:string,origin?:Parameters<typeof controller.streamFeature>[6],input:unknown={},viaMcp=false)=>
     controller.streamFeature(actor,profile,method,input,'terminal',undefined,origin,viaMcp);
   store.setStatus(profile,'stopped');

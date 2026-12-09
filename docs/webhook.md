@@ -18,18 +18,6 @@ Create it with `$.children.createApp({"name":"Webhook"})` on the parent. Call th
     {
       "read": "/workspace/webhook",
       "http": true
-    },
-    {
-      "node": ".",
-      "events": [
-        "$.lifecycle.statusChanged",
-        "$.app.restarted",
-        "$.app.executors.failed"
-      ]
-    },
-    {
-      "node": ".",
-      "events": "$.node.init"
     }
   ]
 }
@@ -48,23 +36,20 @@ Create it with `$.children.createApp({"name":"Webhook"})` on the parent. Call th
 ```json
 {
   "source": {
-    "file": "/workspace/webhook/pappai-manifest.json",
-    "override": {
-      "run": {
-        "settings": {
-          "env": {
-            "TELEGRAM_WEBHOOK_SECRET": {
-              "secret": "replace-me"
-            }
-          }
-        }
-      }
-    }
+    "file": "/workspace/webhook/pappai-manifest.json"
   }
 }
 ```
 
-Open and start the new APP. Its manifest subscribes to the transition to `working`, controller startup and APP restarts. The first event starts the socket listener. Test the address of your installation.
+**$.app.options.set**
+
+```json
+{
+  "values": {"webhookSecret": "replace-me"}
+}
+```
+
+Open and start the new APP. The `listener` declared in the manifest starts automatically and owns the APP HTTP socket. The runner passes the saved secret to it through `TELEGRAM_WEBHOOK_SECRET`. Test the address of your installation.
 
 ```sh
 curl https://telegram-demo.apps.example.org/healthz
@@ -77,10 +62,10 @@ Both requests return `200 ok`. An incorrect webhook secret returns 403. For a kn
 
 ## Update a package
 
-The controller watches one self-contained JSON file. It checks the path with the APP's own permissions on each read. The manifest directory is the default working directory for a file source. Relative `cwd` in the file or override resolves against that directory. An inline source requires an absolute `cwd` for the process runner.
+The controller watches one self-contained JSON file. It checks the path with the APP's own permissions on each read. The manifest directory is the default working directory for a file source. A relative `cwd` resolves against that directory. An inline source requires an absolute `cwd` for the process runner.
 
-Overrides support `run.settings.cwd`, `run.settings.env`, `subscriptions` and executor settings including `poolSize`, one-shot `maxLifetimeMs`, and persistent `idleTimeoutMs` and `maxRestarts`. The override subscription list replaces the package list. Environment variables merge by name. A value of `null` removes a variable. Saving `{"secret":true}` keeps the existing secret under that name. Omitting the name from the new override removes its override value.
+To rotate the secret, save the new `webhookSecret` with `$.app.options.set` and restart the APP. The permanent process keeps its current settings until restart. The secret is masked in option reads.
 
-A valid file update immediately changes the one-shot pool's contract. A persistent process can receive its local `$.app.manifest.sourceChanged` event through the active subscriptions. The previous manifest stays active until exit or restart. Failure to read the active file stops the APP. Correct the file and start the APP again. Granting permission to install from a directory includes trust in future changes by its publisher. For delegated installation, restrict the directory, allowed override fields and new APP permissions in the argument schema. Use paths without symbolic links for such installations.
+The runner can apply independent temporary routes when the manifest changes. Restart the APP to apply changes to the persistent listener. A source that becomes unreadable requires attention before restarting the APP. For delegated installation, constrain the source path and APP permissions in the permit. Use paths without symbolic links for such installations.
 
 [Manage an APP](manage-app.md) · [File sources and HTTP routing](dev/manifest-http.md)

@@ -1,8 +1,5 @@
 import {configuredApp} from './configured-app.mjs';
 import assert from 'node:assert/strict';
-import {copyFileSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {createService} from '../src/server.ts';
@@ -11,12 +8,14 @@ import {resolvePattern} from '../src/manifest-pattern.ts';
 import {Store} from '../src/store.ts';
 import {compileSchema, processRunConfigurationSchema} from '../src/manifest.ts';
 
-const fixture={settings:{cwd:'/tmp',rpc:{command:process.execPath,args:['-e',
-  "process.stdin.once('data',chunk=>{const m=JSON.parse(chunk);process.stdout.write(JSON.stringify({id:m.id,result:process.env.TEST_VALUE})+'\\n',()=>process.exit(0))})"],
-  env:{TEST_VALUE:{select:'/token',from:'options'}}},features:{read:{type:'method',version:'1',description:'Read'}}},
-  executors:{mode:'oneShot'}};
-function setup(t,filename=':memory:') {
-  const db=new DatabaseSync(filename);
+const fixture={settings:{cwd:process.platform==='linux' ? '/tmp' : process.cwd(),
+  features:{read:{type:'method',version:'1',description:'Read'}},
+  triggers:[{method:'read',run:{command:process.execPath,args:['-e',"process.stdout.write(process.env.TEST_VALUE || '')"],
+    env:{TEST_VALUE:{select:'/token',from:'options'}}},response:{stdout:'text'}}],
+}};
+const optionSource=(options,configuration='main')=>({manifest:{[configuration]:{...fixture,options}}});
+function setup(t) {
+  const db=new DatabaseSync(':memory:');
   const service=createService({db,origin:'http://localhost'});
   t.after(async()=>{await service.close();db.close()});
   const admin=service.store.ensureAdmin('root@example.test');
@@ -31,8 +30,8 @@ test('an empty APP can be configured and a selected pair survives ambiguity and 
   assert.deepEqual(await call(id,'$.app.runnerConfiguration.get'),{selected:null});
   await assert.rejects(call(id,'$.lifecycle.start'),/compatible/);
   const options={token:{type:'text',secret:true,required:true}};
-  const put=run=>call(id,'$.app.manifest.set',{source:{manifest:{options,run}}});
-  await put({first:fixture,second:fixture});
+  const put=names=>call(id,'$.app.manifest.set',{source:{manifest:Object.fromEntries(names.map(name=>[name,{...fixture,options}]))}});
+  await put(['first','second']);
   const pairs=[{configuration:'first',runner:'process'},{configuration:'second',runner:'process'}];
   assert.deepEqual(await call(id,'$.app.runnerConfiguration.list'),{pairs});
   await call(id,'$.app.runnerConfiguration.set',pairs[1]);
@@ -41,15 +40,15 @@ test('an empty APP can be configured and a selected pair survives ambiguity and 
   for (const method of ['$.app.options.get','$.app.manifest.get','$.app.manifest.getApplied'])
     assert.doesNotMatch(JSON.stringify(await call(id,method)),/sensitive/);
   await call(id,'$.lifecycle.start');
-  assert.equal(await call(id,'read'),'sensitive');
+  if (process.platform==='linux') assert.equal(await call(id,'read'),'sensitive');
   await call(id,'$.lifecycle.stop');
   for (let i=0;i<100 && (await call(id,'$.lifecycle.get')).status==='stopping';i++)
     await new Promise(done=>setTimeout(done,20));
-  await put({first:fixture});
+  await put(['first']);
   assert.deepEqual(await call(id,'$.app.runnerConfiguration.get'),{selected:pairs[1]});
   await assert.rejects(call(id,'$.lifecycle.start'),/compatible/);
-  await put({second:fixture});
-  await call(id,'$.app.manifest.set',{source:{manifest:{options:{token:{type:'text'}},run:{second:fixture}}}});
+  await put(['second']);
+  await call(id,'$.app.manifest.set',{source:optionSource({token:{type:'text'}},'second')});
   const fields=(await call(id,'$.app.options.get')).options;
   assert.equal(fields.token.invalid,true);
   assert.equal(fields.token.secret,true);
@@ -58,26 +57,22 @@ test('an empty APP can be configured and a selected pair survives ambiguity and 
   await call(id,'$.app.options.unset',{keys:['token']});
   await call(id,'$.lifecycle.start');
 });
-test('changing manifest formats retains the selected installation and requires a new choice',async t=>{
+test('rejecting an old manifest retains the selected pair and the applied configuration',async t=>{
   const {call,initialized}=setup(t);
   await initialized;
-  const source={manifest:{options:{token:{type:'text'}},run:{main:fixture}}};
+  const source=optionSource({token:{type:'text'}});
   const {id}=await configuredApp(call,'~',{name:'Pin formats',permissions:null,source});
-  await call(id,'$.app.manifest.set',{source:{manifest:{run:{type:'process',settings:{
-    command:process.execPath,cwd:process.cwd(),features:{}}},executors:{mode:'oneShot'}}}});
+  await assert.rejects(call(id,'$.app.manifest.set',{source:{manifest:{
+    run:{main:{...fixture,executors:{mode:'oneShot'}}},
+  }}}));
   assert.deepEqual(await call(id,'$.app.runnerConfiguration.get'),{selected:{configuration:'main',runner:'process'}});
-  await assert.rejects(call(id,'$.lifecycle.start'),/compatible/);
-  await call(id,'$.app.runnerConfiguration.set',{configuration:'legacy',runner:'process'});
-  await call(id,'$.lifecycle.start');
-  await call(id,'$.lifecycle.stop');
-  await call(id,'$.app.manifest.set',{source});
-  assert.deepEqual(await call(id,'$.app.runnerConfiguration.get'),{selected:{configuration:'legacy',runner:'process'}});
-  await assert.rejects(call(id,'$.lifecycle.start'),/compatible/);
+  assert.deepEqual(await call(id,'$.app.manifest.get'),source);
+  assert.deepEqual(await call(id,'$.app.manifest.getApplied'),source.manifest);
 });
 test('promoting a saved value to secret permanently masks its prior value',async t=>{
   const {call,initialized}=setup(t);
   await initialized;
-  const source=secret=>({manifest:{options:{token:{type:'text',secret}},run:{main:fixture}}});
+  const source=secret=>optionSource({token:{type:'text',secret}});
   const {id}=await configuredApp(call,'~',{name:'Promote option',source:source(false)});
   await call(id,'$.app.options.set',{values:{token:'private-value'}});
   await call(id,'$.app.manifest.set',{source:source(true)});
@@ -87,49 +82,44 @@ test('promoting a saved value to secret permanently masks its prior value',async
   assert.equal(state.secret,true);
   assert.equal(state.value,undefined);
   await assert.rejects(call(id,'$.lifecycle.start'),/option/);
-  await call(id,'$.app.manifest.set',{source:{manifest:{run:{}}}});
+  await call(id,'$.app.manifest.set',{source:{manifest:{}}});
   assert.equal((await call(id,'$.app.options.get')).options.token.secret,true);
   assert.doesNotMatch(JSON.stringify(await call(id,'$.app.options.get')),/private-value/);
 });
-test('revoking the selector permit prevents a subsequent executor launch',async t=>{
+test('revoking the selector permit prevents starting the APP instance',async t=>{
   const {call,store,initialized}=setup(t);
   await initialized;
-  const source={manifest:{options:{token:{type:'text'}},run:{process:fixture}}};
+  const source=optionSource({token:{type:'text'}},'process');
   const {id}=await configuredApp(call,'~',{name:'check permission',permissions:null,source});
   const permissions=[{node:id,methods:'$.app.runnerConfiguration.set'}];
   const user=store.create('~','user',{name:'Selector',email:'selector@example.test',permissions}).id;
   store.setStatus(user,'working');
   await call(id,'$.app.runnerConfiguration.set',{runner:'process',configuration:'process'},user);
-  await call(id,'$.lifecycle.start');
   await call(user,'$.permissions.set',{permissions:[]});
-  await assert.rejects(call(id,'read'),/revoked/);
+  await assert.rejects(call(id,'$.lifecycle.start'),/revoked/);
 });
-test('a method-only Codex APP ignores events without evaluating method parameters',t=>{
+test('a method-only Codex configuration passes work-dependent patterns to its instance',t=>{
   const db=new DatabaseSync(':memory:'),store=new Store(db);
   const admin=store.ensureAdmin('root@example.test');
   const manager=new ManifestSources(store,{
-    hasRunner:()=>true,configurations:()=>[{name:'codex',kind:'codex',schema:true}],
+    configurations:()=>[{name:'codex',kind:'codex',schema:true}],
     isPersistentRunning:()=>false,apply:(id,m)=>store.setManifest(id,m),failed:()=>{},changed:()=>{},
   });
   t.after(()=>{manager.close();db.close()});
-  const source={manifest:{run:{agent:{executors:{mode:'oneShot'},settings:{
-    instructions:{from:'parameters',select:'/input/request'},
-    methods:{inspect:{cwd:process.cwd(),inputSchema:true,outputSchema:true}},
-  }}}}};
+  const settings={cwd:process.cwd(),features:{inspect:{type:'method',version:'1',description:'Inspect'}},
+    triggers:[{method:'inspect',run:{instructions:{from:'parameters',select:'/input/request'}}}]};
+  const source={manifest:{agent:{settings}}};
   const {id}=manager.system(admin.id,store.get('~'),'$.children.createApp',{name:'methods only',source}).result;
-  const missing=structuredClone(source);
-  delete missing.manifest.run.agent.settings.methods.inspect.cwd;
-  assert.throws(()=>manager.system(admin.id,store.get(id),'$.app.manifest.set',{source:missing}),/absolute cwd/);
-  assert.equal(manager.runtime(id,'codex',{input:{request:'inspect'},caller:admin.id},'inspect').methods.inspect.cwd,process.cwd());
-  assert.deepEqual(manager.runtime(id,'codex',{input:{},caller:admin.id}),{methods:{}});
-  assert.equal(manager.runtime(id,'codex',{input:{request:'inspect'},caller:admin.id},'inspect').instructions,'inspect');
+  const instance=manager.instanceConfiguration(id,'codex');
+  assert.deepEqual(instance.settings,settings);
+  assert.deepEqual({...instance.options},{});
+  assert.deepEqual(manager.system(admin.id,store.get(id),'$.app.manifest.getApplied',{}).result,source.manifest);
 });
 
 test('a configuration dictionary selects per-pair options and preserves stored values on a switch', t => {
   const db = new DatabaseSync(':memory:'), store = new Store(db);
   const admin = store.ensureAdmin('root@example.test');
   const manager = new ManifestSources(store, {
-    hasRunner: name => name === 'test-runner',
     configurations: () => [{name:'test-runner',schema:true,options:{runnerOption:{type:'text',default:'runner'}}}],
     isPersistentRunning: () => false,
     apply: (id, value) => store.setManifest(id, value),
@@ -191,34 +181,6 @@ test('Pattern uses JSON Pointer, one pass, active-path cycles and bounded expans
   assert.throws(()=>resolvePattern({from:'parameters',select:'/caller',resolve:true},sources),/selector/);
   assert.throws(()=>resolvePattern({value:'{{a}}'.repeat(2048),replace:{a:'x'.repeat(1024)}},sources),/limit/);
 });
-test('a copied legacy APP database preserves identity, profile, permissions and the source file',async t=>{
-  const root=mkdtempSync(join(process.platform==='linux'?'/workspace':tmpdir(),'pappai-migration-'));
-
-  const original=join(root,'old.sqlite'), migrated=join(root,'new.sqlite'), file=join(root,'manifest.json');
-  const db=new DatabaseSync(original), old=new Store(db);
-  const manifest={run:{type:'process',settings:{cwd:root,command:process.execPath,features:{}}},executors:{mode:'oneShot'}};
-  const profile=old.create('~','profile',{name:'credentials',scope:[true],permissions:null});
-  old.setStatus(profile.id,'working');
-  const app=old.create('~','app',{name:'original',manifest,profile:profile.id,permissions:null});
-  writeFileSync(file,JSON.stringify(manifest));
-  db.exec('CREATE TABLE manifest_sources(appId TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,source TEXT NOT NULL,allowLinks INTEGER NOT NULL) STRICT');
-  db.prepare('INSERT INTO manifest_sources VALUES(?,?,1)').run(app.id,JSON.stringify({file}));
-  db.close();copyFileSync(original,migrated);
-  const {call,store,initialized}=setup(t,migrated);
-  t.after(()=>rmSync(root,{recursive:true,force:true}));
-  // The permission matcher uses Linux absolute paths in production.
-  if (process.platform==='win32') {
-    const permits=store.allowsFile.bind(store);
-    store.allowsFile=(id,path,write)=>id===app.id && path===file && !write || permits(id,path,write);
-  }
-  await initialized;
-  assert.equal(store.get(app.id)?.profile,profile.id);
-  assert.equal(store.get(app.id)?.permissions,null);
-  assert.deepEqual(await call(app.id,'$.app.manifest.get'),{file});
-  assert.deepEqual(await call(app.id,'$.app.runnerConfiguration.get'),{selected:{configuration:'legacy',runner:'process'}});
-  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),manifest);
-});
-
 test('APP form generation is independent of manifest access and applying a preview',async t=>{
   const {call,store,initialized}=setup(t);
   await initialized;
@@ -236,7 +198,7 @@ test('APP form generation is independent of manifest access and applying a previ
   assert.equal(manifest.persistentProcess.settings.persistent.main.autorun,true);
   assert.equal(manifest.persistentProcess.settings.triggers,undefined);
   await assert.rejects(call(id,'$.app.manifest.set',{source:{manifest}},user.id),/denied/i);
-  assert.deepEqual((await call(id,'$.app.manifest.get')).manifest.run,{});
+  assert.deepEqual((await call(id,'$.app.manifest.get')).manifest,{});
   await call(id,'$.app.manifest.set',{source:{manifest}});
   const filled=await call(id,formMethod,descriptor);
   assert.equal(filled.formData.command.command,'/bin/cat');
@@ -261,7 +223,7 @@ test('USER env uses ordinary method permissions and supports empty and removed d
 test('an invalid combined option edit leaves removed and updated values intact',async t=>{
   const {call,initialized}=setup(t);
   await initialized;
-  const source={manifest:{options:{token:{type:'text',secret:true},level:{type:'enum',values:['info','debug']}},run:{main:fixture}}};
+  const source=optionSource({token:{type:'text',secret:true},level:{type:'enum',values:['info','debug']}});
   const {id}=await configuredApp(call,'~',{name:'Atomic options',source});
   const update=(set,remove)=>call(id,'$.app.options.update',{set,remove});
   await update({token:'example',level:'debug'},[]);
@@ -274,20 +236,19 @@ test('an invalid combined option edit leaves removed and updated values intact',
   assert.equal((await call(id,'$.app.options.get')).options.token.set,false);
 });
 
-test('persistent runner features follow the selected configuration flag', t => {
+test('instance runner features follow the selected configuration flag', t => {
   const db = new DatabaseSync(':memory:');
   const store = new Store(db);
   const admin = store.ensureAdmin('root@example.test');
   const context = {'agent.context.get':{type:'method',version:'1',description:'Read context'}};
   const manager = new ManifestSources(store, {
-    hasRunner:()=>true,
     configurations:()=>[{name:'codex',kind:'codex',schema:true,
-      conditionalPersistentFeatures:{trackContext:context}}],
+      conditionalInstanceFeatures:{trackContext:context}}],
     isPersistentRunning:()=>false,apply:(id,manifest)=>store.setManifest(id,manifest),failed:()=>{},changed:()=>{},
   });
   t.after(()=>{manager.close();db.close()});
-  const variant={executors:{mode:'persistent'},settings:{cwd:process.platform==='win32' ? process.cwd() : '/workspace',trackContext:true}};
-  const source={manifest:{run:{agent:variant}}};
+  const variant={settings:{cwd:process.platform==='win32' ? process.cwd() : '/workspace',trackContext:true}};
+  const source={manifest:{agent:variant}};
   const {id}=manager.system(admin.id,store.get('~'),'$.children.createApp',{name:'Context agent',source}).result;
   assert.deepEqual(store.get(id)?.manifest.run.settings.features,context);
   variant.settings.trackContext=false;
@@ -295,36 +256,37 @@ test('persistent runner features follow the selected configuration flag', t => {
   assert.deepEqual(store.get(id)?.manifest.run.settings.features,{});
 });
 
-test('an APP creator can retrieve and apply the installed runner manifest schema', async t=>{
+test('a stopped APP exposes only the installed runner settings schema', async t=>{
   const {call,initialized,store,controller}=setup(t);
   await initialized;
   const team=store.create('~','team',{name:'Manifest authoring'});
   const request={runner:'process'};
+  const {id}=await call(team.id,'$.children.createApp',{name:'Schema example'});
   const reader=store.create('~','user',{name:'Manifest reader',email:'manifest-reader@example.test',
-    permissions:[{node:team.id,methods:'$.children.appManifestSchema',discover:true}]});
+    permissions:[{node:id,methods:'$.app.manifest.getSettingsSchema',discover:true}]});
   store.setStatus(reader.id,'working');
-  const help=controller.help(reader.id,{node:team.id,features:'$.children.appManifestSchema',doc:true,schema:true});
-  assert.equal(help['$.children.appManifestSchema'].type,'method');
-  const description=await call(team.id,'$.children.appManifestSchema',request,reader.id);
+  const help=controller.help(reader.id,{node:id,features:'$.app.manifest.getSettingsSchema',doc:true,schema:true});
+  assert.equal(help['$.app.manifest.getSettingsSchema'].type,'method');
+  const description=await call(id,'$.app.manifest.getSettingsSchema',request,reader.id);
   assert.equal(description.runner,'process');
   assert.equal(description.format,'dictionary');
   assert.match(description.doc,/stdin/);
   const validate=compileSchema(description.schema)!;
-  const example=description.schema.examples[0];
-  assert.ok(validate(example),JSON.stringify(validate.errors));
-  assert.equal(validate({...example,executors:{mode:'oneShot'}}),false);
-  assert.equal(validate({...example,options:{format:{type:'enum'}}}),false);
-  assert.equal(validate({...example,settings:{unknown:true}}),false);
-  assert.equal(validate({...example,options:{token:{type:'text',required:true,secret:true}}}),true);
-
-  const {id}=await call(team.id,'$.children.createApp',{name:'Schema example'});
-  assert.deepEqual(await call(id,'$.app.manifest.getSchema',request),description);
-  const source={manifest:{example},templates:{example:{runner:'process',template:'commandMethods'}}};
+  const settings=description.schema.examples[0];
+  assert.ok(validate(settings),JSON.stringify(validate.errors));
+  assert.equal(validate({settings}),false);
+  assert.equal(validate({...settings,options:{token:{type:'text',secret:true}}}),false);
+  const source={manifest:{example:{settings}},templates:{example:{runner:'process',template:'commandMethods'}}};
   await call(id,'$.app.manifest.set',{source});
   assert.deepEqual(await call(id,'$.app.manifest.get'),source);
   assert.deepEqual(await call(id,'$.app.runnerConfiguration.list'),{pairs:[{runner:'process',configuration:'example'}]});
-  await assert.rejects(call(team.id,'$.children.appManifestSchema',{runner:'missing'}),/Runner unavailable/);
-  await assert.rejects(call(team.id,'$.children.appManifestSchema',request,id),/Permission denied/);
+  await assert.rejects(call(id,'$.app.manifest.getSettingsSchema',{runner:'missing'}),/Runner unavailable/);
+  await assert.rejects(call(id,'$.app.manifest.getSettingsSchema',request,id),/Permission denied/);
+  await assert.rejects(call(team.id,'$.children.appManifestSchema',request),/Unknown system method/);
+  await assert.rejects(call(id,'$.app.manifest.getSchema',request),/Unknown system method/);
+  await assert.rejects(call(id,'$.app.manifest.set',{source:{manifest:{run:{main:{settings,executors:{mode:'oneShot'}}}}}}));
+  await assert.rejects(call(id,'$.app.manifest.set',{source:{manifest:{run:{type:'process',settings},executors:{mode:'oneShot'}}}}));
+  assert.deepEqual(await call(id,'$.app.manifest.get'),source);
   if (process.platform==='linux') {
     await call(id,'$.permissions.set',{permissions:null});
     await call(id,'$.lifecycle.start');

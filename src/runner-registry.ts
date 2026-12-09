@@ -12,14 +12,14 @@ import { join, resolve, sep } from 'node:path';
 import { checkedEntrypoint, cliLaunchPlan, codexTerminalPlan, installationDirectory, preparedRelease, runnerContract, type ProfileCli, type RunnerDocument, type RunnerMethod } from './runner-installation.ts';
 import { withRunnerLock } from '../scripts/runner-storage.mjs';
 import { pathToFileURL } from 'node:url';
-import { ProcessRunner, type Assignment, type InputRecord, type Sandbox } from './runner.ts';
+import { ProcessRunner, type Assignment, type Sandbox } from './runner.ts';
 import type { PermissionContext, Store } from './store.ts';
 import { compilePolicySchema } from './policy-schema.ts';
 import { ProfileMethods, profileMcpNetworkMethod, type ProfileReader } from './profile-methods.ts';
 
 const operations = ['list','add','disable','enable','restart','delete'];
 const registryMethods = operations.map(op=>'$.runners.'+op);
-type Entry = {name:string; entrypoint:string|null; enabled:number; managed:number; previousEntrypoint:string|null};
+type Entry = {name:string; entrypoint:string|null; enabled:number; previousEntrypoint:string|null};
 
 export class RunnerRegistry extends EventEmitter {
   private profiles = new ProfileMethods();
@@ -131,7 +131,7 @@ export class RunnerRegistry extends EventEmitter {
     mcp?:Record<string,boolean>,mcpPolicy?:NonNullable<Sandbox>,profileMcpChain?:Assignment['profileMcpChain']) {
     const name=method.split('.')[0],host=this.hosts.get(name);
     const entry=this.entries().find(entry=>entry.name===name);
-    if (method!==name+'.terminal' || !host || !entry?.managed || !entry.entrypoint ||
+    if (method!==name+'.terminal' || !host || !entry?.entrypoint ||
         !this.available(name) || this.contracts.get(name)?.kind!=='codex') throw Error('Codex terminal unavailable');
     const session=randomUUID();
     let closed=false;
@@ -184,50 +184,41 @@ export class RunnerRegistry extends EventEmitter {
     this.root=resolve(root);
     this.store=store;
     store.db.exec(`CREATE TABLE IF NOT EXISTS installed_runners(name TEXT PRIMARY KEY,entrypoint TEXT,enabled INTEGER NOT NULL);
-      INSERT OR IGNORE INTO installed_runners VALUES('process',NULL,1);
-      CREATE TABLE IF NOT EXISTS runner_settings_schemas(
-        name TEXT PRIMARY KEY REFERENCES installed_runners(name) ON DELETE CASCADE, schema TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS runner_host_configs(
-        name TEXT PRIMARY KEY REFERENCES installed_runners(name) ON DELETE CASCADE, config TEXT NOT NULL)`);
+      INSERT OR IGNORE INTO installed_runners VALUES('process',NULL,1)`);
     store.db.exec(`CREATE TABLE IF NOT EXISTS runner_installations(
       name TEXT PRIMARY KEY REFERENCES installed_runners(name) ON DELETE CASCADE, previousEntrypoint TEXT)`);
     this.initialized=Promise.all(this.entries().filter(entry=>entry.enabled).map(async entry=>{
-      if (entry.managed) this.busy.add(entry.name);
+      if (entry.entrypoint) this.busy.add(entry.name);
       try { await this.start(entry); }
       catch(error) {
         await this.stopHost(entry.name);
         if (!this.closing) this.emit('lost',String(error),entry.name);
-      } finally { if (entry.managed) this.busy.delete(entry.name); }
+      } finally { if (entry.entrypoint) this.busy.delete(entry.name); }
     })).then(()=>{});
   }
-  private entries() { return this.store.db.prepare(`SELECT r.*, i.previousEntrypoint, i.name IS NOT NULL AS managed
-    FROM installed_runners r LEFT JOIN runner_installations i ON i.name=r.name ORDER BY r.name`).all() as Entry[]; }
+  private entries() { return this.store.db.prepare(`SELECT r.*, i.previousEntrypoint
+    FROM installed_runners r LEFT JOIN runner_installations i ON i.name=r.name
+    WHERE r.name='process' OR i.name IS NOT NULL ORDER BY r.name`).all() as Entry[]; }
   has(name:string) { return !!this.store.db.prepare('SELECT 1 FROM installed_runners WHERE name=?').get(name); }
-  validateSettings(name:string,settings:unknown) {
-    const row=this.store.db.prepare('SELECT schema FROM runner_settings_schemas WHERE name=?').get(name);
-    if (row && !compilePolicySchema(JSON.parse(String(row.schema)))(settings))
-      throw Error('Settings do not match registered runner schema');
-  }
   manifestSchema(name:string) {
     const runner=this.configurations().find(runner=>runner.name===name);
     if (!runner) throw Error('Runner unavailable: '+name);
     const contract=this.contracts.get(name);
-    return describeRunnerManifest(name,runner.schema,name==='process' || contract?.appInstances===true,
+    return describeRunnerManifest(name,runner.schema,
       name==='process' ? processManifestDocumentation : contract?.manifestDocumentation,runner.options);
   }
   configurations() {
     return this.entries().filter(entry=>this.available(entry.name)).flatMap(({name})=>{
       const contract=this.contracts.get(name);
       const schema=name==='process' ? processRunConfigurationSchema : contract?.runConfigurationSchema;
-      return schema ? [{name,schema,appMethods:Object.fromEntries(contract?.appMethods ?? []),
+      return schema && (name==='process' || contract?.appInstances) ? [{name,schema,appMethods:Object.fromEntries(contract?.appMethods ?? []),
         appDocuments:Object.fromEntries(contract?.appDocuments ?? []),
-        persistentAppMethods:Object.fromEntries(Array.from(contract?.persistentAppMethods ?? [],([key,{settingsKeys,...feature}])=>[key,feature])),
-        persistentFeatures:contract?.persistentFeatures,conditionalPersistentFeatures:contract?.conditionalPersistentFeatures,
         instanceFeatures:contract?.instanceFeatures,conditionalInstanceFeatures:contract?.conditionalInstanceFeatures,
         kind:contract?.kind,options:contract?.configurationOptions}] : [];
     });
   }
   available(name:string) { return this.hosts.has(name) && !this.busy.has(name); }
+  hasExecutorSnapshot(name:string) { return this.contracts.get(name)?.appExecutorSnapshot===true; }
   instanceRequest(runner:string,operation:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number) {
     const host=this.hosts.get(runner);
     if (!host || !this.available(runner) || !this.contracts.get(runner)?.appInstances)
@@ -236,9 +227,8 @@ export class RunnerRegistry extends EventEmitter {
   }
   get pid() { return this.hosts.get('process')?.pid; }
   private async start(entry:Entry) {
-    const row=this.store.db.prepare('SELECT config FROM runner_host_configs WHERE name=?').get(entry.name);
-    const directory=entry.managed ? installationDirectory(this.root,entry.name) : '';
-    if (entry.managed) checkedEntrypoint(this.root,entry.name,entry.entrypoint);
+    const directory=entry.entrypoint ? installationDirectory(this.root,entry.name) : '';
+    if (entry.entrypoint) checkedEntrypoint(this.root,entry.name,entry.entrypoint);
     const inventory=entry.entrypoint ? mkdtempSync(join(tmpdir(),'pappai-node-inventory-')) : undefined;
     const discard=()=>{ if (inventory) rmSync(inventory,{recursive:true,force:true}); };
     let host:ProcessRunner;
@@ -251,7 +241,7 @@ export class RunnerRegistry extends EventEmitter {
           profiles:ids.filter(row=>row.type==='profile').map(row=>row.id),
         }),{mode:0o600});
       }
-      host=new ProcessRunner(entry.entrypoint ? pathToFileURL(entry.entrypoint) : undefined,String(row?.config ?? '{}'),entry.name,directory,file);
+      host=new ProcessRunner(entry.entrypoint ? pathToFileURL(entry.entrypoint) : undefined,entry.name,directory,file);
     } catch (error) {
       discard();
       throw error;
@@ -281,7 +271,7 @@ export class RunnerRegistry extends EventEmitter {
         if (!this.busy.has(entry.name)) this.emit('catalogChanged');
       });
     }
-    for(const event of ['request','started','written','steered','reply','stderr','exit']) host.on(event,msg=>{
+    for(const event of ['request','stderr','exit']) host.on(event,msg=>{
       const key=msg?.workerId ?? msg?.id;
       const owner=this.owners.get(key);
       if(!owner || owner.host!==host || owner.app!==msg.appId) return;
@@ -292,9 +282,13 @@ export class RunnerRegistry extends EventEmitter {
       if (this.hosts.get(entry.name)!==host || !this.available(entry.name)) return;
       const contract=this.contracts.get(entry.name);
       if (typeof msg.event!=='string' ||
-          ![contract?.persistentFeatures,contract?.instanceFeatures,...Object.values(contract?.conditionalInstanceFeatures ?? {})]
+          ![contract?.instanceFeatures,...Object.values(contract?.conditionalInstanceFeatures ?? {})]
             .some(features=>features && Object.hasOwn(features,msg.event))) return;
       this.emit('appEvent',entry.name,msg);
+    });
+    host.on('instanceStderr',(msg:any)=>{
+      if (this.hosts.get(entry.name)===host && this.contracts.get(entry.name)?.appInstances)
+        this.emit('instanceStderr',entry.name,msg);
     });
     host.on('instanceExecutor',(msg:any)=>{
       if (this.hosts.get(entry.name)!==host || !this.available(entry.name) || !this.contracts.get(entry.name)?.appInstances) return;
@@ -338,13 +332,6 @@ export class RunnerRegistry extends EventEmitter {
       }
       void this.closeHost(host);
     });
-    if (!entry.managed && entry.name!=='process') {
-      host.once('runnerReady',payload=>{
-        try { this.contracts.set(entry.name,runnerContract(payload)); }
-        catch { /* Older runners need no readiness contract. */ }
-      });
-      return;
-    }
     await new Promise<void>((accept,reject)=>{
       const finish=(error?:Error)=>{
         clearTimeout(timer);
@@ -373,23 +360,12 @@ export class RunnerRegistry extends EventEmitter {
     const timer=setTimeout(()=>{ if(host.pid) try { process.kill(host.pid,'SIGKILL'); } catch {} },15_000);
     try { await host.close(); } finally { clearTimeout(timer); this.forget(host); }
   }
-  dispatch(job:Assignment) {
-    const name=job.runnerType ?? 'process';
-    const host=this.hosts.get(name);
-    if(this.closing || !host || this.busy.has(name)) throw Error('Runner unavailable: '+name);
-    this.owners.set(job.id,{host,app:job.appId});
-    try { host.dispatch(job); } catch(error) { this.owners.delete(job.id); throw error; }
-  }
   private host(id:string) {
     const owner=this.owners.get(id);
     if(!owner) throw Error('Executor unavailable');
     return owner.host;
   }
-  deliver(id:string,item:InputRecord) { this.host(id).deliver(id,item); }
-  notify(id:string,item:object) { this.host(id).notify(id,item); }
   respond(id:string,request:string,data:{result?:unknown;error?:unknown}) { this.host(id).respond(id,request,data); }
-  rejectReply(call:string,message:string,id=call) { this.owners.get(id)?.host.rejectReply(call,message,id); }
-  stop(id:string) { this.owners.get(id)?.host.stop(id); }
 
   system(actor:string,target:string,method:string,data:any,context?:PermissionContext) {
     if(target!=='~' || !registryMethods.includes(method)) return {handled:false};
@@ -409,9 +385,9 @@ export class RunnerRegistry extends EventEmitter {
       for (const [method,feature] of contract.methods) methods.set('runners.'+name+'.'+method,feature);
     return methods;
   }
-  hasAppMethod(name:string,method:string,persistent=false) {
+  hasAppMethod(name:string,method:string) {
     const contract=this.contracts.get(name);
-    return !!(contract?.appMethods.has(method) || persistent && contract?.persistentAppMethods.has(method));
+    return contract?.appMethods.has(method) ?? false;
   }
   async cleanupNodes(apps:string[],profiles:string[],defer:boolean):Promise<string[]> {
     const pending=await Promise.all(this.entries().filter(entry=>entry.entrypoint).map(async entry=>{
@@ -429,12 +405,10 @@ export class RunnerRegistry extends EventEmitter {
     return pending.filter((name):name is string=>name!==undefined);
   }
 
-  async appCall(name:string,appId:string,method:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number,
-    persistent=false,settings?: (keys:string[])=>Record<string,unknown>) {
+  async appCall(name:string,appId:string,method:string,data:unknown,signal:AbortSignal|undefined,timeoutMs:number) {
     const host=this.hosts.get(name);
-    if (!host || !this.available(name) || !this.hasAppMethod(name,method,persistent)) throw Error('Runner APP method unavailable');
-    const keys=persistent ? this.contracts.get(name)?.persistentAppMethods.get(method)?.settingsKeys : undefined;
-    return host.adminCall('@app.call',{appId,method,data,...(keys && {settings:settings?.(keys)})},signal,timeoutMs);
+    if (!host || !this.available(name) || !this.hasAppMethod(name,method)) throw Error('Runner APP method unavailable');
+    return host.adminCall('@app.call',{appId,method,data},signal,timeoutMs);
   }
   async workspaceCall(actor:string,method:string,data:unknown,signal?:AbortSignal,timeoutMs=600_000) {
     if ((actor!=='~' && this.store.get(actor)?.type!=='user') || !this.store.isAdmin(actor) || !this.store.allows(actor,'~',method,data)) throw Error('Permission denied');
@@ -454,19 +428,13 @@ export class RunnerRegistry extends EventEmitter {
     this.contracts.delete(name);
     if (host) await this.closeHost(host);
   }
-  private persistSchema(name:string) {
-    const schema=this.contracts.get(name)?.settingsSchema;
-    if (schema===undefined) this.store.db.prepare('DELETE FROM runner_settings_schemas WHERE name=?').run(name);
-    else this.store.db.prepare('INSERT OR REPLACE INTO runner_settings_schemas VALUES(?,?)').run(name,JSON.stringify(schema));
-  }
   private async operation(op:string,data:any,authorize:()=>void) {
     const entries=this.entries();
     if(op==='list') return entries.map(entry=>{
-      const row=this.store.db.prepare('SELECT schema FROM runner_settings_schemas WHERE name=?').get(entry.name);
-      const source=entry.managed && preparedRelease(join(this.root,entry.name),entry.entrypoint)?.source;
+      const source=entry.entrypoint && preparedRelease(join(this.root,entry.name),entry.entrypoint)?.source;
       const declaration=this.configurations().find(runner=>runner.name===entry.name);
       return {name:entry.name,...(declaration && {runConfigurationSchema:declaration.schema}),entrypoint:entry.entrypoint,enabled:!!entry.enabled,available:this.available(entry.name),
-        previousEntrypoint:entry.previousEntrypoint,...(source && {source}),...(row && {settingsSchema:JSON.parse(String(row.schema))})};
+        previousEntrypoint:entry.previousEntrypoint,...(source && {source})};
     });
     const {name}=data;
     if(typeof name!=='string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(name)) throw Error('Invalid runner name');
@@ -480,7 +448,7 @@ export class RunnerRegistry extends EventEmitter {
     this.busy.add(name);
     try {
       const work=()=>{ authorize(); return this.change(op,name,entry,data.entrypoint); };
-      if (entry?.managed || op==='add' || data.entrypoint!==undefined) return await withRunnerLock(this.root,name,work);
+      if (name!=='process') return await withRunnerLock(this.root,name,work);
       return await work();
     } finally { this.busy.delete(name); this.emit('configurationsChanged'); }
   }
@@ -488,14 +456,13 @@ export class RunnerRegistry extends EventEmitter {
     const db=this.store.db;
     const nextPath=op==='add' || path!==undefined ? checkedEntrypoint(this.root,name,path) : undefined;
     if (!entry) {
-      const candidate={name,entrypoint:nextPath!,enabled:1,managed:1,previousEntrypoint:null};
+      const candidate={name,entrypoint:nextPath!,enabled:1,previousEntrypoint:null};
       try {
         await this.start(candidate);
         db.exec('SAVEPOINT add_runner');
         try {
           db.prepare('INSERT INTO installed_runners VALUES(?,?,1)').run(name,candidate.entrypoint);
           db.prepare('INSERT INTO runner_installations(name) VALUES(?)').run(name);
-          this.persistSchema(name);
           db.exec('RELEASE add_runner');
         } catch(error) { db.exec('ROLLBACK TO add_runner; RELEASE add_runner'); throw error; }
       } catch(error) { await this.stopHost(name); throw error; }
@@ -511,7 +478,7 @@ export class RunnerRegistry extends EventEmitter {
       else {
         let removed:string|undefined;
         const directory=join(this.root,name);
-        if(entry.managed && existsSync(directory)) {
+        if(entry.entrypoint && existsSync(directory)) {
           installationDirectory(this.root,name);
           removed=join(this.root,'.removed-'+randomUUID());
           renameSync(directory,removed);
@@ -525,16 +492,13 @@ export class RunnerRegistry extends EventEmitter {
     this.emit('restarting',name);
     await this.stopHost(name);
     const switching=nextPath!==undefined && nextPath!==entry.entrypoint;
-    const candidate={...entry,entrypoint:nextPath ?? entry.entrypoint,managed:nextPath===undefined ? entry.managed : 1};
+    const candidate={...entry,entrypoint:nextPath ?? entry.entrypoint};
     try {
       await this.start(candidate);
       db.exec('SAVEPOINT select_runner');
       try {
         db.prepare('UPDATE installed_runners SET enabled=1,entrypoint=? WHERE name=?').run(candidate.entrypoint,name);
-        if (candidate.managed) {
-          if (switching) db.prepare('INSERT OR REPLACE INTO runner_installations(name,previousEntrypoint) VALUES(?,?)').run(name,entry.managed ? entry.entrypoint : null);
-          this.persistSchema(name);
-        }
+        if (switching) db.prepare('UPDATE runner_installations SET previousEntrypoint=? WHERE name=?').run(entry.entrypoint,name);
         db.exec('RELEASE select_runner');
       } catch(error) {db.exec('ROLLBACK TO select_runner; RELEASE select_runner'); throw error;}
     } catch(error) {

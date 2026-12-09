@@ -30,6 +30,8 @@ type Graph = SelectorGraph & {
   ids(): string[];
 };
 const membershipTargets: NodeType[] = ['app','user','profile','team'];
+const workspaceApplicationId = 0x50415050; // PAPP
+const workspaceSchemaVersion = 1;
 export type EventGraph = Pick<Store,'selects'|'eventRecipients'|'allowsEvent'>;
 export function isProcessApp(node:NodeRecord) {
   return node.type==='app' && (node.manifest as {run?:{type?:string}} | null)?.run?.type==='process';
@@ -52,15 +54,9 @@ export function normalizeCallData(method:string,data:any,targetType?:NodeType) {
   return method.startsWith('$.') && data===undefined ? {} : data;
 }
 
-function storedPermissions(value:string):Permissions {
-  const permissions:Permissions=JSON.parse(value);
-  for (const rule of permissions ?? []) Reflect.deleteProperty(rule,'delivery');
-  return permissions;
-}
-
 function decode(row: SqlNode): NodeRecord {
   const {scope,...fields}=row;
-  return {...fields,...(scope && {scope:JSON.parse(scope)}), permissions:storedPermissions(row.permissions), manifest: row.manifest ? JSON.parse(row.manifest) : null};
+  return {...fields,...(scope && {scope:JSON.parse(scope)}), permissions:JSON.parse(row.permissions), manifest: row.manifest ? JSON.parse(row.manifest) : null};
 }
 
 function emailKey(input: unknown) {
@@ -91,39 +87,22 @@ function subset(left:Set<string>,right:Set<string>) {
 
 export class Store {
   readonly db: DatabaseSync;
-  profileTerminal:(method:string)=>boolean=()=>false;
   constructor(db: DatabaseSync) {
     this.db = db;
-    db.exec('CREATE TABLE IF NOT EXISTS user_env(user TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(user,key))');
-    // SQLite requires foreign keys off while replacing a referenced table.
-    db.exec('PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000;');
+    db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.exec('CREATE TABLE IF NOT EXISTS store_migrations(version INTEGER PRIMARY KEY)');
-      const version=Number(db.prepare('SELECT MAX(version) AS version FROM store_migrations').get()?.version ?? 0);
-      if (![0,1,2,3,4].includes(version)) throw Error('Unsupported workspace database version');
-      if (version < 3) {
-        db.exec(`CREATE TABLE nodes_v2 (
-          id TEXT PRIMARY KEY, parentId TEXT REFERENCES nodes(id), type TEXT NOT NULL,
-          name TEXT NOT NULL, status TEXT NOT NULL, email TEXT UNIQUE, permissions TEXT NOT NULL,
-          manifest TEXT, lastIssue TEXT, profile TEXT, scope TEXT,
-          CHECK(type IN ('workspace','team','user','app','profile','client')),
-          CHECK(status IN ('working','stopped','stopping','error')),
-          CHECK((type='workspace') = (id='~')),
-          CHECK((type='workspace') = (parentId IS NULL)),
-          CHECK((type='user') = (email IS NOT NULL)),
-          CHECK(type!='workspace' OR permissions='null')
-        ) STRICT;`);
-        if (version===2) db.exec('INSERT INTO nodes_v2 SELECT * FROM nodes; DROP TABLE nodes');
-        if (version===1) {
-          db.exec(`INSERT INTO nodes_v2(id,parentId,type,name,status,email,permissions,manifest,lastIssue)
-            SELECT id,parentId,type,name,status,email,permissions,manifest,lastIssue FROM nodes;
-            DROP TABLE nodes;`);
-        }
-        db.exec('ALTER TABLE nodes_v2 RENAME TO nodes; INSERT INTO store_migrations VALUES(3)');
+      const application=Number(db.prepare('PRAGMA application_id').get()!.application_id);
+      const version=Number(db.prepare('PRAGMA user_version').get()!.user_version);
+      if (application === workspaceApplicationId && version === workspaceSchemaVersion) {
+        db.exec('COMMIT');
+        return;
       }
-      if (version < 4) {
-        db.exec(`CREATE TABLE nodes_v4 (
+      if (application !== 0 || version !== 0 || db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get()) {
+        throw Error('Unsupported workspace database. Start with an empty database or restore a compatible workspace backup.');
+      }
+      db.exec(`
+        CREATE TABLE nodes (
           id TEXT PRIMARY KEY, parentId TEXT REFERENCES nodes(id), type TEXT NOT NULL,
           name TEXT NOT NULL, status TEXT NOT NULL, email TEXT, permissions TEXT NOT NULL,
           manifest TEXT, lastIssue TEXT, profile TEXT, scope TEXT,
@@ -136,68 +115,45 @@ export class Store {
           CHECK((type='membership') = (targetId IS NOT NULL)),
           CHECK(type!='workspace' OR permissions='null')
         ) STRICT;
-        INSERT INTO nodes_v4(id,parentId,type,name,status,email,permissions,manifest,lastIssue,profile,scope)
-          SELECT id,parentId,type,name,status,email,permissions,manifest,lastIssue,profile,scope FROM nodes;
-        DROP TABLE IF EXISTS team_members;
-        DROP TABLE nodes;
-        ALTER TABLE nodes_v4 RENAME TO nodes;
-        INSERT INTO store_migrations VALUES(4);`);
-      }
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS personal_subscriptions(
-          node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, rules TEXT NOT NULL
-        ) STRICT;
-        CREATE TABLE IF NOT EXISTS http_names(
+        CREATE TABLE user_env(
+          user TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, key TEXT NOT NULL, value TEXT NOT NULL,
+          PRIMARY KEY(user,key)
+        );
+        CREATE TABLE http_names(
           node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, name TEXT UNIQUE NOT NULL
         ) STRICT;
-        CREATE TABLE IF NOT EXISTS profile_inheritance(
+        CREATE TABLE profile_inheritance(
           profile TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
           runner TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(profile,runner)
         ) STRICT;
-        CREATE INDEX IF NOT EXISTS nodes_parent ON nodes(parentId);
-        CREATE INDEX IF NOT EXISTS nodes_email ON nodes(email) WHERE email IS NOT NULL;
-        CREATE INDEX IF NOT EXISTS nodes_target ON nodes(targetId) WHERE targetId IS NOT NULL;
-        CREATE UNIQUE INDEX IF NOT EXISTS unique_membership ON nodes(parentId,targetId) WHERE targetId IS NOT NULL;
-        CREATE TABLE IF NOT EXISTS permission_graph_revision (
+        CREATE INDEX nodes_parent ON nodes(parentId);
+        CREATE INDEX nodes_email ON nodes(email) WHERE email IS NOT NULL;
+        CREATE INDEX nodes_target ON nodes(targetId) WHERE targetId IS NOT NULL;
+        CREATE UNIQUE INDEX unique_membership ON nodes(parentId,targetId) WHERE targetId IS NOT NULL;
+        CREATE TABLE permission_graph_revision (
           id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL
         ) STRICT;
-        INSERT OR IGNORE INTO permission_graph_revision VALUES(1,0);
-        CREATE TRIGGER IF NOT EXISTS permission_graph_insert AFTER INSERT ON nodes BEGIN
+        INSERT INTO permission_graph_revision VALUES(1,0);
+        CREATE TRIGGER permission_graph_insert AFTER INSERT ON nodes BEGIN
           UPDATE permission_graph_revision SET revision=revision+1 WHERE id=1;
         END;
-        CREATE TRIGGER IF NOT EXISTS permission_graph_delete AFTER DELETE ON nodes BEGIN
+        CREATE TRIGGER permission_graph_delete AFTER DELETE ON nodes BEGIN
           UPDATE permission_graph_revision SET revision=revision+1 WHERE id=1;
         END;
-        CREATE TRIGGER IF NOT EXISTS permission_graph_update AFTER UPDATE OF parentId,type,status,permissions,targetId ON nodes
+        CREATE TRIGGER permission_graph_update AFTER UPDATE OF parentId,type,status,permissions,targetId ON nodes
         WHEN OLD.parentId IS NOT NEW.parentId OR OLD.type IS NOT NEW.type OR OLD.status IS NOT NEW.status
           OR OLD.permissions IS NOT NEW.permissions OR OLD.targetId IS NOT NEW.targetId BEGIN
           UPDATE permission_graph_revision SET revision=revision+1 WHERE id=1;
         END;
-        INSERT INTO nodes(id,type,name,status,permissions) VALUES('~','workspace','workspace','working','null')
-          ON CONFLICT(id) DO NOTHING;
-        INSERT OR IGNORE INTO store_migrations VALUES (1);
+        INSERT INTO nodes(id,type,name,status,permissions) VALUES('~','workspace','workspace','working','null');
+        PRAGMA application_id=${workspaceApplicationId};
+        PRAGMA user_version=${workspaceSchemaVersion};
       `);
-      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='migrated_profile_methods'").get()) {
-        db.exec('CREATE TABLE migrated_profile_methods(node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, rules TEXT NOT NULL)');
-        const save=db.prepare('INSERT INTO migrated_profile_methods VALUES(?,?)');
-        const update=db.prepare('UPDATE nodes SET permissions=? WHERE id=?');
-        for (const row of db.prepare("SELECT id,permissions FROM nodes WHERE permissions!='null'").all()) {
-          const rules=JSON.parse(String(row.permissions)) as Array<Rule & {cli?:Rule['methods']}>;
-          // Legacy method wildcards did not authorize PROFILE terminals. Preserve that boundary even for lists without a CLI rule.
-          const terminal=rules.filter(rule=>rule.cli!==undefined).map(({node,nodeType,deny,cli})=>({node,nodeType,deny,methods:cli}));
-          save.run(row.id,JSON.stringify(terminal));
-          if (terminal.length) update.run(JSON.stringify(rules.map(({cli,...rule})=>rule)),row.id);
-        }
-      }
-      db.exec(`CREATE TRIGGER IF NOT EXISTS replace_migrated_methods AFTER UPDATE OF permissions ON nodes BEGIN
-        DELETE FROM migrated_profile_methods WHERE node=NEW.id;
-      END`);
-      if (version < 4 && db.prepare('PRAGMA foreign_key_check').get()) throw Error('Workspace foreign key violation');
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
-    } finally { db.exec('PRAGMA foreign_keys=ON'); }
+    }
   }
 
   get(id: string): NodeRecord | undefined {
@@ -570,13 +526,9 @@ export class Store {
     const targets = this.chain(target,graph).map(n=>n.id);
     try {
       this.profileFor(actor,graph);
-      const profileMethod=target.type==='profile' && capability==='methods' && method && this.profileTerminal(method);
-      return this.paths(actor,graph).some(chain=>chain.every(owner=>{
-        const snapshot=profileMethod && this.db.prepare('SELECT rules FROM migrated_profile_methods WHERE node=?').get(owner.id);
-        const rules=snapshot ? JSON.parse(String(snapshot.rules)) : owner.permissions;
-        return allowsAtLevel(rules,this.chain(owner,graph).map(n=>n.id),targets,target.type,actorId,method,capability,data,
-          (selector,types)=>this.resolveNodes(owner.id,selector,types,graph),graph,bound);
-      }));
+      return this.paths(actor,graph).some(chain=>chain.every(owner=>
+        allowsAtLevel(owner.permissions,this.chain(owner,graph).map(n=>n.id),targets,target.type,actorId,method,capability,data,
+          (selector,types)=>this.resolveNodes(owner.id,selector,types,graph),graph,bound)));
     } catch { return false; }
   }
   allowsLiveExecutor(actor:string,target:string,method:string,data?:unknown) {
@@ -591,7 +543,7 @@ export class Store {
   allowsEvent(receiver:string,source:string,event:string,data?:unknown) {
     return this.permitted(receiver,source,'events',event,data);
   }
-  hasHttp(id:string) { return this.permitted(id,id,'http'); }
+  hasHttp(id:string,forLaunch=false) { return this.permitted(id,id,'http',undefined,undefined,false,forLaunch); }
   canDiscover(actor:string,target:string) { return this.permitted(actor,target,'discover'); }
 
   private restrictionSubject(id:string) {
@@ -744,13 +696,6 @@ export class Store {
     return {decision:'dependsOnData'};
   }
 
-  getSubscriptions(id:string): any[] {
-    const row=this.db.prepare('SELECT rules FROM personal_subscriptions WHERE node=?').get(id);
-    return row ? JSON.parse(String(row.rules)) : [];
-  }
-  setSubscriptions(id:string,rules:any[]) {
-    this.db.prepare('INSERT OR REPLACE INTO personal_subscriptions(node,rules) VALUES(?,?)').run(id,JSON.stringify(rules));
-  }
   getByHttpName(name:string) {
     const row=this.db.prepare('SELECT node FROM http_names WHERE name=?').get(name);
     return row ? this.get(String(row.node)) : undefined;
@@ -802,14 +747,10 @@ export class Store {
       if (data.profile!==null && (typeof data.profile!=='string' || this.get(data.profile)?.type!=='profile'))
         throw Error('Invalid APP profile');
       this.db.prepare('UPDATE nodes SET profile=? WHERE id=?').run(data.profile,id);
-    } else if (method==='$.permissions.get') {
-      const snapshot=this.db.prepare('SELECT rules FROM migrated_profile_methods WHERE node=?').get(id);
-      result={permissions:node.permissions,...(snapshot && {migratedProfileMethods:storedPermissions(String(snapshot.rules))})};
-    }
+    } else if (method==='$.permissions.get') result={permissions:node.permissions};
     else if(method==='$.permissions.set') {
       validatePermissions(data.permissions);
-      changed=!isDeepStrictEqual(data.permissions,node.permissions) ||
-        !!this.db.prepare('SELECT 1 FROM migrated_profile_methods WHERE node=?').get(id);
+      changed=!isDeepStrictEqual(data.permissions,node.permissions);
       if (changed) {
         this.db.prepare('UPDATE nodes SET permissions=? WHERE id=?').run(JSON.stringify(data.permissions),id);
         this.clearPermissionPaths();

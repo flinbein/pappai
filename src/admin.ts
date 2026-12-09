@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "./store.ts";
-import { issueCode, migrateAuth } from "./auth.ts";
+import { issueCode, initializeAuth } from "./auth.ts";
 
 const args = process.argv.slice(2);
 const [action, selector, id] = args;
@@ -17,7 +17,7 @@ mkdirSync(dirname(location),{recursive:true});
 const db = new DatabaseSync(location);
 try {
   const store = new Store(db);
-  migrateAuth(db);
+  initializeAuth(db);
   db.exec("BEGIN IMMEDIATE");
   try {
     const matches = action === "otp" && email ? store.usersByEmail(email) : [];

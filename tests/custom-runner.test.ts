@@ -24,10 +24,11 @@ test('APP instances receive admitted calls and events after the runner is ready'
         return setTimeout(()=>{instances.set(data.appId,{events:[], options:data.configuration.options});reply({});},75);
       }
       if (method==='@instance.stop') { instances.delete(data.appId); return reply({}); }
+      if (method==='@instance.state') return reply({active:0,slots:{busy:0,limit:8},queue:{pending:0,limit:100}});
       if (method==='@instance.event') { instances.get(data.appId).events.push(data.input); return reply({}); }
       if (method==='@instance.call') return reply({...instances.get(data.appId),caller:data.input.from});
     });
-    process.send({type:'runnerReady',payload:{appInstances:true,manifestDocumentation:'Use the inspect feature.',configurationOptions:{runnerTag:{type:'text',default:'registered'}},runConfigurationSchema:{
+    process.send({type:'runnerReady',payload:{appInstances:true,appExecutorSnapshot:true,manifestDocumentation:'Use the inspect feature.',configurationOptions:{runnerTag:{type:'text',default:'registered'}},runConfigurationSchema:{
       type:'object',additionalProperties:false,required:['settings'],
       properties:{settings:{type:'object',properties:{features:{type:'object'}},additionalProperties:false}},
     }}});
@@ -41,20 +42,22 @@ test('APP instances receive admitted calls and events after the runner is ready'
   await call('~','$.runners.add',{name:'instance-fixture',entrypoint});
   for (let count=0;count<100 && !service.runner.configurations().some(entry=>entry.name==='instance-fixture');count++)
     await new Promise(resolve=>setTimeout(resolve,10));
-  const guide=await call('~','$.children.appManifestSchema',{runner:'instance-fixture'});
-  assert.match(guide.doc,/Use the inspect feature/);
-  assert.match(guide.doc,/runnerTag/);
-  const validate=compilePolicySchema(guide.schema);
-  assert.ok(validate({settings:{},options:{prefix:{type:'text'}}}),JSON.stringify(validate.errors));
-  assert.equal(validate({settings:{},unrecognised:true}),false);
   const {id}=await configuredApp(call,'~',{name:'Instance',permissions:null,source:{manifest:{
     instance:{settings:{features:{inspect:{type:'method',version:'1',description:'Inspect events'}}}},
   }}});
+  const guide=await call(id,'$.app.manifest.getSettingsSchema',{runner:'instance-fixture'});
+  assert.match(guide.doc,/Use the inspect feature/);
+  assert.match(guide.doc,/runnerTag/);
+  const validate=compilePolicySchema(guide.schema);
+  assert.ok(validate({}),JSON.stringify(validate.errors));
+  assert.equal(validate({settings:{}}),false);
+  assert.deepEqual(await call(id,'$.app.executors.get'),{snapshot:null});
   await call(id,'$.app.runnerConfiguration.set',{configuration:'instance',runner:'instance-fixture'});
   const starting=call(id,'$.lifecycle.start');
   assert.notEqual(service.store.get(id)?.status,'working');
   await starting;
   assert.equal(service.store.get(id)?.status,'working');
+  assert.deepEqual(await call(id,'$.app.executors.get'),{snapshot:{active:0,slots:{busy:0,limit:8},queue:{pending:0,limit:100}}});
   service.controller.emitSystem('~','external.update',{example:1},id);
   const inspected=await call(id,'inspect');
   assert.equal(inspected.caller,admin.id);
@@ -62,93 +65,43 @@ test('APP instances receive admitted calls and events after the runner is ready'
   assert.ok(inspected.events.some(event=>event.event==='external.update' && event.data.example===1));
   await call(id,'$.lifecycle.stop');
   assert.equal(service.store.get(id)?.status,'stopped');
+  assert.deepEqual(await call(id,'$.app.executors.get'),{snapshot:null});
 });
 
-test('a registered IPC runner validates and receives its own settings without process fields', async t=>{
-  const dir = mkdtempSync(join(tmpdir(),'pappai-custom-runner-'));
-  const install=join(dir,'prepend');
+test('a management-only runner can register and a legacy APP runner is rejected',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pappai-custom-runner-'));
+  const install=join(dir,'tools');
   mkdirSync(install);
-  const entrypoint = join(install,'adapter.cjs');
-  const settingsSchema={type:'object',properties:{prefix:{type:'string'}},required:['prefix'],additionalProperties:false};
+  const entrypoint=join(install,'adapter.cjs');
   writeFileSync(entrypoint,`
-    process.send({type:'runnerReady',payload:{runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},methods:{version:{description:'Runner version'}},settingsSchema:${JSON.stringify(settingsSchema)}}});
+    process.send({type:'runnerReady',payload:{methods:{version:{description:'Runner version'}}}});
     process.on('message', msg=>{
-      if(msg.type==='runnerCall') return process.send({type:'runnerReply',payload:{id:msg.id,result:process.env.PAPPAI_RUNNER_NAME}});
-      if (msg.type==='close') return process.disconnect();
-      if (msg.type!=='dispatch') return;
-      const {id,appId,data,settings,holdFirst}=msg.job;
-      const send=(type,fields={})=>process.send({type,payload:{appId,id,...fields}});
-      send('started');
-      send('written',{workerId:id});
-      send('reply',{result:{text:settings.prefix+data,command:'command' in settings,cwd:'cwd' in settings,config:JSON.parse(process.env.PAPPAI_RUNNER_CONFIG),holdFirst}});
-      send('exit');
+      if(msg.type==='runnerCall') process.send({type:'runnerReply',payload:{id:msg.id,result:process.env.PAPPAI_RUNNER_NAME}});
+      if(msg.type==='close') process.disconnect();
     });
   `);
-  const db = new DatabaseSync(':memory:');
-  const service = createService({db,origin:'http://localhost',runnerRoot:dir});
-  t.after(async ()=>{await service.close();db.close();rmSync(dir,{recursive:true,force:true});});
-  const actor = service.store.ensureAdmin('registry@example.test');
-  const call = (node,method,data)=>service.controller.call(actor.id,{node,method,data,timeoutMs:3000});
-  await assert.rejects(call('~','$.runners.add',{name:'prepend',entrypoint,config:{}}),/schema/);
-  await call('~','$.runners.add',{name:'prepend',entrypoint});
-  const help=service.controller.help(actor.id,{node:'~',features:'runners.prepend.version'});
-  assert.equal(help['runners.prepend.version']?.description,'Runner version');
-  const guide=await call('~','$.children.appManifestSchema',{runner:'prepend'});
-  assert.equal(guide.format,'legacyRun');
-  assert.match(guide.doc,/legacy/);
-  assert.ok(compilePolicySchema(guide.schema)({settings:{},executors:{}}));
-  const runners = await call('~','$.runners.list',{});
-  assert.deepEqual(runners.find(entry=>entry.name==='prepend').settingsSchema,settingsSchema);
-  const source = prefix=>({manifest:{run:{type:'prepend',settings:{prefix,features:{
-    format:{type:'method',version:'1',description:'prepend a prefix',schema:{input:{type:'string'}}}}}},
-    executors:{mode:'oneShot'}}});
-  const {id}=await configuredApp(call,'~',{name:'formatter',permissions:[],source:source('test:')});
-  await assert.rejects(call(id,'$.app.manifest.set',{source:source(17)}),/registered runner schema/);
-  assert.equal(service.controller.help(actor.id,{node:id}).format.version,'1');
-  await call(id,'$.lifecycle.start',{});
-  assert.deepEqual(await call(id,'format','hello'),{text:'test:hello',command:false,cwd:false,config:{},holdFirst:false});
-  const broken=join(install,'broken.cjs');
-  writeFileSync(broken,'process.exit(1);');
-  await assert.rejects(call('~','$.runners.restart',{name:'prepend',entrypoint:broken}),/readiness/);
-  assert.equal(await call('~','runners.prepend.version',{}),'prepend');
-  const replacement=join(install,'replacement.cjs');
-  writeFileSync(replacement,`process.send({type:'runnerReady',payload:{runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},}});process.on('message',m=>{if(m.type==='close')process.disconnect()})`);
-  await call('~','$.runners.restart',{name:'prepend',entrypoint:replacement});
-  assert.equal((await call('~','$.runners.list',{})).find(r=>r.name==='prepend').previousEntrypoint,entrypoint);
-  await call('~','$.runners.restart',{name:'prepend',entrypoint});
-  const restricted=service.store.create('~','user',{name:'limited',email:'limited@example.test',permissions:[{node:'~',methods:true}]});
-  service.store.setStatus(restricted.id,'working');
-  await assert.rejects(service.controller.call(restricted.id,{node:'~',method:'runners.prepend.version',data:{}}),/Permission denied/);
-  await call('~','$.runners.delete',{name:'prepend'});
-  assert.equal(existsSync(install),false);
-  assert.equal(service.store.get(id)?.status,'error');
-  mkdirSync(install);
-  writeFileSync(entrypoint,`process.send({type:'runnerReady',payload:{runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},}});process.on('message',m=>{
-    if (m.type==='close')return process.disconnect();
-    if (m.type==='dispatch'){const {id,appId}=m.job;process.send({type:'reply',payload:{id,appId,result:'reinstalled'}})}
-  });`);
-  await call('~','$.runners.add',{name:'prepend',entrypoint});
-  await call(id,'$.lifecycle.start',{});
-  assert.equal(await call(id,'format','hello'),'reinstalled');
-});
-
-test('unregistering a legacy installation preserves its shared directory',async t=>{
-  const dir=mkdtempSync(join(tmpdir(),'pappai-old-layout-'));
-  const legacy=join(dir,'shared');
-  mkdirSync(legacy);
-  const entrypoint=join(legacy,'index.cjs');
-  writeFileSync(entrypoint,'process.on("message",m=>{if(m.type==="close")process.disconnect()})');
   const db=new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE installed_runners(name TEXT PRIMARY KEY,entrypoint TEXT,enabled INTEGER NOT NULL)');
-  db.prepare('INSERT INTO installed_runners VALUES(?,?,0)').run('old',entrypoint);
   const service=createService({db,origin:'http://localhost',runnerRoot:dir});
   t.after(async()=>{await service.close();db.close();rmSync(dir,{recursive:true,force:true});});
-  const actor=service.store.ensureAdmin('operator@example.test');
-  const call=(method:string,data:unknown)=>service.controller.call(actor.id,{node:'~',method,data});
-  await call('$.runners.delete',{name:'old'});
-  assert.equal(existsSync(entrypoint),true);
-  mkdirSync(join(dir,'old'));
-  await assert.rejects(call('$.runners.add',{name:'old',entrypoint}),/named runner directory/);
+  await service.initialized;
+  const admin=service.store.ensureAdmin('registry@example.test');
+  const call=(node,method,data={})=>service.controller.call(admin.id,{node,method,data,timeoutMs:3000});
+  await call('~','$.runners.add',{name:'tools',entrypoint});
+  assert.equal(await call('~','runners.tools.version'),'tools');
+  assert.equal(service.runner.configurations().some(entry=>entry.name==='tools'),false);
+  const {id}=await configuredApp(call,'~',{name:'Example'});
+  await assert.rejects(call(id,'$.app.manifest.getSettingsSchema',{runner:'tools'}),/Runner unavailable/);
+  const legacy=join(install,'old.cjs');
+  writeFileSync(legacy,`process.send({type:'runnerReady',payload:{runConfigurationSchema:{type:'object',additionalProperties:false}}});
+    process.on('message',message=>{if(message.type==='close') process.disconnect();});`);
+  await assert.rejects(call('~','$.runners.restart',{name:'tools',entrypoint:legacy}),/requires appInstances/);
+  assert.equal(await call('~','runners.tools.version'),'tools');
+  const replacement=join(install,'replacement.cjs');
+  writeFileSync(replacement,"process.send({type:'runnerReady',payload:{}});process.on('message',m=>{if(m.type==='close')process.disconnect()});");
+  await call('~','$.runners.restart',{name:'tools',entrypoint:replacement});
+  assert.equal((await call('~','$.runners.list')).find(r=>r.name==='tools').previousEntrypoint,entrypoint);
+  await call('~','$.runners.delete',{name:'tools'});
+  assert.equal(existsSync(install),false);
 });
 
 test('registered profile host reads an input through the actual caller file view',async t=>{
@@ -167,7 +120,7 @@ test('registered profile host reads an input through the actual caller file view
     process.send({type:'profileMethods',payload:{methods:['check']}});
     const profileDocuments={'':{description:'Runner profile',doc:'Runner overview',version:'1'},storage:{description:'Stored records',version:'1'}};
     const profileMethodDocs={check:{type:'method',version:'1',description:'Read the fixture',doc:'Provide a readable file.',schema:{input:{type:'object',properties:{file:{type:'string'}},required:['file'],additionalProperties:false},output:{type:'object',properties:{bytes:{type:'integer'}},required:['bytes'],additionalProperties:false}}}};
-    process.send({type:'runnerReady',payload:{profileDocuments,profileMethodDocs,runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},}});
+    process.send({type:'runnerReady',payload:{profileDocuments,profileMethodDocs,}});
   `);
   const db=new DatabaseSync(':memory:');
   const service=createService({db,origin:'http://localhost',runnerRoot:dir});

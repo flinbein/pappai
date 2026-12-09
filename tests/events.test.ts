@@ -55,7 +55,7 @@ async function fixture(t) {
 test('USER subscriptions belong to a single WebSocket and expire with the authenticated session',async t=>{
   const {actor,connect,logout,address,store,controller}=await fixture(t);
   const sender=store.create('~','team',{name:'Sender',permissions:null}).id;
-  const a=await connect('/ws/events'), b=await connect();
+  const a=await connect(), b=await connect();
   assert.ok((await a.rpc('discover')).result.some(node => node.id === actor));
   const help = await a.rpc('help',{node:'~',features:'$.workspace',description:false});
   assert.deepEqual(help.result['$.workspace'],{type:'document',version:'1'});
@@ -70,15 +70,17 @@ test('USER subscriptions belong to a single WebSocket and expire with the authen
   const add={subscriptions:[{id:'ui',node:sender,events:'chat.message'}]};
   assert.deepEqual((await a.rpc('subscriptions.add',add)).result,{});
   assert.ok((await a.rpc('subscriptions.add',add)).error);
-  assert.deepEqual((await a.rpc('subscriptions.disable',{ids:['ui']})).result,{});
-  assert.equal((await a.rpc('subscriptions.get')).result.subscriptions[0].enabled,false);
-  assert.deepEqual((await a.rpc('subscriptions.enable',{ids:['ui']})).result,{});
+  for (const action of ['disable','enable','remove']) {
+    assert.match((await a.rpc('subscriptions.'+action,{ids:['ui']})).error.message,/Unknown subscription operation/);
+  }
+  assert.match((await a.rpc('subscriptions.add',{subscriptions:[{id:'false-events',events:false}]})).error.message,
+    /Invalid WebSocket subscription/);
   const report=await b.rpc('publish',{event:'chat.message',data:'hello',to:actor});
   assert.match(report.error.message,/no declared application events/);
   const delivery=controller.publish(sender,{event:'chat.message',data:'hello',to:actor});
   assert.deepEqual(delivery,{});
   await a.rpc('subscriptions.get');
-  assert.deepEqual(a.received[0].params,{from:sender,event:'chat.message',subscription:'ui',data:'hello'});
+  assert.deepEqual(a.received[0].params,{from:sender,event:'chat.message',subscriptionIds:['ui'],data:'hello'});
   assert.deepEqual(b.received,[]);
   const close=Promise.all([once(a.ws,'close'),once(b.ws,'close')]);
   logout();

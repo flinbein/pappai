@@ -1,6 +1,0 @@
-{
-  "name": "pappai-proxy-events",
-  "private": true,
-  "type": "module",
-  "dependencies": {"@opentui/core": "0.9.9"}
-}

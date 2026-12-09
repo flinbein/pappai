@@ -1,10 +1,8 @@
 {
-  "run": {
-    "type": "process",
+  "extract": {
     "settings": {
       "cwd": ".",
-      "command": "node",
-      "args": ["extract.cjs"],
+      "queue": {"slots": 1},
       "features": {
         "message.extractText": {
           "type": "method",
@@ -20,9 +18,15 @@
             "output": {"type": "string"}
           }
         }
-      }
+      },
+      "triggers": [
+        {
+          "method": "message.extractText",
+          "run": {"command": "node", "args": ["extract.cjs"]},
+          "input": {"stdin": {"from": "parameters", "select": "/input"}},
+          "response": {"stdout": "json"}
+        }
+      ]
     }
-  },
-  "executors": {"mode": "oneShot", "poolSize": 1},
-  "subscriptions": []
+  }
 }

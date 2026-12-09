@@ -30,6 +30,5 @@ process.on('message',msg=>{
   }
 });
 process.send({type:'runnerReady',payload:{kind:'codex',
-  runConfigurationSchema:{type:'object',properties:{},additionalProperties:false},
   profileTerminalMethods:{terminal:{description:'Test terminal',schema:{input:{type:'object',additionalProperties:false}}}},
 }});

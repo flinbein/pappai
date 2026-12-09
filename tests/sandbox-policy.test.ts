@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { sandboxFor } from '../src/permits.ts';
-import { ProcessRunner } from '../src/runner.ts';
+import { ProcessInstance } from '../src/process-instance.ts';
 import { Store } from '../src/store.ts';
 
 const bwrap={skip:process.env.PAPPAI_TEST_BWRAP !== '1',timeout:10000};
@@ -32,25 +31,19 @@ test('saving filesystem permits validates existing components and preserves prio
 });
 
 async function probe(t, rules, data, code:string) {
-  const runner=new ProcessRunner();
-  t.after(()=>runner.close());
-  const reply=once(runner,'reply');
-  const exit=once(runner,'exit');
   const script=`
     const fs=require('node:fs');
     function read(path) {try{return fs.readFileSync(path,'utf8');}catch{return null;}}
     function write(path) {try{fs.writeFileSync(path,'changed');return true;}catch{return false;}}
-    process.stdin.once('data',part=>{
-      const {id,data}=JSON.parse(part);
-      const result=(()=>{${code}})();
-      process.stdout.write(JSON.stringify({id,result})+'\\n');
-      process.stdin.destroy();
-    });`;
-  runner.dispatch({id:'mask-probe',appId:'sandbox-policy',from:'test',method:'probe',data,
-    settings:{cwd:'/',command:'node',args:['-e',script]},sandbox:sandboxFor([rules])});
-  const [message]=await Promise.race([reply,exit.then(([end])=>{throw Error(end.issue ?? 'No reply');})]);
-  await exit;
-  return message.result;
+    const data=JSON.parse(fs.readFileSync(0,'utf8'));
+    process.stdout.write(JSON.stringify((()=>{${code}})()));`;
+  const settings={cwd:'/',features:{probe:{type:'method'}},triggers:[{
+    method:'probe',run:{command:process.execPath,args:['-e',script]},
+    input:{stdin:{from:'parameters' as const,select:'/input'}},response:{stdout:'json' as const},
+  }]};
+  const instance=new ProcessInstance('sandbox-policy',{settings,options:{}},sandboxFor([rules]));
+  t.after(()=>instance.close());
+  return instance.call({id:'mask-probe',from:'test',method:'probe',data},Date.now()+5000);
 }
 
 test('bubblewrap masks a denied subtree and regrants a writable grandchild',bwrap,async t=>{

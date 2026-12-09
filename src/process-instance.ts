@@ -30,7 +30,7 @@ type Work = {key:string;input:Input;rule:Rule;deadline:number;resolve:(value:unk
 type Active = Work & {executorId:string;child:ChildProcess;done:Promise<void>};
 type Starting = {executorId:string;cancelled?:Error;done:Promise<void>;reject:Work['reject']};
 type OutputFrame = {kind:1|2;data:string};
-type Pipe = {child?:ChildProcess;ready?:boolean;announced?:boolean;frames:OutputFrame[];bytes:number;code?:number;
+type Pipe = {child?:ChildProcess;ready?:boolean;announced?:boolean;framed?:boolean;frames:OutputFrame[];bytes:number;code?:number;
   error?:string;wake?:()=>void;drain?:()=>void;terminal?:{rows:number;cols:number}};
 type Lease = Pick<Assignment,'runtimeMounts'|'sandbox'> & {executorEnv?:Record<string,string>};
 export type ProcessServices = {
@@ -38,6 +38,7 @@ export type ProcessServices = {
   assign?:(id:string,callId:string)=>Promise<void>;
   request:(id:string,message:{id:string;method:string;params:unknown})=>void;
   stderr?:(id:string,bytes:Buffer)=>void;
+  diagnostic?:(message:string)=>void;
   release:(id:string)=>void;
 };
 const maxOutput = 1024*1024;
@@ -188,8 +189,8 @@ export class ProcessInstance {
     if (this.#pipes.has(input.id)) throw Error('Duplicate pipe');
     const pipe:Pipe={frames:[],bytes:0,...(input.streamMode==='terminal' && {terminal:geometry ?? {rows:24,cols:80}})};
     this.#pipes.set(input.id,pipe);
-    void this.#schedule(input.id,rule,input,deadline).catch(error=>{
-      pipe.error=error.message;
+    void this.#schedule(input.id,rule,input,deadline).catch(()=>{
+      pipe.error='APP stream command failed';
       pipe.wake?.();
     });
     return {};
@@ -205,7 +206,7 @@ export class ProcessInstance {
     const frames=pipe.frames.splice(0);
     pipe.bytes=0;
     pipe.drain?.();
-    if (!pipe.terminal) {
+    if (!pipe.framed) {
       pipe.child?.stdout?.resume();
       pipe.child?.stderr?.resume();
     }
@@ -219,11 +220,12 @@ export class ProcessInstance {
     const stdin=pipe?.child?.stdin;
     if (!pipe || !stdin) throw Error('Pipe input is unavailable');
     if (pipe.code!==undefined || pipe.error || stdin.destroyed) return {};
-    if (data===undefined && !pipe.terminal) stdin.end();
+    if (data===undefined && !pipe.framed) stdin.end();
     else {
       if (data!==undefined && data.length>44_000) throw Error('Pipe input frame is too large');
       const bytes=data===undefined ? Buffer.from([4]) : Buffer.from(data,'base64');
-      try { await writeBytes(stdin,pipe.terminal ? packet(1,bytes) : bytes); }
+      const frame=data===undefined && !pipe.terminal ? packet(3,Buffer.alloc(0)) : packet(1,bytes);
+      try { await writeBytes(stdin,pipe.framed ? frame : bytes); }
       catch (error) {
         if (!isClosedPipe(error)) throw error;
       }
@@ -269,9 +271,9 @@ export class ProcessInstance {
   }
 
   state() {
-    const named=[...this.#persistent.values()].flatMap(worker=>worker.executorId ? [worker.executorId] : []);
-    const ids=[...this.#active.values(),...this.#starting.values()].map(worker=>worker.executorId).concat(named);
-    return {active:ids.length,ids,queued:this.#queued.length+this.#delivering.size,restarting:this.#restarting};
+    const active=this.#active.size+[...this.#persistent.values()].filter(worker=>worker.running).length;
+    return {active,slots:{busy:this.#active.size+this.#starting.size,limit:this.#slots},
+      queue:{pending:this.#queued.length+this.#delivering.size,limit:queueLimit},restarting:this.#restarting};
   }
 
   respond(id:string,requestId:string,response:{error?:unknown;result?:unknown}) {
@@ -367,7 +369,10 @@ export class ProcessInstance {
       const {key}=work;
       const starting:Starting={executorId:randomUUID(),reject:work.reject,done:Promise.resolve()};
       this.#starting.set(key,starting);
-      starting.done=this.#start(work,starting).catch(work.reject).finally(()=>{
+      starting.done=this.#start(work,starting).catch(error=>{
+        if (!starting.cancelled) this.#services?.diagnostic?.('Process launch: '+String(error?.message ?? error));
+        work.reject(error);
+      }).finally(()=>{
         this.#starting.delete(key);
         this.#pump();
       });
@@ -419,7 +424,7 @@ export class ProcessInstance {
       child.stderr?.on('data',(bytes:Buffer)=>this.#services?.stderr?.(id,bytes));
       child.stdin?.on('error',()=>{});
       child.stdin?.end();
-      child.on('error',()=>{});
+      child.on('error',()=>this.#services?.diagnostic?.('Process launch failed'));
       const lifetime=worker.config.maxLifetimeMs && setTimeout(()=>child.kill('SIGKILL'),worker.config.maxLifetimeMs);
       worker.done=new Promise<void>(resolve=>child.once('close',()=>{
         if (lifetime) clearTimeout(lifetime);
@@ -429,7 +434,10 @@ export class ProcessInstance {
         worker.done=undefined;
         resolve();
       }));
-    },()=>{worker.executorId=undefined;}).finally(()=>{worker.starting=undefined;});
+    },error=>{
+      worker.executorId=undefined;
+      if (!this.#closing && !this.#restarting) this.#services?.diagnostic?.('Process launch: '+String(error?.message ?? error));
+    }).finally(()=>{worker.starting=undefined;});
     return starting;
   }
 
@@ -479,7 +487,7 @@ export class ProcessInstance {
   }
 
   async #launch(id:string,input:Input,run:Persistent,stdin:unknown,deadline:number,cancelled:()=>Error|undefined,
-      terminal?:Pipe['terminal'],temporary=false):
+      terminal?:Pipe['terminal'],temporary=false,bridgePipe=false):
       Promise<Running & {body:string;terminalLaunch?:Buffer}> {
     const {settings,options,directory}=this.#configuration;
     const parameters={id:input.id,caller:input.from,from:input.from,
@@ -497,12 +505,12 @@ export class ProcessInstance {
     const job:Assignment<ProcessSettings>={...input,data:input.data,id,appId:this.#appId,sandbox:this.#sandbox,
       settings:{cwd:directoryPath,command,args,env}};
     let terminalLaunch:Buffer|undefined;
-    if (terminal) {
-      const launch=Buffer.from(JSON.stringify({argv:[command,...args],env:{},tty:true}));
+    if (terminal || bridgePipe) {
+      const launch=Buffer.from(JSON.stringify({argv:[command,...args],env:{},tty:!!terminal,splitStderr:!!terminal}));
       if (launch.length>65_536) throw Error('Terminal command is too long');
       const header=Buffer.alloc(8);
       header.writeUInt32BE(launch.length);
-      encodeTerminalSize(terminal.cols,terminal.rows).copy(header,4);
+      encodeTerminalSize(terminal?.cols ?? 80,terminal?.rows ?? 24).copy(header,4);
       terminalLaunch=Buffer.concat([header,launch]);
       job.settings={...job.settings,command:'/usr/bin/python3',args:['-I','-c',terminalBridge]};
     }
@@ -542,7 +550,7 @@ export class ProcessInstance {
     const {run}=rule;
     const pipe=this.#pipes.get(key);
     const {id,child,channel,release,body,terminalLaunch}=await this.#launch(starting.executorId,input,run,rule.input?.stdin,deadline,
-      ()=>starting.cancelled,pipe?.terminal,true);
+      ()=>starting.cancelled,pipe?.terminal,true,!!pipe && !!this.#sandbox);
     this.#starting.delete(key);
     child.stderr?.on('data',(bytes:Buffer)=>this.#services?.stderr?.(id,bytes));
     if (channel) {
@@ -552,10 +560,11 @@ export class ProcessInstance {
     let terminalDone:Promise<void>|undefined;
     if (pipe) {
       pipe.child=child;
+      pipe.framed=!!terminalLaunch;
       const capture=(kind:1|2)=>(chunk:Buffer)=>{
         pipe.frames.push({kind,data:chunk.toString('base64')});
         pipe.bytes+=chunk.length;
-        if (!pipe.terminal && pipe.bytes>=128*1024) { child.stdout?.pause(); child.stderr?.pause(); }
+        if (!pipe.framed && pipe.bytes>=128*1024) { child.stdout?.pause(); child.stderr?.pause(); }
         pipe.wake?.();
       };
       if (terminalLaunch) {
@@ -564,10 +573,14 @@ export class ProcessInstance {
           for await (const frame of frames(child.stdout!)) {
             if (frame.kind===0) {
               const status=JSON.parse(frame.data.toString());
-              if (status.error) throw Error('APP stream command failed');
+              if (status.error) {
+                this.#services?.diagnostic?.('Process launch failed');
+                throw Error('APP stream command failed');
+              }
               if (status.started) { pipe.ready=true; pipe.wake?.(); }
               if (Number.isInteger(status.exitCode)) pipe.code=status.exitCode;
             } else if (frame.kind===1 || frame.kind===2) {
+              if (frame.kind===2) this.#services?.stderr?.(id,frame.data);
               capture(frame.kind)(frame.data);
               if (pipe.bytes>=128*1024 && !pipe.error) {
                 await new Promise<void>(resolve=>{pipe.drain=resolve;});
@@ -596,7 +609,10 @@ export class ProcessInstance {
       child.kill('SIGKILL');
     },limit) : undefined;
     const done=new Promise<void>(resolve=>{
-      child.once('error',error=>{ issue=error; });
+      child.once('error',error=>{
+        this.#services?.diagnostic?.('Process launch failed');
+        issue=error;
+      });
       if (!pipe) child.stdout?.on('data',(chunk:Buffer)=>{
         if (!input.method || rule.response==='rpc' || issue) return;
         length+=chunk.length;

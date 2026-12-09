@@ -46,7 +46,7 @@ try {
 }
 
 async function checkEntries(dist) {
-  for (const file of ['index.html', 'console.html', 'terminal.html']) {
+  for (const file of ['index.html', 'console.html']) {
     const html = await readFile(join(dist, file), 'utf8');
     const prefix = '/_web/' + version + '/assets/';
     const urls = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(match => match[1]);

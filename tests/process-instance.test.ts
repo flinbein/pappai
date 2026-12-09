@@ -44,7 +44,7 @@ test('a process instance schedules a command and passes patterned input with EOF
   assert.deepEqual(await instance.call({id:'job',from:'caller',method:'report',data:{format:'json'}},Date.now()+5000),{
     input:'json\n{"format":"json"}',
   });
-  assert.deepEqual(instance.state(),{active:0,ids:[],queued:0,restarting:false});
+  assert.deepEqual(instance.state(),{active:0,slots:{busy:0,limit:1},queue:{pending:0,limit:100},restarting:false});
 });
 
 test('a process instance queues both inputs and rejects overflow without evicting accepted work', async t => {
@@ -67,10 +67,10 @@ test('a process instance queues both inputs and rejects overflow without evictin
   const calls=Array.from({length:100},(_,index)=>
     instance.call({id:String(index),from:'caller',method:'report',data:null},deadline).catch(error=>error.message));
   await assert.rejects(instance.call({id:'overflow',from:'caller',method:'report',data:null},deadline),/full/);
-  const {ids,...state}=instance.state();
-  assert.deepEqual(state,{active:1,queued:100,restarting:false});
-  assert.equal(ids.length,1);
-  assert.match(ids[0],/^[a-f0-9-]{36}$/i);
+  const state=instance.state();
+  assert.deepEqual(state.slots,{busy:1,limit:1});
+  assert.deepEqual(state.queue,{pending:100,limit:100});
+  assert.equal(state.restarting,false);
   for (let index=1;index<calls.length;index++) instance.cancel(String(index));
   instance.cancel('accepted:0');
   assert.equal(await calls[0],'ok');

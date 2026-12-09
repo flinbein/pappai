@@ -35,9 +35,8 @@ type CodexTerminal = ReturnType<typeof import('./runner-installation.ts').codexT
 export type TerminalHooks = {
   watchStream?(check:()=>void):()=>void;
   track?(stream:MethodStream,node:string,method:string):void;
-  watchStderr?(stream:MethodStream,node:string,executor?:string):void;
-  feature?(actor:string,node:string,method:string,input:unknown,mode:StreamMode,context?:PermissionContext,origin?:TerminalOrigin,viaMcp?:boolean):'command'|'queue'|'profile'|'stderr'|'codexUser'|'codexAdmin';
-  command?(node:string,method:string,parameters:{input:unknown;caller:string}):{argv:string[];env?:Record<string,string>;cwd?:string}|undefined;
+  watchStderr?(stream:MethodStream,node:string):void;
+  feature?(actor:string,node:string,method:string,input:unknown,mode:StreamMode,context?:PermissionContext,origin?:TerminalOrigin,viaMcp?:boolean):'queue'|'profile'|'stderr'|'codexUser'|'codexAdmin';
   queue?(actor:string,node:string,method:string,input:unknown,stream:MethodStream,context?:PermissionContext,view?:TerminalView):Promise<unknown>;
   response?(worker:string,id:string):{stream?:MethodStream;complete:(result:unknown,error?:Error)=>void};
   prepareCli(actor: string, node: string, method: string, input: any, signal: AbortSignal): Promise<CliAction>;
@@ -47,8 +46,8 @@ export type TerminalHooks = {
   rpc(actor: string, method: string, params: any, view: TerminalView, signal: AbortSignal, ctx?:PermissionContext,
     onCallAllocated?:(callId:string)=>void): Promise<any>;
 };
-type Command = {command?: string; argv?: string[]; env?: Record<string,string>; cwd?:string; fileView?:'sandbox'};
-type Run = {argv:string[]; cwd:string; withRpc:boolean; tty:boolean; appCommand?:boolean; caller?:string; reportStdinClosed?:boolean; env?:Record<string,string>};
+type Command = {argv?: string[]; env?: Record<string,string>; cwd?:string; fileView?:'sandbox'};
+type Run = {argv:string[]; cwd:string; withRpc:boolean; tty:boolean; env?:Record<string,string>};
 type TerminalProcess = {child: ChildProcess; sandboxed: boolean};
 type TerminalContext = {
   viaMcp?: boolean;
@@ -97,10 +96,7 @@ function checkCommand(command: Command, caller?:string) {
       command.cwd.includes('\0') || posix.normalize(command.cwd) !== command.cwd ||
       command.cwd.length > 4096 || command.cwd.length > 1 && command.cwd.endsWith('/')))
     throw Error('Enter an absolute working directory');
-  if (command.command !== undefined) {
-    if (typeof command.command !== 'string' || !command.command.trim() || command.command.includes('\0') ||
-        command.argv !== undefined) throw Error('Enter a terminal command');
-  } else if (!Array.isArray(command.argv) || !command.argv.length || !command.argv[0] ||
+  if (!Array.isArray(command.argv) || !command.argv.length || !command.argv[0] ||
       command.argv.some(arg => typeof arg !== 'string' || arg.includes('\0'))) throw Error('Invalid terminal argv');
   if (command.env !== undefined && (!command.env || typeof command.env !== 'object' || Array.isArray(command.env) ||
       Object.entries(command.env).some(([k,v]) => !k || /[=\0]/.test(k) ||
@@ -191,7 +187,7 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number,s
     try {
       stream.check();
       if (kind==='stderr') {
-        hooks!.watchStderr!(stream,node,input.executor);
+        hooks!.watchStderr!(stream,node);
       } else if (kind==='queue') {
         const result=await hooks!.queue!(actor,node,method,input,stream,permissions,context.mounted);
         if (!stream.accepted) {
@@ -223,15 +219,7 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number,s
           const action=await hooks!.prepareCli(actor,node,method,input,stream.life.signal);
           stream.check();
           process=launch(running,action,cols,rows,action);
-        } else {
-          const command=hooks!.command!(node,method,{input,caller:actor});
-          if (!command) throw Error('Missing stream command');
-          const appContext={...running,actor:node,origin:'executor' as const,
-            permissions:undefined,mounted:undefined,scope:undefined,worker:undefined,forceSandbox:false};
-          const run={argv:command.argv,cwd:command.cwd ?? '/tmp',withRpc:true,appCommand:true,caller:actor,
-            tty:mode==='terminal',reportStdinClosed:true};
-          process=launch(appContext,command,cols,rows,undefined,run);
-        }
+        } else throw Error('Unsupported stream feature');
         const {child}=process;
         let diagnostic='';
         child.stderr!.on('data',bytes=>{diagnostic=(diagnostic+bytes.toString()).slice(-2048);});
@@ -241,7 +229,7 @@ function openStream(context:TerminalContext,params:any,cols:number,rows:number,s
       }
     } catch(error) {
       if (stream.life.signal.aborted) return;
-      const message=kind==='command' ? 'APP stream command failed' : (error as Error).message;
+      const message=(error as Error).message;
       if (!stream.accepted) {stream.emit('startFailed',message); stream.finish(1);}
       else {try {await writeBytes(stream.output,packet(2,Buffer.from(message)));} finally {stream.finish(1);} }
     } finally {execution.abort();session?.close();}
@@ -514,8 +502,7 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
   if (context.children.size >= 16) throw Error('Too many terminal processes');
   const filePermissions=codex && !codex.admin ? codexFilePermissions(store,actor,context.permissions) : context.permissions;
   const view: TerminalView = store.fileSnapshot(actor,filePermissions,context.mounted?.sandbox ?? undefined,forceSandbox);
-  if (run?.appCommand && !view.sandbox) throw Error('APP sandbox required');
-  if (!view.sandbox && (action || (run && !run.appCommand))) {
+  if (!view.sandbox && (action || run)) {
     view.sandbox = {read: [], write: [], network: true};
     view.allows = (path, write = false) => path === '/tmp' || path.startsWith('/tmp/') ||
       fileLevel([], path) >= (write ? 2 : 1);
@@ -563,12 +550,12 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
     }
   }
   try {
-    if ((sandbox || codex || run?.appCommand || context.origin==='browser') && hooks && (run ? run.withRpc : !action || action.calls?.length))
+    if ((sandbox || codex || context.origin==='browser') && hooks && (run ? run.withRpc : !action || action.calls?.length))
       broker = terminalBroker(() => !active.aborted && authorized(), (request, socket, connectionSignal) =>
         dispatch({...context, signal: AbortSignal.any([active,connectionSignal]), depth: context.depth + 1,
           origin: sandbox ? 'sandbox' : context.origin,
           scope: action ?? context.scope, mounted:view},request,socket,view),undefined,codex?.admin ? actor : undefined);
-    if (run && !run.appCommand) {
+    if (run) {
       view.privateTmp = ownedTmp = mkdtempSync('/run/pappai-run-');
       if (context.mounted?.sandbox && run.cwd.startsWith('/tmp/')) {
         const fd = pinWorkingDirectory(actor,run.cwd,context.mounted);
@@ -596,7 +583,7 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
       mkdirSync(mountpoint, {mode: 0o700});
       scratchMountpoint = mountpoint;
     }
-    checkCommand(command,run?.appCommand ? run.caller : undefined);
+    checkCommand(command);
     const childFds = [...fds,...(view.sharedCwd ? [view.sharedCwd.fd] : [])];
     const verifyMounts: {path:string; mode:string; inode?:string; dev?:string}[] = [];
     const options = sandbox && terminalSandboxArgs({appId: actor, sandbox, settings}, {
@@ -616,7 +603,6 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
       ...(codexCwd && sandbox && {HOME:codexCwd}),
       ...(!sandbox && broker && {PAPPAI_RPC_SOCKET:broker.path}),
       ...(view.scratch && {PAPPAI_CLI_TMP: view.scratch.path})};
-    if (run?.appCommand && run.cwd!=='/' && !view.allows(run.cwd)) throw Error('APP working directory is unavailable');
     const home=Object.hasOwn(childEnv,'HOME') ? (childEnv as Record<string,string>).HOME : undefined;
     const initialHome=!action && !run && home && posix.isAbsolute(home) && view.allows(home) ? home : undefined;
     const {fileView,...launchCommand}=command;
@@ -633,7 +619,7 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
       ...(verifyMounts.length && {verifyMounts}),
       ...(pipe && {tty:false,reportStdinClosed:true}),
       ...(codex && {cwd:codexCwd,strictCwd:true,cwdError:'Codex working directory is unavailable'}),
-      ...(run && {tty:run.tty,strictCwd:run.appCommand,reportStdinClosed:run.reportStdinClosed,cwd:run.cwd==='/' || view.allows(run.cwd) ? run.cwd : '/tmp'})}));
+      ...(run && {tty:run.tty,cwd:run.cwd==='/' || view.allows(run.cwd) ? run.cwd : '/tmp'})}));
     if (data.length > 65536) throw Error('Terminal command is too long');
     const header = Buffer.alloc(8);
     header.writeUInt32BE(data.length);
@@ -689,14 +675,13 @@ function launch(context: TerminalContext, command: Command, cols: number, rows: 
   finally { for (const fd of [...fds,...setupFds]) closeSync(fd); }
 }
 
-function rejectStart(ws: WebSocket, manual: boolean, error: string, code = 1011) {
+function rejectStart(ws: WebSocket, error: string, code = 1011) {
   if (ws.readyState !== WebSocket.OPEN) return;
-  ws.send(JSON.stringify(manual ? {error, startFailed: true} : {error}));
+  ws.send(JSON.stringify({error, startFailed: true}));
   ws.close(code);
 }
 
 function relayTerminal(ws: WebSocket, {child, sandboxed}: ReturnType<typeof launch>,
-  manual: boolean,
   authorized: (touch: boolean) => boolean,
 ) {
   const input = child.stdin!, output = child.stdout!;
@@ -724,13 +709,13 @@ function relayTerminal(ws: WebSocket, {child, sandboxed}: ReturnType<typeof laun
         let info;
         try { info = JSON.parse(data.toString()); }
         catch { return ws.terminate(); }
-        if (!started && info?.startFailed === true && typeof info.error === 'string') return rejectStart(ws, manual, info.error);
+        if (!started && info?.startFailed === true && typeof info.error === 'string') return rejectStart(ws, info.error);
         if (!started && info?.started === true && typeof info.program === 'string') {
           started = true;
-          ws.send(JSON.stringify(manual ? {started: true, program: info.program, sandboxed} : {sandboxed}));
+          ws.send(JSON.stringify({started: true, program: info.program, sandboxed}));
         } else if (started && !completed && Number.isInteger(info?.exitCode)) {
           completed = true;
-          if (manual) ws.send(JSON.stringify({exitCode: info.exitCode}));
+          ws.send(JSON.stringify({exitCode: info.exitCode}));
         } else return ws.terminate();
       }
     }
@@ -760,7 +745,7 @@ function relayTerminal(ws: WebSocket, {child, sandboxed}: ReturnType<typeof laun
   child.once('close', (code, signal) => {
     if (ws.readyState !== WebSocket.OPEN) return;
     if (!started && !signal && (diagnostic || code !== 0)) {
-      return rejectStart(ws, manual, diagnostic.trim() || 'Could not start terminal');
+      return rejectStart(ws, diagnostic.trim() || 'Could not start terminal');
     }
     ws.close(completed && !pending.length ? 1000 : 1011);
   });
@@ -794,13 +779,12 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
     const url = req.url ?? '';
     const path = url.split('?',1)[0];
     const params = new URLSearchParams(url.slice(path.length+1));
-    if (closing || !['/api/ws/terminal','/ws/terminal'].includes(path)) return reject('404 Not Found');
+    if (closing || path !== '/api/ws/terminal' || params.get('start') !== 'manual') return reject('404 Not Found');
     for (const [key,value] of params) {
       const valid = (key === 'sandbox' && value === '1') || (key === 'start' && value === 'manual') ||
         (key === 'browserSession' && /^[a-zA-Z0-9_-]+$/.test(value));
       if (!valid || params.getAll(key).length > 1) return reject('404 Not Found');
     }
-    const manual = params.has('start');
     const forceSandbox = params.has('sandbox');
     if (req.headers.origin !== address.origin || req.headers.host !== address.host) return reject('403 Forbidden');
     const actor = user(req, true, params.get('browserSession') ?? undefined);
@@ -865,28 +849,25 @@ export function attachTerminals(server: Server, address: URL, store: Store, user
           }
           const action = cli === undefined ? undefined : await prepare(context, cli);
           const terminal = launch(context, action ? {argv: action.argv, env: action.env} : command, cols, rows, action);
-          relayTerminal(ws, terminal, manual, touch => user(req, touch) === actor);
-        } catch (error) { rejectStart(ws, manual, (error as Error).message); }
+          relayTerminal(ws, terminal, touch => user(req, touch) === actor);
+        } catch (error) { rejectStart(ws, (error as Error).message); }
       }
-      if (manual) {
-        ws.once('message', (raw, binary) => {
-          if (closing || user(req) !== actor) return ws.terminate();
-          let request;
-          try { if (!binary) request = JSON.parse(raw.toString()); } catch {}
-          const {command, argv, env, cwd, fileView, cli, cols, rows, stdio, sixel} = request ?? {};
-          try {
-            if (cli === undefined) checkCommand({command, argv, env, cwd, fileView});
-            else if (command !== undefined || argv !== undefined || env !== undefined || cwd !== undefined || fileView !== undefined)
-              throw Error('Invalid CLI action launch');
-          } catch (error) { return rejectStart(ws, manual, (error as Error).message, 1008); }
-          if ((cols !== undefined || rows !== undefined) && (!validDimension(cols) || !validDimension(rows))) {
-            return rejectStart(ws, manual, 'Invalid terminal dimensions', 1008);
-          }
-          void start({command, argv, env, cwd, fileView}, cli, cols, rows, stdio, sixel===true);
-        });
-      } else {
-        void start({argv: ['/bin/sh', '-i']});
-      }
+      ws.once('message', (raw, binary) => {
+        if (closing || user(req) !== actor) return ws.terminate();
+        let request;
+        try { if (!binary) request = JSON.parse(raw.toString()); } catch {}
+        const {command, argv, env, cwd, fileView, cli, cols, rows, stdio, sixel} = request ?? {};
+        try {
+          if (command !== undefined) throw Error('Use terminal argv to launch a command');
+          if (cli === undefined) checkCommand({argv, env, cwd, fileView});
+          else if (argv !== undefined || env !== undefined || cwd !== undefined || fileView !== undefined)
+            throw Error('Invalid CLI action launch');
+        } catch (error) { return rejectStart(ws, (error as Error).message, 1008); }
+        if ((cols !== undefined || rows !== undefined) && (!validDimension(cols) || !validDimension(rows))) {
+          return rejectStart(ws, 'Invalid terminal dimensions', 1008);
+        }
+        void start({argv, env, cwd, fileView}, cli, cols, rows, stdio, sixel===true);
+      });
     });
   });
   return {

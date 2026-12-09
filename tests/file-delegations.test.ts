@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { closeSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { EventEmitter } from 'node:events';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -190,35 +191,59 @@ test('successful reply, cancellation, timeout and executor loss revoke the assig
   const db = new DatabaseSync(':memory:');
   const store = new Store(db);
   const admin = store.ensureAdmin('file-grants@example.test');
+  const settings={features:{read:{type:'method',version:'1',description:'Read'}}};
   const app = store.create('~','app',{name:'worker',permissions:[],manifest:{
-    run:{type:'process',settings:{cwd:'/',command:'node',features:{read:{
-      type:'method',version:'1',description:'read'}}}},executors:{mode:'oneShot'}}});
+    configuration:'worker',template:{settings},run:{type:'process',settings},executors:{mode:'oneShot'},
+  }});
   const jobs = [];
-  const runner=Object.assign(new EventEmitter(),{dispatch:job=>jobs.push(job),deliver(){},rejectReply(){},stop(){}});
+  const runner=new EventEmitter();
   const files=new FileDelegations(store);
-  const controller=new Controller(store,runner,files);
+  let instanceId:string;
+  const controller=new Controller(store,runner,{
+    instanceConfiguration:()=>({settings,options:{}}),
+    async instanceRequest(_runner,operation,data,signal){
+      if (operation==='configure') instanceId=data.instanceId;
+      if (operation!=='call') return {};
+      const completion=Promise.withResolvers<string>();
+      const id=randomUUID();
+      jobs.push({id,callId:data.input.id,...completion});
+      signal?.addEventListener('abort',()=>completion.reject(signal.reason),{once:true});
+      return completion.promise;
+    },
+    executorStart:job=>{files.socketFor(job.id,job.appId);},
+    executorExit:id=>files.executorExit(id),
+    callOpened:files.callOpened.bind(files),
+    callAssigned:files.callAssigned.bind(files),
+    callClosed:files.callClosed.bind(files),
+  });
   const dir=mkdtempSync(join(tmpdir(),'pappai-finish-'));
   const path=join(dir,'test');
   writeFileSync(path,'data');
-  t.after(()=>{controller.shutdown(); rmSync(dir,{recursive:true,force:true}); db.close();});
+  t.after(()=>{controller.shutdown(); files.close(); rmSync(dir,{recursive:true,force:true}); db.close();});
   await controller.call(admin.id,{node:app.id,method:'$.lifecycle.start'});
   for (const outcome of ['result','cancel','timeout','exit']) {
     const signal=new AbortController();
     const pending=controller.call(admin.id,{node:app.id,method:'read',read:[path],
       timeoutMs:outcome==='timeout'?60:1000},signal.signal);
     const job=jobs.at(-1);
+    runner.emit('instanceExecutor','process',{appId:app.id,instanceId,id:job.id,cwd:'/'},
+      (_result,error)=>assert.equal(error,undefined,error));
     const endpoint=files.socketFor(job.id)!;
-    const params={callId:job.id,path,mode:'read'};
+    const params={callId:job.callId,path,mode:'read'};
     await assert.rejects(files.executorRequest(job.id,app.id,'files.open',params),/denied/);
-    runner.emit('started',job);
+    runner.emit('instanceCallAssign','process',{appId:app.id,instanceId,workerId:job.id,callId:job.callId},
+      (_result,error)=>assert.equal(error,undefined,error));
     const {handle}=await files.executorRequest(job.id,app.id,'files.open',params);
     if (outcome==='result') {
-      runner.emit('reply',{id:job.id,appId:app.id,result:'done'});
+      job.resolve('done');
       assert.equal(await pending,'done');
     } else {
       if (outcome==='cancel') signal.abort();
-      if (outcome==='exit') runner.emit('exit',{id:job.id,appId:app.id});
-      await assert.rejects(pending,/cancel|timed out|exit/i);
+      if (outcome==='exit') {
+        runner.emit('exit',{id:job.id,appId:app.id});
+        job.reject(Error('Executor exited'));
+      }
+      await assert.rejects(pending,/abort|cancel|timed out|exit/i);
     }
     await assert.rejects(files.executorRequest(job.id,app.id,'files.open',params),/denied/);
     if (outcome!=='exit') {

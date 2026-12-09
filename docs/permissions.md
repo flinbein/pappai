@@ -125,4 +125,4 @@ Use `methods` to allow a USER to launch a terminal or pipe method. Its name sele
 ]
 ```
 
-After upgrading, existing permission lists retain their former CLI decisions for PROFILE terminal methods, including denies and the absence of a grant. Inspect the optional `migratedProfileMethods` list in `$.permissions.get` to review these decisions. Submit the intended combined list with `$.permissions.set` to replace the saved rules.
+PROFILE terminal methods and ordinary PROFILE methods share the stored `methods` rules. Read them with `$.permissions.get` and replace them with `$.permissions.set`.

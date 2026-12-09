@@ -114,10 +114,9 @@ test('bundled panel and assets are public; terminal and RPC retain their access 
     assert.equal((await send(path)).status, 404, path);
   }
   assert.equal((await send('/nodes/abc', 'POST')).status, 404);
-  for (const path of ['/rpc','/api/rpc']) {
-    assert.equal((await send(path, 'POST')).status, 401);
-    assert.equal((await send(path, 'POST', { Origin: 'https://other.example' })).status, 403);
-  }
+  assert.equal((await send('/rpc', 'POST')).status, 404);
+  assert.equal((await send('/api/rpc', 'POST')).status, 401);
+  assert.equal((await send('/api/rpc', 'POST', { Origin: 'https://other.example' })).status, 403);
   assert.equal((await send('/files/')).status, 401);
   for (const path of ['/api','/api/','/api/files/','/api/terminal','/api/ws/web','/api/ws/terminal',
     '/api/api/session','/api/auth/unknown','/api'+script]) {
@@ -168,15 +167,18 @@ test('HTTP and both WebSockets share the same USER session and canonical logout 
   assert.equal(secondIdentity.user,actor);
   assert.notEqual(secondIdentity.browserSession,browserSession);
   assert.equal((await send('/api/rpc','POST',{Cookie:'pappai-local-session='+browserSession},{})).status,401);
-  for (const prefix of ['', '/api']) {
-    const session=await send(prefix+'/session','GET',headers);
-    assert.deepEqual(JSON.parse(session.body),{user:actor,browserSession,canChooseSandbox:true,canManageApps:true});
-    const rpc=await send(prefix+'/rpc','POST',headers,{jsonrpc:'2.0',id:1,method:'discover'});
-    assert.ok(JSON.parse(rpc.body).result.some(node=>node.id===actor));
-    const login=await send(prefix+'/auth/login/options','POST',{},{});
-    assert.equal(login.status,200);
-    assert.ok(JSON.parse(login.body).challenge);
-  }
+  const session=await send('/api/session','GET',headers);
+  assert.deepEqual(JSON.parse(session.body),{user:actor,browserSession,canChooseSandbox:true,canManageApps:true});
+  const rpc=await send('/api/rpc','POST',headers,{jsonrpc:'2.0',id:1,method:'discover'});
+  assert.ok(JSON.parse(rpc.body).result.some(node=>node.id===actor));
+  const login=await send('/api/auth/login/options','POST',{},{});
+  assert.equal(login.status,200);
+  assert.ok(JSON.parse(login.body).challenge);
+  assert.equal((await send('/session','GET',headers)).status,404);
+  assert.equal((await send('/auth/login/options','POST',{},{})).status,404);
+  assert.equal((await send('/auth/logout','POST',headers,{})).status,404);
+  const oldEvents=new WebSocket('ws://127.0.0.1:'+port+'/ws/events',{origin,headers:{...headers,Host:new URL(origin).host}});
+  assert.match((await once(oldEvents,'error'))[0].message,/404/);
   for (const path of ['/api/ws/web?browserSession=', '/api/ws/terminal?start=manual&browserSession=']) {
     const ws=new WebSocket('ws://127.0.0.1:'+port+path+browserSession,{origin,headers:{...secondHeaders,Host:new URL(origin).host}});
     const [,response]=await once(ws,'unexpected-response');
@@ -185,7 +187,7 @@ test('HTTP and both WebSockets share the same USER session and canonical logout 
     ws.on('error',()=>{});
     ws.terminate();
   }
-  const clients=await Promise.all(['/api/ws/web','/ws/events','/api/ws/web?browserSession='+browserSession,
+  const clients=await Promise.all(['/api/ws/web','/api/ws/web?browserSession='+browserSession,
     '/api/ws/terminal?browserSession='+browserSession+'&start=manual'].map(async path=>{
     const ws=new WebSocket('ws://127.0.0.1:'+port+path,{origin,headers:{...headers,Host:new URL(origin).host}});
     await once(ws,'open');
@@ -207,24 +209,24 @@ test('switching current changes the entry while retained assets keep their origi
   const bundled = await send('/');
   assert.equal(bundled.status, 200);
 
-  async function activate(version: string, terminalEntry: string) {
+  async function activate(version: string) {
     const dir = join(root, 'releases', version);
     await mkdir(join(dir, 'assets'), { recursive: true });
     await writeFile(join(dir, 'index.html'), `<script src="/_web/${version}/assets/panel.js"></script>`);
-    await writeFile(join(dir, 'terminal.html'), terminalEntry);
     await writeFile(join(dir, 'assets', 'panel.js'), JSON.stringify(version));
     await writeFile(join(root, 'next'), version + '\n');
     await rename(join(root, 'next'), join(root, 'current'));
   }
-  await activate('3.0.0', 'legacy standalone terminal');
-  const worker=await send('/api/web-worker-v1.js');
+  await activate('3.0.0');
+  const worker=await send('/api/web-worker-v2.js');
   assert.equal(worker.headers['cache-control'],'no-store');
   assert.match(worker.headers['content-type']!,/javascript/);
   assert.match(worker.body, /\/_web\/3\.0\.0\/assets\/shared-worker\.js/);
   assert.match((await send('/')).body, /\/_web\/3\.0\.0\//);
-  assert.equal((await send('/terminal', 'GET', headers)).body, 'legacy standalone terminal');
-  await activate('3.1.0', '<script src="/_web/3.1.0/assets/panel.js"></script>');
-  assert.match((await send('/api/web-worker-v1.js')).body,/\/_web\/3\.1\.0\/assets\/shared-worker\.js/);
+  assert.equal((await send('/terminal', 'GET', headers)).body, (await send('/')).body);
+  assert.equal((await send('/api/web-worker-v1.js')).status,404);
+  await activate('3.1.0');
+  assert.match((await send('/api/web-worker-v2.js')).body,/\/_web\/3\.1\.0\/assets\/shared-worker\.js/);
   assert.match((await send('/')).body, /\/_web\/3\.1\.0\//);
   const terminal = await send('/terminal?sandbox=1', 'GET', headers);
   assert.equal(terminal.status, 200);

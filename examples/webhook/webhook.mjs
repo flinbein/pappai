@@ -1,11 +1,9 @@
 import { createServer } from "node:http";
-import { createInterface } from "node:readline";
 
 const socketPath = process.env.PAPPAI_HTTP_SOCKET;
 const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
-if (!socketPath || !secret) {
-  throw new Error("Set PAPPAI_HTTP_SOCKET and TELEGRAM_WEBHOOK_SECRET");
-}
+if (!socketPath) throw new Error("PAPPAI_HTTP_SOCKET is unavailable");
+if (!secret) throw new Error("Set the webhookSecret APP option");
 
 const maxBodyBytes = 1024 * 1024;
 
@@ -56,14 +54,9 @@ const server = createServer((req, res) => {
   }
 });
 
-// The first event on stdin starts the listener. Drain subsequent events
-// without creating another HTTP server.
-const input = createInterface({input: process.stdin});
-input.once("line", () => server.listen(socketPath));
+server.listen(socketPath);
 
 function stop() {
-  input.close();
-  process.stdin.pause();
   server.close();
 }
 process.once("SIGINT", stop);

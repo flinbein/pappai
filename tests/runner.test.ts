@@ -1,158 +1,172 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import test from 'node:test';
-import { ProcessRunner } from '../src/runner.ts';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { ProcessInstance, type ProcessConfiguration } from '../src/process-instance.ts';
+import { ProcessRunner, type Sandbox } from '../src/runner.ts';
+import { spawnAppCommand } from '../src/sandbox.ts';
 
-const example = resolve('examples/extract-text');
-function assignment(script?: string) {
-  return {
-    id: 'call-1', appId: 'app-1', from: 'user-1', method: 'message.extractText',
-    data: { text: '  Привет  ' },
-    settings: { command: process.execPath, cwd: example, args: script ? ['-e', script] : ['extract.cjs'] },
-    sandbox: {read:[example],write:[],network:false},
-  };
+const appId='runner-test';
+const bwrap={skip:process.env.PAPPAI_TEST_BWRAP !== '1',timeout:10000};
+const sandbox={read:[],write:[],network:false};
+const input={id:'call-1',from:'caller',method:'probe',data:{}};
+
+function configuration(command: string, args: string[] = [], cwd = '/'): ProcessConfiguration {
+  const settings={cwd,features:{probe:{type:'method'}},triggers:[{
+    method:'probe',run:{command,args},response:{stdout:'json' as const},
+  }]};
+  return {settings,options:{}};
 }
 
-test('runner delivers one JSONL assignment while stdin stays open', {timeout: 10000}, async t => {
-  const runner = new ProcessRunner();
-  t.after(() => runner.close());
-  const reply = once(runner, 'reply');
-  const exit = once(runner, 'exit');
-  runner.dispatch(assignment());
-  assert.deepEqual((await reply)[0], {appId: 'app-1', id: 'call-1', result: 'Привет'});
-  assert.deepEqual((await exit)[0], {appId: 'app-1', id: 'call-1'});
+function direct(t: TestContext, config: ProcessConfiguration, policy: Sandbox = sandbox, spawn?: typeof spawnAppCommand) {
+  const instance=new ProcessInstance(appId,config,policy,spawn);
+  t.after(()=>instance.close());
+  return instance;
+}
+
+function startHost(t: TestContext) {
+  const runner=new ProcessRunner();
+  t.after(()=>runner.close());
+  const ready=once(runner,'runnerReady').then(([contract])=>contract);
+  const request=(operation:string,data={},signal?:AbortSignal)=>
+    runner.adminCall('@instance.'+operation,{appId,...data},signal,5000);
+  return {runner,ready,request};
+}
+
+test('the runner host advertises INSTANCE and serves a snapshot for a configured APP', {timeout:10000}, async t=>{
+  const {request,ready}=startHost(t);
+  const contract=await ready;
+  assert.equal(contract.appInstances,true);
+  assert.ok(contract.runConfigurationSchema.properties.settings);
+
+  const config={settings:{cwd:'/',queue:{slots:3}},options:{}};
+  await assert.rejects(request('state'),/unknown process APP instance/i);
+  assert.deepEqual(await request('configure',{instanceId:'test-instance',configuration:config,sandbox}),{resume:true});
+  await request('resume');
+  assert.deepEqual(await request('state'),{
+    active:0,slots:{busy:0,limit:3},queue:{pending:0,limit:100},restarting:false,
+  });
+  await request('stop');
+  await assert.rejects(request('state'),/unknown process APP instance/i);
 });
 
-test('runner binds replies to the assigned call and refuses foreign ids', {timeout: 10000}, async t => {
-  const runner = new ProcessRunner();
-  t.after(() => runner.close());
-  let replies = 0;
-  runner.on('reply', () => replies++);
-  const exit = once(runner, 'exit');
-  runner.dispatch(assignment('console.log(JSON.stringify({id:"foreign",result:"incorrect"}))'));
-  assert.match((await exit)[0].issue, /reply|id/i);
-  assert.equal(replies, 0);
+test('loss of the common host is reported once and future IPC calls fail', {timeout:10000}, async t=>{
+  const {runner,ready,request}=startHost(t);
+  await ready;
+  let received=0;
+  runner.on('lost',()=>received++);
+  const loss=once(runner,'lost');
+  process.kill(runner.pid!,'SIGKILL');
+  assert.match((await loss)[0],/runner/i);
+  await assert.rejects(request('state'),/runner unavailable/i);
+  await runner.close();
+  assert.equal(received,1);
 });
 
-test('a sandboxed process ignoring SIGINT is forcibly stopped after the grace period', {
-  skip: process.env.PAPPAI_TEST_BWRAP !== '1', timeout: 20000,
-}, async t => {
-  const runner = new ProcessRunner();
-  t.after(() => runner.close());
-  const ready = once(runner, 'reply');
-  const exit = once(runner, 'exit');
-  const job = assignment(`process.on('SIGINT',()=>{});
-    process.stdin.once('data',()=>console.log(JSON.stringify({id:'call-1',result:'ready'})));
-    setInterval(()=>{},1000);`);
-  runner.dispatch({...job, settings: {...job.settings, cwd:'/'}, sandbox:{read:[],write:[],network:false}});
-  assert.equal((await ready)[0].result, 'ready');
-  const start = performance.now();
-  runner.stop(job.id);
-  const [ended] = await exit;
-  assert.ok(performance.now() - start >= 9900);
-  assert.equal(ended.stopFailed, undefined);
-  assert.match(ended.issue, /executor exited/i);
+test('the INSTANCE executes Pattern input and returns one JSON result', bwrap, async t=>{
+  const config=configuration(process.execPath,['-e',
+    'process.stdout.write(JSON.stringify(JSON.parse(require("node:fs").readFileSync(0,"utf8")).text.trim()));']);
+  config.settings.triggers![0].input={stdin:{from:'parameters',select:'/input'}};
+  const instance=direct(t,config);
+  assert.equal(await instance.call({...input,data:{text:'  Привет  '}},Date.now()+5000),'Привет');
 });
 
-test('runner closes a missing executable and a rejected sandbox without a fallback', {timeout: 10000}, async t => {
-  const runner = new ProcessRunner();
-  t.after(() => runner.close());
-  for (const job of [
-    {...assignment(), settings: {...assignment().settings, command:'nonexistent-pappai-test-command'}},
-    {...assignment(), sandbox:{read:['relative'],write:[],network:false}},
-  ]) {
-    const exit = once(runner, 'exit');
-    runner.dispatch(job);
-    const [failure] = await exit;
-    assert.equal(failure.startFailed, true);
-    assert.ok(failure.issue);
-  }
+test('an unrelated Process RPC reply cannot complete an assigned call', bwrap, async t=>{
+  const {runner,ready,request}=startHost(t);
+  await ready;
+  runner.on('instanceExecutor',({id})=>{
+    runner.profileSend({type:'instanceExecutorReply',id,result:{sandbox}});
+  });
+  const script=[
+    'const channel=require("node:net").createConnection(process.env.PAPPAI_PROCESS_SOCKET);',
+    'const lines=require("node:readline").createInterface({input:channel});',
+    'lines.once("line",()=>channel.end(JSON.stringify({id:"unrelated",result:"wrong"})+"\\n"));',
+  ].join('\n');
+  const config=configuration(process.execPath,['-e',script]);
+  config.settings.triggers![0].input={rpc:true};
+  config.settings.triggers![0].response='rpc';
+  await request('configure',{instanceId:'test-instance',configuration:config,sandbox});
+  await request('resume');
+  await assert.rejects(request('call',{input,deadline:Date.now()+4000}),/connection closed|without replying/i);
 });
 
-test('loss of the common host is reported once and future dispatch fails', {timeout: 10000}, async t => {
-  const runner = new ProcessRunner();
-  t.after(() => runner.close());
-  const loss = once(runner, 'lost');
-  process.kill(runner.pid!, 'SIGKILL');
-  assert.match((await loss)[0], /runner/i);
-  assert.throws(() => runner.dispatch(assignment()), /runner/i);
+test('stopping an INSTANCE terminates a sandboxed command that ignores SIGINT', bwrap, async t=>{
+  const ready=Promise.withResolvers<void>();
+  const spawn:typeof spawnAppCommand=job=>{
+    const child=spawnAppCommand(job,true);
+    child.stdout?.once('data',()=>ready.resolve());
+    return child;
+  };
+  const instance=direct(t,configuration(process.execPath,['-e',
+    'process.on("SIGINT",()=>{});process.stdout.write("ready");setInterval(()=>{},1000);']),sandbox,spawn);
+  const pending=instance.call(input,Date.now()+5000);
+  const rejected=assert.rejects(pending,/APP stopped/);
+  await Promise.race([ready.promise,pending]);
+  await instance.close();
+  await rejected;
+  assert.equal(instance.state().active,0);
+});
+
+test('an invalid sandbox fails before the INSTANCE starts a command', bwrap, async t=>{
+  const instance=direct(t,configuration(process.execPath,['-e','process.stdout.write("false")']),
+    {read:['relative'],write:[],network:false});
+  await assert.rejects(instance.call(input,Date.now()+5000),/absolute|relative|invalid/i);
+  assert.equal(instance.state().active,0);
 });
 
 test('failed OS namespace setup does not execute the workload on the host', {
   skip: process.env.PAPPAI_TEST_BWRAP_DENIED !== '1', timeout: 10000,
-}, async t => {
-  const runner = new ProcessRunner();
-  t.after(() => runner.close());
-  const replies: unknown[] = [];
-  runner.on('reply', reply => replies.push(reply));
-  const exit = once(runner, 'exit');
-  const job = assignment('console.log(JSON.stringify({id:"call-1",result:"should never run"}))');
-  runner.dispatch({...job, settings:{...job.settings,cwd:'/'},sandbox:{read:[],write:[],network:false}});
-  const [result] = await exit;
-  assert.ok(result.issue);
-  assert.equal(result.startFailed,true);
-  assert.deepEqual(replies,[]);
+}, async t=>{
+  const dir=mkdtempSync('/var/tmp/pappai-namespace-');
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const marker=join(dir,'started');
+  const instance=direct(t,configuration(process.execPath,['-e',
+    'require("node:fs").writeFileSync(process.argv[1],"started");process.stdout.write("true");',marker]),
+    {read:[],write:[dir],network:false});
+  await assert.rejects(instance.call(input,Date.now()+5000),/exited|not permitted|sandbox/i);
+  assert.equal(existsSync(marker),false);
 });
 
-test('bubblewrap reads only granted inputs and uses a private network namespace', {
-  skip: process.env.PAPPAI_TEST_BWRAP !== '1', timeout: 15000,
-}, async t => {
-  const dir = mkdtempSync(join('/var', 'pappai-grants-'));
-  t.after(() => rmSync(dir, {recursive: true, force: true}));
-  const allowed = join(dir, 'allowed');
-  const hidden = join(dir, 'hidden');
-  writeFileSync(allowed, 'reader');
-  writeFileSync(hidden, 'hidden');
-  const hostNet = statSync('/proc/self/ns/net').ino;
-  const script = `
-    const fs = require('node:fs');
-    console.log(JSON.stringify({id:'call-1',result:{
-      text:fs.readFileSync(process.argv[1],'utf8'),hidden:fs.existsSync(process.argv[2]),
-      net:fs.statSync('/proc/self/ns/net').ino
-    }}));
-  `;
-  const runner = new ProcessRunner();
-  t.after(() => runner.close());
-  const msg = once(runner, 'reply');
-  const completed = once(runner, 'exit');
-  const original = assignment(script);
-  runner.dispatch({...original, settings:{...original.settings, cwd:'/', args:['-e',script,allowed,hidden]},
-    sandbox:{read:[allowed],write:[],network:false}});
-  const reply = await Promise.race([msg, completed.then(([end]) => {throw new Error(end.issue || 'no reply')})]);
-  assert.equal(reply[0].result.text,'reader');
-  assert.equal(reply[0].result.hidden,false);
-  assert.notEqual(reply[0].result.net,hostNet);
+test('bubblewrap reads only granted inputs and uses a private network namespace', bwrap, async t=>{
+  const dir=mkdtempSync('/var/pappai-grants-');
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const allowed=join(dir,'allowed'), hidden=join(dir,'hidden');
+  writeFileSync(allowed,'reader');
+  writeFileSync(hidden,'hidden');
+  const hostNet=statSync('/proc/self/ns/net').ino;
+  const script=[
+    'const fs=require("node:fs");',
+    'process.stdout.write(JSON.stringify({text:fs.readFileSync(process.argv[1],"utf8"),',
+    'hidden:fs.existsSync(process.argv[2]),net:fs.statSync("/proc/self/ns/net").ino}));',
+  ].join('\n');
+  const instance=direct(t,configuration(process.execPath,['-e',script,allowed,hidden]),
+    {read:[allowed],write:[],network:false});
+  const result=await instance.call(input,Date.now()+5000) as {text:string;hidden:boolean;net:number};
+  assert.equal(result.text,'reader');
+  assert.equal(result.hidden,false);
+  assert.notEqual(result.net,hostNet);
 });
 
-test('sandbox can enter a work directory without receiving its contents', {
-  skip: process.env.PAPPAI_TEST_BWRAP !== '1', timeout: 10000,
-}, async t => {
-  const dir = mkdtempSync(join('/var', 'pappai-cwd-'));
-  t.after(() => rmSync(dir, {recursive: true, force: true}));
-  writeFileSync(join(dir, 'private'), 'hidden');
-  const script = 'console.log(JSON.stringify({id:"call-1",result:[process.cwd(),require("node:fs").readdirSync(".")]}))';
-  const runner = new ProcessRunner();
-  t.after(() => runner.close());
-  const reply = once(runner, 'reply');
-  const exit = once(runner, 'exit');
-  runner.dispatch({...assignment(script), settings: {cwd:dir,command:'node',args:['-e',script]},
-    sandbox:{read:[],write:[],network:false}});
-  const [line] = await Promise.race([reply,exit.then(([end])=>{throw new Error(end.issue || 'no reply')})]);
-  assert.deepEqual(line.result,[dir,[]]);
+test('sandbox can enter a work directory without receiving its contents', bwrap, async t=>{
+  const dir=mkdtempSync('/var/pappai-cwd-');
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  writeFileSync(join(dir,'private'),'hidden');
+  const script='process.stdout.write(JSON.stringify([process.cwd(),require("node:fs").readdirSync(".")]));';
+  const instance=direct(t,configuration(process.execPath,['-e',script],dir));
+  assert.deepEqual(await instance.call(input,Date.now()+5000),[dir,[]]);
 });
 
-test('sandbox distinguishes exec failure from a workload returning nonzero', {
-  skip: process.env.PAPPAI_TEST_BWRAP !== '1', timeout: 10000,
-}, async t => {
-  const runner = new ProcessRunner();
-  t.after(() => runner.close());
-  for (const [command, startFailed] of [['/bin/pappai-missing', true], ['/bin/false', false]] as const) {
-    const exit = once(runner, 'exit');
-    runner.dispatch({...assignment(),settings:{cwd:'/',command},sandbox:{read:[],write:[],network:false}});
-    const [end] = await exit;
-    assert.equal(!!end.startFailed,startFailed);
-    assert.ok(end.issue);
+test('a failed exec reports diagnostics and an ordinary nonzero exit fails the call', bwrap, async t=>{
+  for (const command of ['/bin/pappai-missing','/bin/false']) {
+    let stderr='';
+    const instance=direct(t,configuration(command),sandbox,job=>{
+      const child=spawnAppCommand(job,true);
+      child.stderr?.on('data',bytes=>{stderr+=bytes.toString();});
+      return child;
+    });
+    await assert.rejects(instance.call(input,Date.now()+5000),/exited with status/);
+    if (command==='/bin/pappai-missing') assert.match(stderr,/no such file|not found/i);
+    else assert.equal(stderr,'');
   }
 });

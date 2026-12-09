@@ -1,10 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { namedManifest, validateNamedManifest, type StoredOptions } from './manifest-options.ts';
+import { validateNamedManifest, type StoredOptions } from './manifest-options.ts';
 import { record } from './manifest-pattern.ts';
-import { prepare } from './manifest.ts';
-import { proxyProgram, restore as proxyRules } from './proxy-events/model.mjs';
 import type { NodeRecord, Store } from './store.ts';
 
 type CloneOptions = {
@@ -48,74 +46,48 @@ function rewritePermissions(rules: unknown, ids: NodeIds) {
   }
 }
 
-function rewriteSubscriptions(rules: unknown, ids: NodeIds) {
-  if (!Array.isArray(rules)) return;
-  for (const rule of rules) {
-    for (const key of ['node']) {
-      if (Object.hasOwn(rule, key)) rule[key] = remapSelector(rule[key], ids);
-    }
-  }
-}
-
-function stripEnvironmentSecrets(settings: unknown) {
-  if (!record(settings) || !record(settings.env)) return;
-  for (const [key, value] of Object.entries(settings.env)) {
-    if (record(value) && Object.hasOwn(value, 'secret')) delete settings.env[key];
-  }
-}
-
 function cleanVariant(variant: unknown, ids: NodeIds) {
   if (!record(variant) || !record(variant.settings)) return;
   const settings = variant.settings;
-  stripEnvironmentSecrets(settings);
-  stripEnvironmentSecrets(settings.rpc);
-  for (const feature of Object.values(settings.features ?? {})) {
-    if (record(feature)) stripEnvironmentSecrets(feature.command);
+  const rewriteFilter = (filter: unknown) => {
+    if (!record(filter)) return;
+    if (Object.hasOwn(filter, 'node')) filter.node = remapSelector(filter.node, ids);
+    if (record(filter.events)) for (const schema of Object.values(filter.events)) rewriteSchema(schema, ids);
+  };
+  const rewriteNamed = (subscriptions: unknown) => {
+    if (record(subscriptions)) for (const filter of Object.values(subscriptions)) rewriteFilter(filter);
+  };
+  rewriteNamed(settings.subscriptions);
+  if (record(settings.persistent)) for (const process of Object.values(settings.persistent)) {
+    if (record(process)) rewriteNamed(process.subscriptions);
   }
-  const rules = proxyRules({run:{copy:variant}});
-  if (!rules) return;
-  const next = rules.map(rule => ({...rule, target: ids.get(rule.target) ?? rule.target}));
-  if (isDeepStrictEqual(next, rules)) return;
-  // Rewrite only the generated command. A manually edited jq program is opaque.
-  const args = settings.rpc?.args;
-  if (settings.rpc?.command !== 'jq' || !isDeepStrictEqual(args, ['-nc','--unbuffered',proxyProgram(rules)])) return;
-  variant.templateData.rules = next;
-  settings.rpc.args[2] = proxyProgram(next);
+  if (Array.isArray(settings.triggers)) for (const trigger of settings.triggers) {
+    rewriteFilter(trigger);
+    if (record(trigger?.run)) rewriteNamed(trigger.run.subscriptions);
+  }
+  if (record(settings.features)) for (const feature of Object.values(settings.features)) {
+    if (record(feature) && record(feature.schema)) for (const schema of Object.values(feature.schema)) rewriteSchema(schema, ids);
+  }
 }
 
 function cleanManifest(input: unknown, ids: NodeIds) {
   const manifest = structuredClone(input);
-  if (!record(manifest)) return manifest;
-  rewriteSubscriptions(manifest.subscriptions, ids);
-  if (namedManifest(manifest)) {
-    for (const variant of Object.values(manifest.run)) cleanVariant(variant, ids);
-  } else {
-    cleanVariant(manifest.run, ids);
-    cleanVariant(manifest.template, ids);
-  }
+  if (record(manifest)) for (const variant of Object.values(manifest)) cleanVariant(variant, ids);
   return manifest;
 }
 
-function resolveWorkingDirectories(raw: Record<string, any>, file: string, selected: string, isCodex: boolean) {
+function resolveWorkingDirectories(raw: Record<string, any>, file: string, selected: string, sourceIsProcessOrCodex: boolean) {
   const base = dirname(file);
-  const absolute = (cwd: string) => isAbsolute(cwd) ? resolve(cwd) : resolve(base, cwd);
-  const resolveCwd = (value: unknown, fallback?: string) => {
-    if (record(value) && typeof (value.cwd ?? fallback) === 'string') value.cwd = absolute(value.cwd ?? fallback);
+  const resolveCwd = (value: unknown) => {
+    if (record(value) && typeof value.cwd === 'string') value.cwd = resolve(base,value.cwd);
   };
-  if (!namedManifest(raw)) {
-    resolveCwd(raw.run?.settings, raw.run?.type === 'process' || isCodex ? '.' : undefined);
-    return;
-  }
-  for (const [name, variant] of Object.entries(raw.run)) {
+  for (const [name, variant] of Object.entries(raw)) {
     if (!record(variant) || !record(variant.settings)) continue;
     const settings = variant.settings;
-    resolveCwd(settings, name === selected && isCodex && variant.executors?.mode === 'persistent' ? '.' : undefined);
-    resolveCwd(settings.rpc, settings.cwd ?? '.');
-    for (const feature of Object.values(settings.features ?? {})) {
-      if (record(feature)) resolveCwd(feature.command, settings.cwd ?? '.');
-    }
-    for (const method of Object.values(settings.methods ?? {})) resolveCwd(method, '.');
-    resolveCwd(settings.events, '.');
+    resolveCwd(settings);
+    if (name === selected && sourceIsProcessOrCodex && settings.cwd === undefined) settings.cwd=base;
+    if (record(settings.persistent)) for (const executor of Object.values(settings.persistent)) resolveCwd(executor);
+    if (Array.isArray(settings.triggers)) for (const trigger of settings.triggers) resolveCwd(trigger?.run);
   }
 }
 
@@ -124,46 +96,37 @@ function copyApp(store: Store, node: NodeRecord, ids: NodeIds, options: CloneOpt
   const sourceRow = sources && store.db.prepare('SELECT source FROM manifest_sources WHERE appId=?').get(node.id);
   const choice = choices && store.db.prepare('SELECT configuration,runner,options FROM app_run_choices WHERE appId=?').get(node.id);
   const source = sourceRow ? JSON.parse(String(sourceRow.source)) : undefined;
-  let applied: any = cleanManifest(node.manifest, ids);
+  let applied: any = structuredClone(node.manifest);
+  cleanVariant(applied?.template, ids);
+  if (record(applied?.run?.settings)) cleanVariant(applied.run, ids);
   let raw: any;
   if (typeof source?.file === 'string') {
     // An inline snapshot cannot reacquire secret values from a subsequent file read.
-    raw = options.fileManifest ? cleanManifest(options.fileManifest(node), ids) : structuredClone(applied);
-    if (!record(raw) || Object.hasOwn(raw, 'configuration')) throw Error('Cannot snapshot APP file manifest');
-    const template = applied?.template;
+    if (!options.fileManifest) throw Error('Cannot snapshot APP file manifest');
+    raw = cleanManifest(options.fileManifest(node), ids);
+    validateNamedManifest(raw);
     const selected = String((choice && choice.configuration) || applied?.configuration || '');
     const runner = String((choice && choice.runner) || applied?.run?.type || '');
-    const codex = options.isCodexRunner?.(runner) ?? runner === 'codex';
-    resolveWorkingDirectories(raw, source.file, selected, codex);
-    if (namedManifest(raw)) {
-      validateNamedManifest(raw);
-      if (record(template)) {
-        const name = applied.configuration;
-        const previous = {run:{[name]:template}};
-        resolveWorkingDirectories(previous, source.file, name, codex);
-        if (Object.hasOwn(raw.run,name) && isDeepStrictEqual(template, raw.run[name])) {
-          applied = {...applied, template, ...(raw.subscriptions && {subscriptions:raw.subscriptions})};
-          if (!raw.subscriptions) delete applied.subscriptions;
-        } else {
-          // A fresh start rebuilds the applied runner contract from the saved recipe.
-          applied = {configuration:'',run:{type:'unconfigured',settings:{features:{}}},executors:{mode:'oneShot'}};
-        }
-      }
-    } else {
-      prepare(raw);
-      applied = raw;
+    const relativeDirectory = runner === 'process' || (options.isCodexRunner?.(runner) ?? runner === 'codex');
+    resolveWorkingDirectories(raw, source.file, selected, relativeDirectory);
+    if (record(applied?.template)) {
+      const previous = {[selected]:applied.template};
+      resolveWorkingDirectories(previous, source.file, selected, relativeDirectory);
+      if (!Object.hasOwn(raw,selected) || !isDeepStrictEqual(applied.template,raw[selected]))
+        applied = {configuration:'',run:{type:'unconfigured',settings:{features:{}}},executors:{mode:'oneShot'}};
     }
   } else if (sourceRow) {
     if (!record(source?.manifest)) throw Error('Cannot snapshot APP inline manifest');
     raw = cleanManifest(source.manifest, ids);
+    validateNamedManifest(raw);
   }
   if (sourceRow) {
     store.db.prepare('INSERT INTO manifest_sources(appId,source,allowLinks) VALUES(?,?,0)')
-      .run(copyId, JSON.stringify({manifest:raw}));
+      .run(copyId, JSON.stringify({manifest:raw,...(source.templates && {templates:source.templates})}));
   }
   if (choice) {
     const saved = JSON.parse(String(choice.options)) as StoredOptions;
-    const declarations = raw?.options ?? applied?.options ?? {};
+    const declarations = raw?.[String(choice.configuration)]?.options ?? applied?.template?.options ?? {};
     const publicOptions = Object.fromEntries(Object.entries(saved)
       .filter(([key, option]) => option.secret === false && typeof option.value === 'string' &&
         (!Object.hasOwn(declarations,key) || !declarations[key]?.secret))
@@ -213,8 +176,6 @@ export function cloneNode(store: Store, source: string, target: string, options:
       INSERT INTO nodes(id,parentId,type,name,status,email,permissions,manifest,profile,scope,targetId)
       VALUES(?,?,?,?,?,?,?,NULL,?,?,?)
     `);
-    const oldPermissions = db.prepare('SELECT rules FROM migrated_profile_methods WHERE node=?');
-    const newPermissions = db.prepare('INSERT INTO migrated_profile_methods(node,rules) VALUES(?,?)');
     for (const node of branch) {
       const id = ids.get(node.id)!;
       const permissions = structuredClone(node.permissions);
@@ -224,19 +185,8 @@ export function cloneNode(store: Store, source: string, target: string, options:
         node.email, JSON.stringify(permissions), node.profile ? ids.get(node.profile) ?? node.profile : null,
         node.type === 'profile' ? JSON.stringify(remapSelector(node.scope ?? [], ids)) : null,
         node.targetId ? ids.get(node.targetId) ?? node.targetId : null);
-      const old = oldPermissions.get(node.id);
-      if (old) {
-        const rules = JSON.parse(String(old.rules));
-        rewritePermissions(rules, ids);
-        newPermissions.run(id, JSON.stringify(rules));
-      }
       if (node.type !== 'app') continue;
       copyApp(store, node, ids, options, hasSources, hasChoices);
-      const subscriptions = store.getSubscriptions(node.id);
-      if (subscriptions.length) {
-        rewriteSubscriptions(subscriptions, ids);
-        store.setSubscriptions(id, subscriptions);
-      }
     }
     const result = {id:ids.get(source)!, nodes:branch.map(node => store.get(ids.get(node.id)!)!)};
     db.exec('RELEASE clone_node');

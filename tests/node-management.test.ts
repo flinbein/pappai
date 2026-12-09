@@ -3,7 +3,6 @@ import {DatabaseSync} from 'node:sqlite';
 import {EventEmitter} from 'node:events';
 import {Controller} from '../src/controller.ts';
 import {Store} from '../src/store.ts';
-import type {Assignment} from '../src/runner.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -140,24 +139,28 @@ test('an unconfirmed stop preserves the branch unless explicitly forced',async t
   const store=new Store(db);
   const owner=store.ensureAdmin('owner@example.test');
   const team=store.create('~','team',{name:'Temporary'});
+  const settings={features:{run:{type:'method',version:'1',description:'Run'}}};
   const app=store.create(team.id,'app',{name:'Worker',manifest:{
-    run:{type:'fixture',settings:{features:{run:{type:'method',version:'1',description:'Run'}}}},
-    executors:{mode:'persistent'},
+    configuration:'main',template:{settings},run:{type:'fixture',settings},executors:{mode:'oneShot'},
   }});
-  const jobs=new Map<string,Assignment>();
-  const runner=Object.assign(new EventEmitter(),{
-    dispatch(job:Assignment) { jobs.set(job.id!,job); },
-    stop(id:string) { const job=jobs.get(id)!; this.emit('exit',{id,appId:job.appId,stopFailed:true}); },
-    deliver(){}, rejectReply(){}, respond(){}, notify(){},
-  });
   const cleanups:unknown[]=[];
-  const controller=new Controller(store,runner,{async cleanupNodes(apps,profiles,defer){
-    cleanups.push({apps,profiles,defer}); return ['fixture'];
-  }});
+  const controller=new Controller(store,new EventEmitter(),{
+    instanceConfiguration:()=>({settings,options:{}}),
+    async instanceRequest(_runner,operation,_data,signal){
+      if (operation==='stop') throw Error('Fixture could not confirm instance stop');
+      if (operation==='call') return new Promise((_resolve,reject)=>{
+        signal!.addEventListener('abort',()=>reject(signal!.reason),{once:true});
+      });
+      return {};
+    },
+    async cleanupNodes(apps,profiles,defer){
+      cleanups.push({apps,profiles,defer}); return ['fixture'];
+    },
+  });
   t.after(()=>{controller.shutdown();db.close();});
-  store.setStatus(app.id,'working');
-  const active=controller.call(owner.id,{node:app.id,method:'run'});
-  const workRejected=assert.rejects(active);
+  const call=(node:string,method:string,data:object={})=>controller.call(owner.id,{node,method,data});
+  await call(app.id,'$.lifecycle.start');
+  const workRejected=assert.rejects(call(app.id,'run'));
   const remove=(data:object)=>controller.call(owner.id,{node:team.id,method:'$.node.delete',data});
   await assert.rejects(remove({}),{appIds:[app.id]});
   await workRejected;
@@ -171,16 +174,29 @@ test('an unconfirmed stop preserves the branch unless explicitly forced',async t
 });
 
 test('deleting a profile clears both bindings and only stops APPs that depend on it',async t=>{
-  const {store,call}=await fixture(t);
+  const db=new DatabaseSync(':memory:'),store=new Store(db);
+  const owner=store.ensureAdmin('owner@example.test');
+  const stopped=[];
+  const controller=new Controller(store,new EventEmitter(),{
+    instanceConfiguration:()=>({settings:{},options:{}}),
+    async instanceRequest(_runner,operation,data){
+      if (operation==='stop') stopped.push(data.appId);
+      return {};
+    },
+  });
+  t.after(()=>{controller.shutdown();db.close();});
+  const call=(node:string,method:string,data:object={})=>controller.call(owner.id,{node,method,data});
   const profile=store.create('~','profile',{name:'Profile',scope:[true]});
   store.setStatus(profile.id,'working');
-  const app=(type:string)=>store.create('~','app',{name:type,profile:profile.id,
-    manifest:{run:{type,settings:{command:'test',cwd:process.cwd(),features:{}}},executors:{mode:'persistent'}}});
+  const app=(type:string)=>store.create('~','app',{name:type,profile:profile.id,manifest:{
+    configuration:'main',template:{settings:{}},run:{type,settings:{features:{}}},executors:{mode:'oneShot'},
+  }});
   const optional=app('process'),required=app('fixture');
-  for (const n of [optional,required]) store.setStatus(n.id,'working');
+  for (const n of [optional,required]) await call(n.id,'$.lifecycle.start');
   await call(profile.id,'$.node.delete');
   assert.equal(store.get(optional.id)?.status,'working');
   assert.equal(store.get(required.id)?.status,'stopped');
   assert.equal(store.get(optional.id)?.profile,null);
   assert.equal(store.get(required.id)?.profile,null);
+  assert.deepEqual(stopped,[required.id]);
 });

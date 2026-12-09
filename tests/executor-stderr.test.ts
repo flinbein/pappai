@@ -1,17 +1,16 @@
+import {configuredApp} from './configured-app.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {get} from 'node:http';
-import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
 import {WebSocket} from 'ws';
 import {createService} from '../src/server.ts';
 
-const stderr = '$.app.executors.stderr';
+const stderr = '$.app.stderr';
 const snapshot = '$.app.executors.get';
 async function until(check:()=>boolean, label:string) {
   const deadline=Date.now()+15000;
@@ -20,9 +19,9 @@ async function until(check:()=>boolean, label:string) {
     await delay(10);
   }
 }
-test('live stderr preserves bytes, gates reads and follows pooled workers through exit and replacement',
-  {timeout:60000,skip:process.platform!=='linux'}, async t=>{
-    const dir=mkdtempSync(join(process.platform==='linux'?'/workspace':tmpdir(),'pappai-stderr-'));
+test('APP diagnostics combine executor stderr and launch errors, gated by APP and permissions',
+  {timeout:60000,skip:process.env.PAPPAI_TEST_BWRAP!=='1'}, async t=>{
+    const dir=mkdtempSync(join('/workspace','pappai-stderr-'));
     const db=new DatabaseSync(':memory:');
     const origin='http://localhost';
     const service=createService({db,origin});
@@ -38,27 +37,38 @@ test('live stderr preserves bytes, gates reads and follows pooled workers throug
     store.setStatus(observe,'working');
     const worker=`
       const fs=require('fs');
-      require('readline').createInterface({input:process.stdin}).once('line',line=>{
-        const {id,data:{name}}=JSON.parse(line);
-        process.stderr.write(name+' ready\\n');
-        const timer=setInterval(()=>{
-          if (!fs.existsSync(name+'.go')) return;
-          clearInterval(timer);
-          process.stderr.write(Buffer.concat([Buffer.from([0,255]),Buffer.from(process.env.MARK+name)]),()=>{
-            process.stdout.write(JSON.stringify({id,result:name})+'\\n',()=>process.exit(0));
-          });
-        },10);
-      });`;
-    const node=store.create('~','app',{name:'stderr producers',permissions:null,manifest:{
-      run:{type:'process',settings:{command:process.execPath,cwd:dir,args:['-e',worker],env:{MARK:{secret:'fixture-secret'}},
-        features:{run:{type:'method',version:'1',description:'Write diagnostics.'}}}},executors:{mode:'oneShot',poolSize:2}
-    }}).id;
-    const call=(method:string,data:unknown={})=>controller.call(admin,{node,method,data});
+      const {name}=JSON.parse(fs.readFileSync(0,'utf8'));
+      process.stderr.write(name+' ready\\n');
+      const timer=setInterval(()=>{
+        if (!fs.existsSync(name+'.go')) return;
+        clearInterval(timer);
+        process.stderr.write(Buffer.concat([Buffer.from([0,255]),Buffer.from(process.env.MARK+name)]),()=>{
+          process.stdout.write(JSON.stringify(name),()=>process.exit(0));
+        });
+      },10);
+    `;
+    const invoke=(node:string,method:string,data:unknown={})=>controller.call(admin,{node,method,data});
+    const source={manifest:{main:{settings:{cwd:dir,queue:{slots:2},features:{
+      run:{type:'method',version:'1',description:'Write diagnostics.'},
+      fail:{type:'method',version:'1',description:'Exercise an invalid launch.'},
+      tty:{type:'method',version:'1',description:'Write terminal output.',terminal:true},
+      badPipe:{type:'method',version:'1',description:'Fail to start a pipe.',pipe:true},
+    },triggers:[
+      {method:'run',run:{command:process.execPath,args:['-e',worker],env:{MARK:'fixture-'}},
+        input:{stdin:{from:'parameters',select:'/input'}},response:{stdout:'json'}},
+      {method:'fail',run:{command:{from:'parameters',select:'/input/command'}},response:{stdout:'json'}},
+      {method:'tty',run:{command:'/bin/sh',args:['-c','test -t 2 || exit 12; echo terminal-stdout; echo terminal-stderr >&2']},response:'stdio'},
+      {method:'badPipe',run:{command:'/bin/missing-pappai-fixture-executable'},response:'stdio'},
+    ]}}}};
+    const {id:node}=await configuredApp(invoke,'~',{name:'stderr producers',permissions:null,source});
+    const {id:other}=await configuredApp(invoke,'~',{name:'other producers',permissions:null,source});
+    const call=(method:string,data:unknown={})=>invoke(node,method,data);
+    assert.deepEqual(await call(snapshot),{snapshot:null});
     await call('$.lifecycle.start');
-    assert.deepEqual((await call(snapshot)).ids,[]);
+    await invoke(other,'$.lifecycle.start');
+    assert.deepEqual((await call(snapshot)).snapshot.slots,{busy:0,limit:2});
     const help=controller.help(admin,{node,features:[stderr,snapshot],schema:true});
     assert.equal(help[stderr].pipe,true);
-    assert.deepEqual(help[snapshot].schema.output.properties.ids.items,{type:'string',minLength:1});
     await assert.rejects(call(stderr),/requires a stream/);
     assert.throws(()=>controller.streamFeature(admin,node,stderr,{},'terminal'),/mode/);
     assert.throws(()=>controller.streamFeature(admin,node,stderr,{executor:''},'pipe'),/input/);
@@ -68,7 +78,7 @@ test('live stderr preserves bytes, gates reads and follows pooled workers throug
     db.prepare('INSERT INTO web_sessions VALUES(?,?,?,?)').run(createHash('sha256').update('reader').digest('hex'),'stderr-key',expiry,expiry);
     service.server.listen(0,'127.0.0.1'); await once(service.server,'listening');
     const {port}=service.server.address() as {port:number};
-    async function connect(input:object={}, stdout='screen') {
+    async function connect(input:object={},method=stderr,mode='pipe') {
       const ws=new WebSocket('ws://127.0.0.1:'+port+'/api/ws/terminal?start=manual',
         {headers:{origin,host:'localhost',cookie:'pappai-local-session=reader'}});
       sockets.push(ws);
@@ -82,64 +92,52 @@ test('live stderr preserves bytes, gates reads and follows pooled workers throug
       });
       const end=once(ws,'close');
       await once(ws,'open');
-      ws.send(JSON.stringify({cli:{mode:'pipe',stdout,node,method:stderr,input},cols:80,rows:24}));
+      ws.send(JSON.stringify({cli:{mode,node,method,input},cols:80,rows:24}));
       await until(()=>control.some(c=>c.started || c.error),'stderr stream startup');
       return {ws,control,end,output:()=>Buffer.concat(chunks)};
-    }
-    async function stdoutDownload(reader:Awaited<ReturnType<typeof connect>>) {
-      await until(()=>reader.control.some(c=>c.stdoutUrl),'stdout download');
-      const download=reader.control.find(c=>c.stdoutUrl).stdoutUrl;
-      return new Promise<Buffer>((resolve,reject)=>{
-        get({hostname:'127.0.0.1',port,path:download,headers:{host:'localhost',cookie:'pappai-local-session=reader'}},res=>{
-          if (res.statusCode!==200) return reject(Error('Download status '+res.statusCode));
-          const chunks:Buffer[]=[];
-          res.on('data',chunk=>chunks.push(chunk));
-          res.on('error',reject);
-          res.on('end',()=>resolve(Buffer.concat(chunks)));
-        }).on('error',reject);
-      });
     }
     const denied=await connect();
     assert.match(denied.control.find(c=>c.error).error,/Permission denied/);
     const permit=(permissions:object[])=>controller.call(admin,{node:observe,method:'$.permissions.set',data:{permissions}});
-    await permit([{node,methods:stderr}]);
+    await permit([{node,methods:[stderr,'tty','badPipe']}]);
     const missing=await connect({executor:'absent'});
-    assert.match(missing.control.find(c=>c.error).error,/Executor unavailable/);
+    assert.match(missing.control.find(c=>c.error).error,/input/);
     const combined=await connect();
     const started=(name:string)=>until(()=>combined.output().includes(name+' ready\n'),name+' worker');
     const work=(name:string)=>call('run',{name});
     const release=(name:string)=>writeFileSync(join(dir,name+'.go'),'');
-    const bytes=(name:string)=>Buffer.concat([Buffer.from([0,255]),Buffer.from('fixture-secret'+name)]);
+    const bytes=(name:string)=>Buffer.concat([Buffer.from([0,255]),Buffer.from('fixture-'+name)]);
     const first=work('A');
     await started('A');
-    const [id]=(await call(snapshot)).ids;
-    assert.equal(typeof id,'string');
-    const single=await connect({executor:id},'download');
-    const disconnected=await connect({executor:id});
+    const disconnected=await connect();
     disconnected.ws.close(); await disconnected.end;
-    assert.deepEqual((await call(snapshot)).ids,[id]);
+    assert.equal((await call(snapshot)).snapshot.active,1);
     const second=work('B'); await started('B');
-    assert.equal((await call(snapshot)).ids.length,2);
+    assert.deepEqual((await call(snapshot)).snapshot.slots,{busy:2,limit:2});
     release('B'); assert.equal(await second,'B');
     await until(()=>combined.output().includes(bytes('B')),'second worker diagnostics');
     release('A'); assert.equal(await first,'A');
-    const raw=await stdoutDownload(single);
-    await single.end;
-    assert.equal(single.control.at(-1).exitCode,0);
-    assert.deepEqual(raw,bytes('A'));
-    assert.deepEqual(single.output(),Buffer.alloc(0));
-    assert.deepEqual((await call(snapshot)).ids,[]);
+    await until(()=>combined.output().includes(bytes('A')),'first worker diagnostics');
+    assert.equal((await call(snapshot)).snapshot.active,0);
     await call('$.app.restart');
     const third=work('C'); await started('C'); release('C'); await third;
     await until(()=>combined.output().includes(bytes('C')),'replacement worker diagnostics');
     assert.deepEqual(combined.output(),Buffer.concat([Buffer.from('A ready\nB ready\n'),bytes('B'),bytes('A'),Buffer.from('C ready\n'),bytes('C')]));
+    const terminal=await connect({},'tty','terminal');
+    await terminal.end;
+    await until(()=>combined.output().includes('terminal-stderr'),'terminal executor stderr');
+    assert.equal(combined.output().includes('terminal-stdout'),false);
+    const badPipe=await connect({},'badPipe');
+    await badPipe.end;
+    await until(()=>combined.output().includes('Process launch failed'),'OS executor launch diagnostic');
+    assert.equal(combined.output().includes('missing-pappai-fixture-executable'),false);
+    release('other');
+    assert.equal(await invoke(other,'run',{name:'other'}),'other');
+    await assert.rejects(call('fail',{command:''}),/Invalid command/);
+    await until(()=>combined.output().includes('Process launch: Invalid command'),'APP launch error');
+    assert.ok(!combined.output().includes('other'));
     const revoked=await connect();
     await permit([]); await Promise.all([revoked.end,combined.end]);
-    await permit([{node,methods:stderr}]);
-    const stopping=await connect({},'download');
     await call('$.lifecycle.stop');
-    assert.deepEqual(await stdoutDownload(stopping),Buffer.alloc(0));
-    await stopping.end;
-    assert.equal(stopping.control.at(-1).exitCode,0);
-    assert.deepEqual(stopping.output(),Buffer.alloc(0));
+    assert.deepEqual(await call(snapshot),{snapshot:null});
 });

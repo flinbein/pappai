@@ -10,7 +10,7 @@ type UserSession = (req:IncomingMessage,touch?:boolean,expectedBrowserSession?:s
 const maxBuffered = 1024 * 1024;
 
 export function isWebRpcSocket(path: string | undefined) {
-  return path === '/ws/events' || /^\/api\/ws\/web(?:\?browserSession=[a-zA-Z0-9_-]+)?$/.test(path ?? '');
+  return /^\/api\/ws\/web(?:\?browserSession=[a-zA-Z0-9_-]+)?$/.test(path ?? '');
 }
 
 function validEvents(value: unknown) {
@@ -25,7 +25,6 @@ export function attachEvents(server:Server, address:URL, store:Store, user:UserS
   let closing = false;
   server.on('upgrade',(req,socket,head)=>{
     if (!isWebRpcSocket(req.url)) return;
-    const legacy = req.url === '/ws/events';
     const reject=(status:string)=>socket.end('HTTP/1.1 '+status+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
     if (closing) return reject('503 Service Unavailable');
     if (req.headers.origin !== address.origin || req.headers.host !== address.host) return reject('403 Forbidden');
@@ -56,8 +55,7 @@ export function attachEvents(server:Server, address:URL, store:Store, user:UserS
         const matches=filters.filter(rule=>rule.enabled && (snapshotSelects ?? store.selects.bind(store))(actor,item.from,rule.node ?? true) &&
           rule.matches(item.event!,item.data));
         if (!matches.length) return false;
-        const routing = legacy ? {subscription:matches[0].id} : {subscriptionIds:matches.map(rule=>rule.id)};
-        return send({jsonrpc:'2.0',method:'event',params:{...item,...routing}});
+        return send({jsonrpc:'2.0',method:'event',params:{...item,subscriptionIds:matches.map(rule=>rule.id)}});
       });
       let alive=true;
       ws.on('pong',()=>{alive=true;});
@@ -94,12 +92,12 @@ export function attachEvents(server:Server, address:URL, store:Store, user:UserS
             const action=request.method.slice('subscriptions.'.length);
             if(action==='get') result={subscriptions};
             else {
-              if (!legacy && !['add','set','delete'].includes(action)) throw Error('Unknown subscription operation');
+              if (!['add','set','delete'].includes(action)) throw Error('Unknown subscription operation');
               if (action==='add' || action==='set') {
                 if (!Array.isArray(params.subscriptions) || params.subscriptions.some((r:any)=>
                   !r || typeof r !== 'object' || Array.isArray(r) ||
                   Object.keys(r).some(key=>!['id','node','events'].includes(key)) ||
-                  !(validEvents(r.events) || (legacy && r.events === false))))
+                  !validEvents(r.events)))
                   throw Error('Invalid WebSocket subscription');
               }
               const next=changeSubscriptions(subscriptions,action === 'delete' ? 'remove' : action,params);

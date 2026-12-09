@@ -24,9 +24,8 @@ class HttpError extends Error {
 }
 function unauthorized(): never { throw new HttpError(401, "Invalid passkey or one-time code"); }
 
-export function migrateAuth(db: DatabaseSync) {
+export function initializeAuth(db: DatabaseSync) {
   transaction(db, () => {
-    const hasAddressQuota = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='recovery_address_requests'").get();
     db.exec(`
     CREATE TABLE IF NOT EXISTS passkeys (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
@@ -54,16 +53,6 @@ export function migrateAuth(db: DatabaseSync) {
       DELETE FROM web_sessions WHERE key_id IN (SELECT id FROM passkeys WHERE user_id=NEW.id);
     END;
     `);
-    if (!db.prepare('PRAGMA table_info(recovery_principals)').all().some(row=>row.name==='context'))
-      db.exec('ALTER TABLE recovery_principals ADD COLUMN context TEXT');
-    if (!hasAddressQuota) {
-      const recent = db.prepare('SELECT email, at FROM recovery_requests JOIN nodes ON nodes.id=user_id WHERE at>?').all(Date.now()-day);
-      const insert = db.prepare('INSERT INTO recovery_address_requests VALUES(?,?)');
-      for (const row of recent) {
-        const email = normalizeEmail(row.email);
-        if (email) insert.run(hash(email), row.at);
-      }
-    }
   });
 }
 
@@ -103,7 +92,7 @@ function transaction<T>(db: DatabaseSync, body: () => T): T {
 
 export function createAuth(db: DatabaseSync, publicOrigin: string, sendMail = sendRecoveryMail) {
   const store = new Store(db);
-  migrateAuth(db);
+  initializeAuth(db);
   const site = new URL(publicOrigin);
   const secure = site.protocol === "https:";
   if (!secure && !(site.protocol === "http:" && site.hostname === "localhost")) throw new Error("Passkeys require HTTPS or http://localhost");
