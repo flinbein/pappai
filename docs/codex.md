@@ -49,15 +49,15 @@ In the web terminal, ask Codex to open an existing image with its `view_image` t
 | PROFILE | `$.profile.scope.set` | `{"scope":["APP_ID"]}` using the new APP's ID |
 | PROFILE | `$.lifecycle.start` | `{}` |
 | APP | `$.lifecycle.start` | `{}` |
-| Persistent APP | `agent.sendMessage` | `{"input":"Summarize the following text …"}` |
+| Persistent APP | `agent.session.sendMessage` | `{"session":"main","input":"Summarize the following text …"}` |
 
 `codex.setup` reads the file using the caller's file permissions. For a sandboxed USER, `/tmp` is their private temporary directory. Check the import with `codex.status({})`. To revoke access, disable the profile with `$.lifecycle.stop`, then call `codex.remove({})` to remove this installation’s stored credentials and shared MCP entries. To recover an APP after access was denied, restore authorization and scope, enable the profile and call `$.lifecycle.start`.
 
-An APP can handle independent tasks and ongoing conversations in the same configuration. A trigger with `run` launches a one-shot task. A trigger with `session` uses that key to choose or create a conversation. A session can receive a chat message through `agent.session.sendMessage` even if it has no manifest trigger.
+An APP can handle independent tasks and ongoing conversations in the same configuration. An event trigger with `run` launches a one-shot task. An event trigger with `session` uses that key to choose or create a conversation. A session can receive a chat message through `agent.session.sendMessage` even if it has no manifest trigger.
 
-Sending a message returns `{"accepted":true,"messageId":"�"}`. The chat shows **Queued** until that ID appears in history. If the selected session is busy, the runner attempts to steer the active turn. Each session has its own queue. The APP limits concurrent turns across all sessions and one-shot tasks.
+Sending a message returns an acknowledgement with `accepted: true` and a `messageId`. The chat shows **Queued** until that ID appears in history. If the selected session is busy, the runner attempts to steer the active turn. Each session has its own queue. The APP limits concurrent turns across all sessions and one-shot tasks.
 
-JSON methods assigned to a session require the agent to respond using the `respondToMethod` tool. A one-shot JSON method uses its declared output schema. A one-shot CLI method uses `pappai cli --pipe NODE METHOD [JSON]`. It reads UTF-8 input to EOF, up to 128 KiB, and writes the assistant's final output to stdout. [Chat method contract](dev/agent-chat.md)
+Declare each custom method under `settings.features` with `schema.output` for its JSON result and optionally `schema.input` for its arguments. Register a `triggers` entry with `method` and `run` to handle the call in a fresh Codex turn. Use `agent.session.sendMessage` to send text to a named conversation. [Chat method contract](dev/agent-chat.md)
 
 The PROFILE selects the authorization the APP can use. The APP's effective permissions govern its own files, network tools and pappai calls. For example, two APPs can share one model login while writing to different directories. An HTTP MCP configured by the APP requires APP network access. An HTTP MCP selected from the PROFILE requires network access for both the APP and the PROFILE. Model access is independent of tool network access. See [profile scope and revocation](dev/runners/profiles.md) and the [Codex runner](dev/runners/codex.md).
 

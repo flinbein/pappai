@@ -5,10 +5,10 @@ The panel recognizes named chat through the schemas advertised by `help()`. It s
 | Method | Input | Output |
 |---|---|---|
 | `agent.session.list` | `{}` | `{"sessions":["inbox","daily"]}` |
-| `agent.session.sendMessage` | `{"session":"daily","input":"Hello"}` | `{"accepted":true,"messageId":"…"}` |
-| `agent.session.getHistory` | `{"session":"daily","limit":20}` | `{"messages":[…],"hasMoreBefore":false,"hasMoreAfter":false}` |
+| `agent.session.sendMessage` | `{"session":"daily","input":"Hello"}` | `{"accepted":true,"messageId":"message-id"}` |
+| `agent.session.getHistory` | `{"session":"daily","limit":20}` | `{"messages":[{"id":"message-id","role":"user","text":"Hello"}],"hasMoreBefore":false,"hasMoreAfter":false}` |
 
-History pages are chronological. A single opaque `before` or `after` anchor selects the nearest records on that side. The default page ends at the newest record. Pass the session key with every session operation. Messages carry a stable ID, role and text. A user message can include its sender. The roles `event` and `method` identify inputs from other APPs. The history reader returns up to 8 KiB per record and marks shortened records with `truncated:true`.
+History pages are chronological. A single opaque `before` or `after` anchor selects the nearest records on that side. The default page ends at the newest record. Pass the session key with every session operation. Messages carry a stable ID, role and text. A user message can include its sender. An application event has role `event`. History created by an earlier runner can include entries with role `method`. The history reader returns up to 8 KiB per record and marks shortened records with `truncated:true`.
 
 An acknowledgement containing the same message ID as history lets the panel update a queued message even when the history notification arrives before the response. Creating a chat in the browser prepares its URL. The runner creates the session when it accepts the first message or a trigger starts work for that key. The browser remembers the last existing chat for each USER and APP.
 
@@ -25,6 +25,8 @@ Each named session can run one turn at a time. A busy session can serve history 
 
 The APP has a common pending-work limit and a separate concurrency setting for turns. A normal runner recovery restores pending entries. A turn interrupted by lost execution is recorded as interrupted. New APPs start without sessions.
 
-Each session starts with the manifest's named subscriptions. The Codex `sessionSubscriptions` tool can read or replace the current session's map. Event routes can also supply a session key via a Pattern. If both routes match, the session receives one event with the IDs of all matching subscriptions. A route can specify a tracked queue action for an original event that is absent, pending or processing. A trigger's track rule takes precedence over a session subscription's track rule.
+Manifest subscriptions route events to existing sessions. Event triggers can also supply a session key via a Pattern. The Codex `sessionSubscriptions` tool lets the agent list, read, create or remove its own subscriptions for the current session. If multiple routes match, the session receives one event with the IDs of all matching personal subscriptions. A route can specify a tracked queue action for an original event that is absent, pending or processing. A trigger's track rule takes precedence over a session subscription's track rule.
 
-[Codex APPs](../codex.md) · [Runner protocol](runners/registry.md)
+A session event trigger or subscription with `batch.key` can group up to 10 consecutive queued events from the same sender and session. The first event waits up to 200 ms when the session is idle. A busy session processes ready events when its current turn ends. Codex receives an object with `events` and `subscriptionReasons`, even for a single event or a one-shot event trigger. Each event includes `from`, `event`, `data`, `messageId` and `subscriptionIds`. `subscriptionReasons` maps each matched personal subscription name to its configured instruction or `null`. History keeps each event as a separate entry with its original message ID.
+
+[Codex APPs](../codex.md) Â· [Runner protocol](runners/registry.md)

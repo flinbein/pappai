@@ -20,6 +20,6 @@ Each terminal has a separate model gateway. The actor-authorization header in th
 
 ## Verification
 
-On Alpine Linux x86_64 with Codex CLI 0.172.0, the [end-to-end test](../../../tests/codex-package.test.ts) registers the runner, imports an authorized profile and invokes APP methods. It checks one-shot output, persistent history after restart, project instructions, file isolation and nested terminal and binary pipe calls.
+On Alpine Linux x86_64 with Codex CLI 0.172.0, the [end-to-end test](../../../tests/codex-package.test.ts) registers the runner, imports an authorized profile and invokes APP methods. It checks one-shot JSON output, event batching and tracked replacement, persistent history after restart, project instructions and file isolation. It also checks that a Codex APP can call a Process APP's terminal and binary pipe methods.
 
 In the [session history probe](../../../tests/probes/codex-sessions/README.md), two app-servers shared test Codex credentials and used separate state directories. After container recreation, each resumed its own conversation with its previous context. Even with the other thread's ID, `thread/resume` could not open it. The probe uses a local mock model and API-key authentication. Integration tests separately check that APP commands cannot read the other worker's files directly.

@@ -13,7 +13,7 @@ import { createService } from '../src/server.ts';
 
 test('installed Codex package imports an authorized profile and handles typed work through the controller', {
   skip: !(process.env.PAPPAI_TEST_CODEX_ENTRYPOINT && process.env.PAPPAI_TEST_CODEX_CLI && process.platform==='linux'),
-  timeout:180_000,
+  timeout:300_000,
 }, async t => {
   const base='/run/pappai/private';
   await mkdir(base,{recursive:true,mode:0o700});
@@ -33,6 +33,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   const heldModelRequest=Promise.withResolvers<void>();
   const releaseModelResponse=Promise.withResolvers<void>();
   let holdingModelTurn=false;
+  const releaseEventBatch=Promise.withResolvers<void>();
   const workspaceResults = new Map<string,string>();
   let toolTarget = '', offeredTools:string[] = [];
   let persistentApp = '';
@@ -53,6 +54,9 @@ test('installed Codex package imports an authorized profile and handles typed wo
     turns.push(JSON.stringify(request.input));
     const observation={model:request.model,effort:request.reasoning?.effort,input:turns.at(-1)!};
     modelRequests.push(observation);
+    const prepareEventBatch=observation.input.includes('HOLD-EVENT-BATCH');
+    const subscriptionResult=request.input.find((item:any)=>
+      item.type==='function_call_output' && item.call_id==='event-subscription-setup');
     if (nextModelMarker && observation.input.includes(nextModelMarker)) providerEvents.emit('nextModelRequest',observation);
     if (!holdingFirstSession && turns.at(-1)!.includes('NAMED-SESSION-MESSAGE')) {
       holdingFirstSession=true;
@@ -63,6 +67,10 @@ test('installed Codex package imports an authorized profile and handles typed wo
       holdingModelTurn=true;
       heldModelRequest.resolve();
       await releaseModelResponse.promise;
+    }
+    if (prepareEventBatch && subscriptionResult) {
+      providerEvents.emit('eventBatchTurn');
+      await releaseEventBatch.promise;
     }
     if (turns.at(-1)!.includes('HOLD-UNTIL-INTERRUPTED')) {
       res.writeHead(200,{'content-type':'text/event-stream'});
@@ -85,6 +93,11 @@ test('installed Codex package imports an authorized profile and handles typed wo
       type:'function_call',name,call_id:'workspace_'+index,id:'fc_'+index,status:'completed',
       arguments:JSON.stringify(args),
     })) : [msg];
+    if (prepareEventBatch && !subscriptionResult) {
+      items=[{type:'function_call',name:'sessionSubscriptions',call_id:'event-subscription-setup',
+        id:'fc_event_subscription',status:'completed',arguments:JSON.stringify({operation:'create',name:'personal-checks',
+          subscription:{node:streamTarget,events:'native.check',instruction:'Summarize the check.'}})}];
+    }
     if (!streamMode && request.input.some((i:any)=>JSON.stringify(i).includes('VERIFY-APP-SHELL')) &&
         !request.input.some((i:any)=>i.call_id==='shell-probe')) {
       items=[{type:'function_call',name:'exec_command',id:'fc_shell',call_id:'shell-probe',status:'completed',
@@ -176,18 +189,25 @@ test('installed Codex package imports an authorized profile and handles typed wo
     catch (error) { throw Error(`${method}: ${(error as Error).message}`,{cause:error}); }
   };
   const sessionCall=(app:string,method:string,data:object={})=>call(app,'agent.session.'+method,{session:'main',...data});
-  const waitFor=async <T>(read:()=>Promise<T>,ready:(value:T)=>boolean)=>{
-    for (let attempt=0;attempt<400;attempt++) {
+  const waitFor=async <T>(read:()=>Promise<T>,ready:(value:T)=>boolean,attempts=400)=>{
+    for (let attempt=0;attempt<attempts;attempt++) {
       const value=await read();
       if (ready(value)) return value;
       await new Promise(resolve=>setTimeout(resolve,25));
     }
     throw Error('Timed out waiting for the Codex fixture');
   };
+  const modelEventInputs=(start:number)=>turns.slice(start).flatMap(turn=>JSON.parse(turn)
+    .filter((item:any)=>item.role==='user').flatMap((item:any)=>item.content).flatMap(({text}:any)=>{
+      try {
+        const parsed=JSON.parse(text);
+        return Array.isArray(parsed?.events) ? [parsed] : [];
+      } catch { return []; }
+    }));
   const executeFeature=(description:string,input?:unknown)=>({type:'method',description,version:'1',
     schema:{...(input!==undefined && {input}),output:{type:'integer'}}});
-  const waitIdle=(app:string)=>waitFor(()=>call(app,'$.app.executors.get'),({snapshot})=>
-    snapshot?.active===0 && snapshot?.slots?.busy===0 && snapshot?.queue?.pending===0);
+  const waitIdle=(app:string,attempts?:number)=>waitFor(()=>call(app,'$.app.executors.get'),({snapshot})=>
+    snapshot?.active===0 && snapshot?.slots?.busy===0 && snapshot?.queue?.pending===0,attempts);
   const profilesDir=join(root,'profiles');
   await mkdir(profilesDir,{mode:0o700});
   const config={codexExecutablePath:process.env.PAPPAI_TEST_CODEX_CLI,profilesDir,stateDir:join(root,'state'),
@@ -208,6 +228,8 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.ok(schema.properties.triggers);
   assert.equal(schema.properties.settings,undefined);
   const oneShotContract=service.controller.help(admin.id,{node:oneShot,features:true,schema:true});
+  assert.deepEqual(oneShotContract.execute?.schema?.output,{type:'integer'});
+  assert.ok(!oneShotContract.execute?.pipe && !oneShotContract.execute?.terminal);
   assert.ok(oneShotContract['$.app.stderr']?.pipe);
   assert.ok(oneShotContract['$.app.manifest.getSettingsSchema']);
   assert.equal(oneShotContract['$.app.manifest.getSchema'],undefined);
@@ -272,7 +294,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.equal(await call(namedShot,'classify','NAMED-INPUT'),7);
   const userInputs=JSON.parse(turns[6]).filter((item:any)=>item.role==='user')
     .flatMap((item:any)=>item.content).map((item:any)=>item.text);
-  assert.ok(userInputs.some((part:string)=>part?.includes('"data":"NAMED-INPUT"') && part.includes('"method":"classify"')));
+  assert.ok(userInputs.includes(JSON.stringify('NAMED-INPUT')));
   assert.ok(turns[6].includes('PROJECT-INSTRUCTION-MARKER'));
 
   const namedSession = await named('named session',{settings:{model:'gpt-5.4',cwd:'/tmp'}});
@@ -384,6 +406,8 @@ test('installed Codex package imports an authorized profile and handles typed wo
     main:{settings:{cwd:work,features:{
       greet:{type:'method',version:'1',description:'Print a greeting',terminal:true,pipe:true},
       hold:{type:'method',version:'1',description:'Hold a lock until stopped',terminal:true},
+      'native.check':{type:'event',version:'1',description:'Queue an application event'},
+      'native.oneShot':{type:'event',version:'1',description:'Run an isolated application event'},
     },triggers:[
       {method:'greet',response:'stdio',run:{command:'/bin/sh',args:['-c','echo invoked >>greet-count; if test -t 0; then read value; test "$value" = finish && echo stream-ok; else cat; echo diag >&2; fi; exit 7']}},
       {method:'hold',response:'stdio',run:{command:'python3',args:['-c','import sys,fcntl,time; f=open(sys.argv[1],"w"); fcntl.flock(f,fcntl.LOCK_EX); print("locked",flush=True); time.sleep(120)',lock]}},
@@ -430,18 +454,63 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.match(workspaceResults.get('image-tools-probe') ?? '',/imageSave[^a-z]*false/);
   probeImageTools=false;
   const {id:instance}=await configuredApp(call,'~',{name:'instance',profile,permissions:null,source:{manifest:{
-    instance:{settings:{model:'gpt-5.4',cwd:'/tmp',
+    instance:{settings:{model:'gpt-5.4',cwd:'/tmp',maxConcurrentTurns:1,
       features:{classify:{type:'method',version:'1',description:'Classify the request',schema:{output:{type:'integer'}}}},
-      triggers:[{method:'classify',run:{}},{node:'~',events:'native.check',session:{from:'parameters',select:'/data/session'}}],
+      subscriptions:{checks:{node:target,events:'native.check'}},
+      triggers:[
+        {method:'classify',run:{}},
+        {node:target,events:'native.check',session:{from:'parameters',select:'/data/session'},
+          track:{key:{from:'parameters',select:'/data/key'},absent:'enqueue',pending:'replace'},
+          batch:{key:'checks'}},
+        {node:target,events:'native.oneShot',run:{}},
+      ],
     }},
   }}});
   await call(instance,'$.app.runnerConfiguration.set',{configuration:'instance',runner:'codex'});
   await call(profile,'$.profile.scope.set',{scope:[instance]});
   await call(instance,'$.lifecycle.start');
-  await call(instance,'agent.session.sendMessage',{session:'alice',input:'HELLO-NAMED-SESSION'});
-  service.controller.emitSystem('~','native.check',{session:'bob'},instance);
   const classification=await call(instance,'classify','ONE-SHOT-INSTANCE');
   assert.equal(classification,turns.findIndex(turn=>turn.includes('ONE-SHOT-INSTANCE'))+1);
+  const eventTurnsStart=turns.length;
+  const publish=(event:string,data:unknown)=>service.controller.publish(target,{event,data,to:instance,version:'1'});
+  const eventBatchTurn=once(providerEvents,'eventBatchTurn',{signal:AbortSignal.timeout(30_000)});
+  eventBatchTurn.catch(()=>{});
+  try {
+    await call(instance,'agent.session.sendMessage',{session:'bob',input:'HOLD-EVENT-BATCH'});
+    await eventBatchTurn;
+    // Keep the only worker occupied until controller dispatch has filled the pending queue.
+    publish('native.check',{session:'bob',key:'one',text:'original'});
+    publish('native.check',{session:'bob',key:'two',text:'second'});
+    publish('native.check',{session:'bob',key:'one',text:'replacement'});
+    publish('native.oneShot',{text:'isolated'});
+    await waitFor(()=>call(instance,'$.app.executors.get'),({snapshot})=>
+      snapshot?.slots?.busy===1 && snapshot?.queue?.pending===3);
+  } finally { releaseEventBatch.resolve(); }
+  await call(instance,'agent.session.sendMessage',{session:'alice',input:'HELLO-NAMED-SESSION'});
+  // The queued batch, independent event and second session use the slot in turn.
+  await waitIdle(instance,2_000);
+  const eventInputs=modelEventInputs(eventTurnsStart);
+  const batch=eventInputs.find(input=>input.events[0]?.event==='native.check');
+  const oneShotInput=eventInputs.find(input=>input.events[0]?.event==='native.oneShot');
+  assert.ok(batch);
+  assert.ok(oneShotInput);
+  assert.deepEqual(batch.subscriptionReasons,{'personal-checks':'Summarize the check.'});
+  assert.deepEqual(oneShotInput.subscriptionReasons,{});
+  const eventRecords=(input:any)=>input.events.map(({messageId,...record}:any)=>{
+    assert.equal(typeof messageId,'string');
+    assert.ok(messageId.length);
+    return record;
+  });
+  assert.deepEqual(eventRecords(batch),[
+    {from:target,event:'native.check',data:{session:'bob',key:'one',text:'replacement'},subscriptionIds:['personal-checks']},
+    {from:target,event:'native.check',data:{session:'bob',key:'two',text:'second'},subscriptionIds:['personal-checks']},
+  ]);
+  assert.deepEqual(eventRecords(oneShotInput),[
+    {from:target,event:'native.oneShot',data:{text:'isolated'},subscriptionIds:[]},
+  ]);
+  const {messages:eventHistory}=await sessionCall(instance,'getHistory',{session:'bob'});
+  assert.deepEqual(eventHistory.filter(item=>item.role==='event').map(item=>item.id),
+    batch.events.map((record:any)=>record.messageId));
   assert.deepEqual(await call(instance,'agent.session.list'),{sessions:['alice','bob']});
   for (const [session,marker] of [['alice','HELLO-NAMED-SESSION'],['bob','native.check']]) {
     let history:any;
