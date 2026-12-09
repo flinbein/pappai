@@ -48,8 +48,8 @@ export async function exerciseRunnerInstaller(page, exec, detached, codex, captu
           process.send({type:'runnerReply',payload:{id,result}});
         }
       });
-      process.send({type:'runnerReady',payload:{runConfigurationSchema:{type:'object',additionalProperties:false,properties:{settings:{type:'object',additionalProperties:false},executors:{type:'object',additionalProperties:false}},required:['settings','executors']},methods:{echo:{description:'Echo the supplied value'}},
-        profileCli:{verify:{description:'Interactive fixture',schema:{input:{type:'object',additionalProperties:false}}}}}});`;
+      process.send({type:'runnerReady',payload:{methods:{echo:{description:'Echo the supplied value'}},
+        profileTerminalMethods:{verify:{description:'Interactive fixture',schema:{input:{type:'object',additionalProperties:false}}}}}});`;
   const registry = 'http://127.0.0.1:19872';
   exec('mkdir','-p',dir+'/package',dir+'/@panel-test');
   const write = (file, content) => exec('node','-e',"require('fs').writeFileSync(process.argv[1],process.argv[2])",file,content);
@@ -67,7 +67,7 @@ export async function exerciseRunnerInstaller(page, exec, detached, codex, captu
   detached('python3','-m','http.server','19872','--bind','127.0.0.1','--directory',dir);
 
   await page.locator('[data-node="~"]').click();
-  await page.getByRole('link', {name:'Manage runners',exact:true}).click();
+  await page.locator('#show-runners').click();
   await page.waitForURL('**/nodes/~/runners');
   await page.locator('#runner-source').fill(pkg+'@1.0.0');
   assert.equal(await page.locator('#runner-name').inputValue(), name);
@@ -89,10 +89,7 @@ export async function exerciseRunnerInstaller(page, exec, detached, codex, captu
   exec('test','-f',entrypoint);
   const method = 'runners.'+name+'.'+(codex ? 'getVersion' : 'echo');
   if (codex) await page.getByRole('link',{name:'Check CLI status'}).click();
-  else {
-    await page.getByRole('button',{name:'Features',exact:true}).click();
-    await page.locator('[data-action="methods/'+method+'"]').click();
-  }
+  else await page.goto(new URL('/nodes/~/features/'+encodeURIComponent(method),page.url()).href);
   await page.locator('#method-call').waitFor();
   const raw=page.locator('#method-call').getByRole('button',{name:'JSON',exact:true});
   if (await raw.count()) await raw.click();
@@ -126,8 +123,9 @@ export async function exerciseCodexPanel(page, exec, detached, {featuresOnly=fal
   await page.locator('[data-node="~"]').click();
   async function create(type,name) {
     await page.locator('[data-action="create/'+type+'"]').click();
-    await fill('create-name',name);
-    await page.locator('#create-node').getByRole('button',{name:'Create',exact:true}).click();
+    const dialog=page.locator('#node-tree-dialog');
+    await dialog.getByLabel('Name',{exact:true}).fill(name);
+    await dialog.getByRole('button',{name:'Create',exact:true}).click();
     await page.waitForFunction(n => document.querySelector('#node-name').textContent === n,name);
     return page.locator('#node-id').textContent();
   }
@@ -141,6 +139,7 @@ export async function exerciseCodexPanel(page, exec, detached, {featuresOnly=fal
   await chooseNode('Panel team');
   const app = await create('app','Panel agent');
   exec('pappai','call',app,'$.permissions.set','{"permissions":[{"write":"/workspace","network":true}]}');
+  await page.locator('[data-action="configuration"]').click();
   await page.locator('#app-profile select').selectOption(profile);
   await page.locator('#app-profile button').click();
   await page.getByLabel('Manifest source').selectOption('template/codex/persistentAgent');
@@ -150,19 +149,26 @@ export async function exerciseCodexPanel(page, exec, detached, {featuresOnly=fal
   await chooseNode('Panel profile');
   await click('show-profile');
   await page.locator('#scope-app').selectOption(app);
-  await page.locator('#profile-scope button').click();
+  await page.getByRole('button',{name:'Save access scope',exact:true}).click();
   await page.getByText('Access scope saved.',{exact:true}).waitFor();
-  await click('enable-profile');
-  await page.locator('#node-status').getByText('Running',{exact:true}).waitFor();
+  await click('lifecycle-start');
+  await page.locator('#node-status[data-state=working]').waitFor();
   await chooseNode('Panel agent'); await click('app-start');
-  await page.locator('#app-status').getByText('Running',{exact:true}).waitFor();
-  const selector=page.getByLabel('Select chat');
-  await selector.waitFor();
+  await page.locator('#app-status').filter({hasText:'Running'}).waitFor();
   assert.equal(new URL(page.url()).pathname,'/nodes/'+app);
-  const openNew=async session=>{
-    await selector.selectOption('new');
-    await page.getByRole('textbox',{name:'Session name'}).fill(session);
+  const sessions=page.getByRole('link',{name:/^Manage sessions/});
+  const openExisting=async session=>{
+    await sessions.click();
+    await page.getByRole('list',{name:'Sessions'}).getByRole('button',{name:session,exact:true}).click();
     await page.getByRole('button',{name:'Open chat',exact:true}).click();
+    await page.waitForURL('**/nodes/'+app+'/chat/'+session);
+  };
+  const openNew=async session=>{
+    await sessions.click();
+    await page.getByRole('button',{name:'New chat',exact:true}).click();
+    const dialog=page.locator('#new-chat-dialog');
+    await dialog.getByRole('textbox',{name:'Session name'}).fill(session);
+    await dialog.getByRole('button',{name:'Open chat',exact:true}).click();
     await page.waitForURL('**/nodes/'+app+'/chat/'+session);
   };
   await openNew('first');
@@ -202,8 +208,12 @@ export async function exerciseCodexPanel(page, exec, detached, {featuresOnly=fal
   await page.locator('#send-message [type=submit]').click();
   await page.locator('#chat').getByText('second reply',{exact:true}).waitFor({timeout:45000});
   assert.equal(await page.locator('#chat').getByText('panel reply',{exact:true}).count(),0);
-  await selector.selectOption('chat/first');
-  await page.locator('#chat').getByText('panel reply',{exact:true}).waitFor();
+  await openExisting('first');
+  try { await page.locator('#chat').getByText('panel reply',{exact:true}).waitFor(); }
+  catch (error) {
+    const history=rpc('agent.session.getHistory',{session:'first'});
+    throw Error('Restored chat history: '+JSON.stringify(history)+'; panel: '+await page.locator('#chat').innerText(),{cause:error});
+  }
   assert.equal(await page.locator('#chat').getByText('second reply',{exact:true}).count(),0);
   await page.goto(new URL('/nodes/'+app,page.url()).href);
   await page.waitForURL('**/nodes/'+app+'/chat/first');
@@ -242,18 +252,18 @@ export async function exerciseCodexPanel(page, exec, detached, {featuresOnly=fal
   await page.setViewportSize({width:375,height:750});
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
   await page.setViewportSize({width:1280,height:800});
-  await selector.selectOption('chat/first');
+  await openExisting('first');
   if (process.env.PAPPAI_BROWSER_SCREENSHOT) await page.screenshot({path:process.env.PAPPAI_BROWSER_SCREENSHOT});
   console.log('PASS: browser runner registration, TEAM, PROFILE import and scope, persistent Codex APP, message and history');
   return profile;
 }
 
 export async function exerciseProfileTerminal(page, profile, administrator=false) {
-  await page.goto(new URL('/nodes/'+profile+'/methods/codex.terminal',page.url()).href);
+  await page.goto(new URL('/nodes/'+profile+'/features/codex.terminal',page.url()).href);
   const start=page.locator('#start-terminal:visible');
   try {
     await start.waitFor({timeout:20000});
-    assert.equal(await start.textContent(),'Start');
+    assert.equal(await start.textContent(),'Run');
     if (administrator) await page.getByRole('checkbox',{name:'Run as administrator'}).check();
     await start.click();
   } catch(error) {
@@ -277,6 +287,5 @@ export async function exerciseProfileTerminal(page, profile, administrator=false
   } catch (error) {
     throw new Error('Disposable PROFILE terminal: '+(await screen.allTextContents()).join('').slice(-3000),{cause:error});
   }
-  const tab = page.locator('.terminal-tab[data-terminal]:is([aria-selected=true],[aria-current=true])');
-  await page.locator('[data-close-terminal="'+await tab.getAttribute('data-terminal')+'"]').click();
+  await page.getByRole('button',{name:'Close terminal',exact:true}).click();
 }

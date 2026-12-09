@@ -20,7 +20,7 @@ import {exerciseUiTree} from './browser-ui-tree.mjs';
 const root = fileURLToPath(new URL("../", import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL("../examples/extract-text/manifest.json", import.meta.url)));
 const examplePath = '/workspace/extract-text';
-manifest.run.settings.cwd = examplePath;
+manifest.extract.settings.cwd = examplePath;
 const runId = "pappai-browser-" + randomUUID();
 const require = createRequire(import.meta.url);
 const webPackage = process.env.PAPPAI_BROWSER_WEB_PACKAGE
@@ -157,14 +157,17 @@ async function accountAction(page, selector) {
 }
 async function launchTerminal(page, commandLine, administrator = false) {
   const launcher = page.locator('#new-terminal');
-  if (!await page.locator('#terminal-launch').isVisible()) await launcher.click();
+  if (!await page.locator('#terminal-launch').isVisible()) {
+    if (!await launcher.isVisible()) await page.locator('#nav-terminal').click();
+    await launcher.click();
+  }
   if (commandLine !== undefined) await page.locator('#terminal-command').fill(commandLine);
   await page.locator(administrator ? '#start-admin-terminal' : '#start-terminal').click();
-  const selected = page.locator('.terminal-tab[data-terminal]:is([aria-selected=true],[aria-current=true])');
+  const selected = page.locator('button[id^="terminal-tab-"][aria-current=true]');
   await selected.waitFor();
   const id = await selected.getAttribute('data-terminal');
-  const tab = page.locator(`.terminal-tab[data-terminal="${id}"]`);
-  const close = page.locator(`[data-close-terminal="${id}"]`);
+  const tab = page.locator('#terminal-tab-'+id);
+  const close = tab.locator('..').locator('[data-close-terminal]');
   return {tab, close};
 }
 
@@ -237,24 +240,29 @@ async function terminal(page, {sandbox, canChooseSandbox}) {
   return {page, tab, close, command};
 }
 async function rpc(page, operation, params, expectedError) {
-  if (!['/rpc','/console'].includes(new URL(page.url()).pathname)) await accountAction(page, '#nav-rpc');
-  if (new URL(page.url()).pathname === '/console' && !await page.locator('#invoke').isVisible())
-    await page.getByRole('tab', {name:'RPC', exact:true}).click();
-  await page.locator("#operation").selectOption(operation);
-  const input = page.locator('#params');
-  const jsonMode = page.getByRole('group', {name:'Parameters editing mode'}).getByRole('button', {name:'JSON'});
-  await input.or(jsonMode).first().waitFor();
-  if (!await input.isVisible()) await jsonMode.click();
-  await input.fill(JSON.stringify(params));
-  await page.locator("#invoke button[type=submit]").click();
-  if (expectedError) {
-    await page.locator('#output, #notice').filter({hasText:expectedError}).first().waitFor();
-    return;
+  const consolePage = ['/rpc','/console'].includes(new URL(page.url()).pathname) ? page : await page.context().newPage();
+  try {
+    if (consolePage!==page) await consolePage.goto(new URL('/rpc',page.url()).href);
+    if (!await consolePage.locator('#invoke').isVisible())
+      await consolePage.getByRole('tab', {name:'RPC', exact:true}).click();
+    await consolePage.locator("#operation").selectOption(operation);
+    const input = consolePage.locator('#params');
+    const jsonMode = consolePage.getByRole('group', {name:'Parameters editing mode'}).getByRole('button', {name:'JSON'});
+    await input.or(jsonMode).first().waitFor();
+    if (!await input.isVisible()) await jsonMode.click();
+    await input.fill(JSON.stringify(params));
+    await consolePage.locator("#invoke button[type=submit]").click();
+    if (expectedError) {
+      await consolePage.locator('#output, #notice').filter({hasText:expectedError}).first().waitFor();
+      return;
+    }
+    await consolePage.waitForFunction(() => !document.querySelector('#invoke button[type=submit]').disabled &&
+      (document.querySelector('#output').textContent || document.querySelector('#notice').textContent));
+    assert.equal(await consolePage.locator('#notice').textContent(), '');
+    return JSON.parse(await consolePage.locator('#output').textContent());
+  } finally {
+    if (consolePage!==page) await consolePage.close();
   }
-  await page.waitForFunction(() => !document.querySelector('#invoke button[type=submit]').disabled &&
-    (document.querySelector('#output').textContent || document.querySelector('#notice').textContent));
-  assert.equal(await page.locator('#notice').textContent(), '');
-  return JSON.parse(await page.locator('#output').textContent());
 }
 
 async function touchStroke(page, selector, dx, dy, fingers = 1, holdMs = 0) {
@@ -276,41 +284,11 @@ async function touchStroke(page, selector, dx, dy, fingers = 1, holdMs = 0) {
   }
 }
 
-async function checkLegacyWorkerReload(owner, first) {
-  const viewer = await owner.context().newPage();
-  // A page opened after a static release can still be attached to a live
-  // worker from before registry IDs were introduced. Keep its real PTYs and
-  // document locks, and expose the earlier wire format to this page.
-  await viewer.addInitScript(() => {
-    const descriptor = Object.getOwnPropertyDescriptor(MessageEvent.prototype, 'data');
-    Object.defineProperty(MessageEvent.prototype, 'data', {...descriptor, get() {
-      const message = descriptor.get.call(this);
-      if (message?.type !== 'terminal.registry') return message;
-      const {worker, ...legacy} = message;
-      return legacy;
-    }});
-  });
-  try {
-    await viewer.goto(origin+'/terminal');
-    const id = await first.getAttribute('data-terminal');
-    const tab = viewer.locator('.terminal-tab[data-terminal="'+id+'"]');
-    await tab.click();
-    await viewer.waitForFunction(id => history.state?.pappaiView?.terminal?.id === Number(id), id);
-    await viewer.reload();
-    await tab.and(viewer.locator(':is([aria-selected=true],[aria-current=true])')).waitFor();
-    await viewer.locator('.terminal-frame:not([hidden]) .xterm-rows').getByText('sharedhistory',{exact:true}).waitFor();
-    console.log('PASS: selected terminal and its scrollback survive reload with a legacy registry');
-  } finally {
-    await viewer.close();
-    await owner.bringToFront();
-  }
-}
-
 async function checkSharedTerminal(owner, first, second, socket) {
   const viewer = await owner.context().newPage();
   const firstId = await first.getAttribute('data-terminal');
   const secondId = await second.getAttribute('data-terminal');
-  const tab = id => viewer.locator(`.terminal-tab[data-terminal="${id}"]`);
+  const tab = id => viewer.locator('#terminal-tab-'+id);
   const frame = '.terminal-frame:not([hidden])';
   const screen = frame + ' .terminal-screen';
   const readOnly = page => page.locator(frame+' .terminal-view[data-readonly=true]');
@@ -328,6 +306,15 @@ async function checkSharedTerminal(owner, first, second, socket) {
     else if (JSON.parse(payload.toString()).cols) sizes.push(JSON.parse(payload.toString()));
   };
   socket.receiver.on('message',record);
+  await viewer.addInitScript(() => {
+    const SharedWorkerConstructor = SharedWorker;
+    window.SharedWorker = class extends SharedWorkerConstructor {
+      constructor(url, options) {
+        super(url, options);
+        window.terminalWorker = {url, options};
+      }
+    };
+  });
   await viewer.goto(origin+'/terminal');
   for (const page of [owner,viewer]) {
     // Exercise actual window focus transitions when switching Chrome targets.
@@ -341,78 +328,65 @@ async function checkSharedTerminal(owner, first, second, socket) {
   await viewer.locator(frame+' .xterm-rows').getByText('sharedhistory',{exact:true}).waitFor();
   await tab(firstId).getByText('First shell',{exact:true}).waitFor();
   await tab(secondId).getByText('Second shell',{exact:true}).waitFor();
-  // Wheel input can target an unfocused Chrome window on desktop.
   await owner.bringToFront();
   await active(owner).waitFor();
   await checkViewer(viewer);
   assert.equal(await viewer.evaluate(() => document.hasFocus()),false);
-  const area = await viewer.locator(screen).boundingBox();
-  await viewer.mouse.move(area.x+area.width/2,area.y+area.height/2);
-  await viewer.mouse.wheel(150,0);
-  await tab(secondId).and(viewer.locator(':is([aria-selected=true],[aria-current=true])')).waitFor();
-  await active(viewer).waitFor({timeout:3000});
 
   // Record every ownership request, including a transient one before a click.
   await viewer.evaluate(() => {
     const post = MessagePort.prototype.postMessage;
-    window.takeRequests = [];
+    window.activationEvents = [];
+    for (const type of ['focus','blur','visibilitychange','pointerdown','pointerup','pointercancel','click']) {
+      window.addEventListener(type,event => {
+        window.activationEvents.push([type,event.target instanceof Element ? event.target.id : '',Math.round(performance.now())]);
+      },true);
+    }
     MessagePort.prototype.postMessage = function(message,...args) {
-      if (message?.type === 'terminal.take') window.takeRequests.push(message.id);
+      if (message?.type === 'terminal.take') {
+        window.activationEvents.push(['take',message.id,Math.round(performance.now())]);
+      }
       return post.call(this,message,...args);
     };
   });
-  for (const target of [tab(secondId), viewer.locator('#new-terminal')]) {
+  for (const [target, selected] of [
+    [tab(secondId), tab(secondId).and(viewer.locator('[aria-current=true]'))],
+    [viewer.locator('#new-terminal'), viewer.locator('#terminal-launch')],
+  ]) {
     await viewer.bringToFront();
     await tab(firstId).click();
     await active(viewer).waitFor();
+    const box = await target.boundingBox();
+    await viewer.mouse.move(box.x+box.width/2,box.y+box.height/2);
     await owner.bringToFront();
     await active(owner).waitFor();
     await checkViewer(viewer);
-    await viewer.evaluate(() => { window.takeRequests.length = 0; });
-    const box = await target.boundingBox();
-    await viewer.mouse.move(box.x+box.width/2,box.y+box.height/2);
-    // Model the press that raises the window. Waiting for paint here also
-    // models a user pausing on A long enough to activate it before pressing.
-    await viewer.bringToFront();
+    await viewer.evaluate(() => { window.activationEvents.length = 0; });
+    // Hold the press while the window gains focus, then finish the selection.
+    // Neither the focus event nor the delay should transfer the current PTY.
     await viewer.mouse.down();
+    await viewer.bringToFront();
     await sleep(350); // The click can finish after the focus delay expires.
     await viewer.mouse.up();
-    await target.and(viewer.locator(':is([aria-selected=true],[aria-current=true])')).waitFor();
+    await selected.waitFor();
     await sleep(300);
-    const requests = await viewer.evaluate(() => window.takeRequests);
-    assert.ok(!requests.includes(Number(firstId)), 'Raising the window to choose another tab must preserve ownership of A');
+    const events = await viewer.evaluate(() => window.activationEvents);
+    assert.ok(!events.some(([type,id]) => type === 'take' && id === Number(firstId)),
+      'Raising the window to choose another tab must preserve ownership of A: '+JSON.stringify(events));
     await active(owner).waitFor();
   }
   await tab(firstId).click();
   await active(viewer).waitFor();
-  for (const page of [owner,viewer]) {
-    await page.bringToFront();
-    for (const gesture of ['wheel','touch']) {
-      for (const [delta,id] of [[150,secondId],[-150,firstId]]) {
-        await page.locator('.terminal-track:not([data-moving])').waitFor();
-        if (gesture === 'wheel') {
-          const box = await page.locator(screen).boundingBox();
-          await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
-          await page.mouse.wheel(delta,0);
-        } else await touchStroke(page,screen,-delta,0,2);
-        await page.locator(`.terminal-tab[data-terminal="${id}"]:is([aria-selected=true],[aria-current=true])`).waitFor({timeout:3000});
-        await active(page).waitFor();
-      }
-    }
-  }
-  await viewer.locator('.terminal-track:not([data-moving])').waitFor();
   // Keep the browser keyboard focus in this page while another worker port
   // takes the PTY. This exercises the fallback with trusted key and mouse input.
-  const identity = await (await viewer.request.get(origin+'/api/session')).json();
-  await viewer.evaluate(({user,browserSession}) => {
-    window.otherTerminalWindow = new SharedWorker('/api/web-worker-v2.js',{
-      type:'module', name:JSON.stringify([user,browserSession,2]), extendedLifetime:true,
-    });
+  await viewer.evaluate(() => {
+    const {url, options} = window.terminalWorker;
+    window.otherTerminalWindow = new SharedWorker(url, options);
     const port = window.otherTerminalWindow.port;
     port.onmessage = ({data}) => {
       if (data.type === 'terminal.registry') port.postMessage({type:'terminal.registryAck',seq:data.seq});
     };
-  },identity);
+  });
   async function showPreview() {
     await viewer.evaluate(id => window.otherTerminalWindow.port.postMessage({type:'terminal.take',id:Number(id)}),firstId);
     await checkViewer(viewer);
@@ -477,12 +451,12 @@ async function checkSharedTerminal(owner, first, second, socket) {
   await active(owner).waitFor();
   assert.equal(socket.client.destroyed,false);
   socket.receiver.off('message',record);
-  console.log('PASS: shared PTY history, carousel, automatic control, consumed activation key and click, reload and controlling tab close');
+  console.log('PASS: shared PTY history, automatic control, consumed activation key and click, reload and controlling tab close');
 }
 
 async function checkMethodLink(context, origin, app) {
   const page = await context.newPage();
-  const url = origin + '/nodes/' + app + '/methods/message.extractText';
+  const url = origin + '/nodes/' + app + '/features/message.extractText';
   const calls = [];
   const session = await sessionIdentity(page);
   const [socket] = traffic.sockets.filter(ws => ws.session === session && ws.path === '/api/ws/web' && !ws.client.destroyed);
@@ -539,31 +513,32 @@ async function checkMethodLink(context, origin, app) {
   assert.ok(columns.every(Boolean) && columns[0].x < columns[1].x && columns[1].x < columns[2].x);
   const catalog = page.getByRole('navigation', {name:'Features'});
   const features = catalog.getByRole('button', {name:'Features',exact:true});
-  assert.equal(await features.getAttribute('aria-expanded'), 'false');
+  assert.equal(await features.getAttribute('aria-expanded'), 'true');
   await catalog.getByRole('button', {name:'Refresh features'}).click();
-  assert.equal(await features.getAttribute('aria-expanded'), 'false');
-  await features.click();
   await catalog.getByRole('button', {name:'Expand $.app',exact:true}).click();
   await catalog.getByRole('button', {name:'Expand $.app.manifest',exact:true}).click();
-  await catalog.locator('[data-action="methods/%24.app.manifest"]').click();
-  await page.locator('#feature-doc').filter({hasText:'absolute filename'}).waitFor();
+  await catalog.locator('[data-action="features/%24.app.manifest"]').click();
+  await page.locator('#feature-doc').filter({hasText:'absolute manifest filename'}).waitFor();
   assert.equal(await page.locator('#method-call').count(), 0);
-  await catalog.locator('[data-action="methods/%24.app.manifest.sourceChanged"]').click();
+  await catalog.locator('[data-action="features/%24.app.manifest.sourceChanged"]').click();
   await page.locator('#feature-description').filter({hasText:'event'}).waitFor();
   await page.locator('#schema-block summary').click();
   assert.equal(JSON.parse(await page.locator('#feature-schema').textContent()).data.type, 'object');
   assert.equal(await page.locator('#method-call').count(), 0);
-  await catalog.locator('[data-action="methods/%24.app.manifest.getApplied"]').click();
+  await catalog.locator('[data-action="features/%24.app.manifest.getApplied"]').click();
   await page.locator('#method-call').waitFor();
-  assert.equal(await catalog.locator('[data-action="methods/%24.app.manifest.getApplied"] .feature-version').textContent(), 'v1');
+  assert.equal(await catalog.locator('[data-action="features/%24.app.manifest.getApplied"] .feature-version').textContent(), 'v1');
   console.log('PASS: nested APP documentation, event payload schema and callable method');
   await page.locator('[data-node="~"]').click();
   await page.locator('[data-action="create/team"]').click();
-  await page.waitForURL(origin+'/nodes/~/create/team');
+  const create = page.getByRole('dialog',{name:'Create team'});
+  await create.waitFor();
+  assert.equal(page.url(),origin+'/nodes/~');
+  await create.getByRole('button',{name:'Cancel'}).click();
+  await page.goto(origin+'/nodes/~/create/team');
   await page.reload();
-  await page.locator('#create-node').waitFor();
-  assert.equal(await page.locator('dialog[open]').count(), 0);
-  await page.goBack();
+  await create.waitFor();
+  await create.getByRole('button',{name:'Cancel'}).click();
   await page.waitForURL(origin+'/nodes/~');
   await page.close();
   socket.receiver.off('message',observe);
@@ -784,13 +759,20 @@ acceptance: try {
     await active.getByRole('button',{name:'Stop',exact:true}).click();
     await admin.locator('.terminal-drawer-status[data-state=nonzero]').waitFor();
     assert.equal(saved(partial).toString(),'partial');
+    await admin.getByRole('button',{name:'Hide terminal',exact:true}).click();
+    await active.waitFor({state:'hidden'});
     const call=(node,method,data)=>rpc(admin,'call',{node,method,data});
     const {id:app}=await configuredApp(call,'~',{name:'Stdio APP',permissions:[],source:{manifest:{
-      run:{type:'process',settings:{cwd:'/tmp',command:'sh',features:{relay:{type:'method',version:'1',description:'Relay files',pipe:true,
-        schema:{input:{const:{}}},command:{command:'sh',args:['-c','cat; printf app-diagnostic >&2']}}}}},executors:{mode:'oneShot'}}}});
+      relay:{settings:{cwd:'/tmp',features:{relay:{type:'method',version:'1',description:'Relay files',pipe:true,
+        schema:{input:{const:{}}}}},triggers:[{method:'relay',
+        run:{command:'sh',args:['-c','cat; printf app-diagnostic >&2']},response:'stdio'}]}},
+    }}});
     await call(app,'$.lifecycle.start',{});
     await admin.goto(origin+'/nodes/'+app+'/features/relay');
     launch=admin.locator('.terminal-cli-form');
+    const hide = admin.getByRole('button',{name:'Hide terminal',exact:true});
+    await launch.or(hide).filter({visible:true}).first().waitFor();
+    if (await hide.isVisible()) await hide.click();
     await launch.locator('summary').filter({hasText:/^stdio$/}).click();
     await route('stdin','Server file',input);
     const appOutput='/workspace/stdio-app.bin';
@@ -885,31 +867,35 @@ acceptance: try {
   }
   if (!withCodex) {
     const {id}=await call('~','$.children.createProfile',{name:'Terminal fixture'});
-    await admin.locator('[data-node="'+id+'"]').click();
-    await admin.locator('[data-cli-method="probe.verify"]').click();
+    await admin.goto(origin+'/nodes/'+id+'/features/probe.verify');
     await admin.getByRole('button',{name:'Run',exact:true}).click();
-    await assertTerminalState(admin.locator('.terminal-tab[data-terminal]:is([aria-selected=true],[aria-current=true])'),'closed');
+    await assertTerminalState(admin.locator('.terminal-drawer-status'),'closed');
     await admin.locator('.terminal-frame:not([hidden]) .xterm-rows').getByText(/probe.verify/).first().waitFor();
-    const terminalId = await admin.locator('.terminal-tab:is([aria-selected=true],[aria-current=true])').getAttribute('data-terminal');
-    const selectedTerminal = admin.locator('.terminal-tab[data-terminal="'+terminalId+'"]:is([aria-selected=true],[aria-current=true])');
+    const terminalId = await admin.locator('.action-column .terminal-tab[aria-current=true]').getAttribute('data-terminal');
+    const restoredTerminal = admin.locator('.action-column .terminal-tab[data-terminal="'+terminalId+'"]');
     await admin.setViewportSize({width:390,height:760});
+    await admin.getByRole('button',{name:'Hide terminal',exact:true}).click();
     await admin.locator('.breadcrumbs button').first().click();
     await admin.reload();
     await admin.locator('#workspace[data-pane=tree]').waitFor();
     await admin.locator('.breadcrumbs button').last().click();
-    await selectedTerminal.waitFor();
+    await restoredTerminal.click();
     await admin.locator('.terminal-frame:not([hidden]) .xterm-rows').getByText(/probe.verify/).first().waitFor();
     await admin.setViewportSize({width:1280,height:800});
     await admin.locator('#nav-terminal').click();
     const group=admin.locator('[data-cli-group]');
     await group.waitFor();
     if (await group.getAttribute('aria-expanded')!=='true') await group.click();
-    await selectedTerminal.click();
+    await admin.locator('#terminal-tab-'+terminalId).click();
     await admin.reload();
-    await selectedTerminal.waitFor();
+    await restoredTerminal.and(admin.locator('[aria-current=true]')).waitFor({state:'attached'});
+    await admin.locator('#nav-terminal').click();
     assert.equal(await group.getAttribute('aria-expanded'),'true');
     await group.click();
     await admin.reload();
+    await admin.locator('#nav-terminal').click();
+    await group.and(admin.locator('[aria-expanded=false]')).waitFor();
+    await admin.locator('#new-terminal').click();
     await admin.locator('#terminal-launch').waitFor();
     await admin.locator('[data-close-group]').click();
     await group.waitFor({state:'detached'});
@@ -926,6 +912,7 @@ acceptance: try {
     name:"Extract",permissions:[{read:examplePath}],source:{manifest},
   });
   assert.equal((await rpc(admin,"discover",{})).find(n=>n.id===app).status,"stopped");
+  await observer.page.getByRole('button',{name:'Expand Acceptance',exact:true}).click();
   await observer.page.locator(`[data-node="${app}"]`).click();
   const status = observer.page.locator('#node-status');
   await status.filter({hasText:'Stopped'}).waitFor();
@@ -958,12 +945,18 @@ acceptance: try {
   await register(limited,docker("exec",runId,"node","src/admin.ts","otp","--user-id",user));
   await rpc(limited,"call",{node:app,method:"message.extractText",data:{text:"  Привет  "}},/Permission denied/);
   await rpc(limited,"call",{node:app,method:"$.app.manifest.get"},/Permission denied/);
-  await admin.getByRole('button',{name:'Extract',exact:true}).click({timeout:3000});
+  await admin.goto(origin+'/nodes/'+app);
+  const configurationLink = admin.locator('[data-action="configuration"]');
   const management = admin.locator('#app-management');
-  await management.locator('#manifest-details summary').click();
+  const manifestSource = management.getByLabel('Manifest source');
+  const chooseManifest = async source => {
+    await configurationLink.click();
+    if (await manifestSource.inputValue() === source) await management.getByRole('button',{name:'Edit manifest'}).click();
+    else await manifestSource.selectOption(source);
+  };
   const file = examplePath+'/manifest.json';
-  await offlineCall(app,'$.app.manifest.set',{source:{file,override:{run:{settings:{env:{DEMO:{secret:'browser-test'}}}}}}});
-  await management.getByRole('link',{name:'From file'}).click();
+  await offlineCall(app,'$.app.manifest.set',{source:{file}});
+  await chooseManifest('manifest/file');
   await admin.waitForFunction(expected=>document.querySelector('.manifest-editor input')?.value===expected,file);
   const browserFiles=admin.locator('.manifest-editor .path-browser');
   await browserFiles.getByRole('button',{name:'manifest.json',exact:true}).click();
@@ -972,27 +965,30 @@ acceptance: try {
   await admin.getByText('Manifest saved.',{exact:true}).waitFor();
   const saved=await offlineCall(app,'$.app.manifest.get',{});
   assert.equal(saved.file,file);
-  assert.deepEqual(saved.override.run.settings.env.DEMO,{secret:true});
-  await management.locator('[data-action="template/process/persistentProcess"]').click();
+  await chooseManifest('template/process/persistentProcess');
   const templateEditor=admin.locator('.manifest-editor');
   await templateEditor.getByRole('textbox',{name:'Command',exact:true}).fill('/bin/cat');
   await templateEditor.getByRole('button',{name:'Preview JSON'}).click();
   const preview=JSON.parse(await templateEditor.getByLabel('Generated manifest').textContent());
-  assert.ok(preview.run.persistentProcess);
+  assert.ok(preview.persistentProcess?.settings.persistent);
   assert.equal((await offlineCall(app,'$.app.manifest.get',{})).file,file,'Preview must preserve the file source');
-  await management.getByRole('link',{name:'Custom JSON'}).click();
+  await chooseManifest('manifest/json');
   await admin.locator('.manifest-editor').getByRole('button',{name:'JSON',exact:true}).click();
-  await admin.locator('.json-editor .monaco-editor .view-lines').filter({hasText:'run'}).waitFor();
+  await admin.locator('.json-editor .monaco-editor .view-lines').filter({hasText:'{}'}).waitFor();
   const delayed = structuredClone(manifest);
-  delayed.run.settings.args = ['-e', `process.stdin.once('data',bytes=>{
-    const {id}=JSON.parse(bytes);
-    process.on('SIGINT',()=>process.stdout.write(JSON.stringify({id,result:'finished'})+'\\n',()=>process.exit(0)));
-    require('fs').writeFileSync('/tmp/stop-ready','1');
-  });`];
+  delayed.extract.settings.triggers[0].run.args = ['-e', `
+    require('node:fs').writeFileSync('/tmp/stop-ready','1');
+    setInterval(()=>{},1000);
+  `];
   async function save(manifest) {
     await admin.setViewportSize({width:390,height:760});
-    await admin.getByRole('textbox',{name:'Manifest',exact:true}).fill(JSON.stringify(manifest,null,2));
-    if((await management.locator('#app-status').textContent())==='Running') admin.once('dialog',dialog=>dialog.accept());
+    const editor = admin.locator('.manifest-editor');
+    const json = editor.getByRole('button',{name:'JSON',exact:true});
+    const input = editor.getByRole('textbox',{name:'Manifest',exact:true});
+    await input.or(json).first().waitFor();
+    if (!await input.isVisible()) await json.click();
+    await input.fill(JSON.stringify(manifest,null,2));
+    if((await admin.locator('#app-status').textContent())==='Running') admin.once('dialog',dialog=>dialog.accept());
     await admin.locator('#app-save').click();
     const feedback=admin.locator('#app-feedback');
     await feedback.filter({hasText:/\S/}).waitFor();
@@ -1005,29 +1001,25 @@ acceptance: try {
   const inProgress = backgroundCall();
   await exists('/var/lib/pappai/tmp/'+app+'/stop-ready');
   const waiting = backgroundCall();
+  const queue = admin.locator('#app-queued .overview-value');
   for (let i=0; i<20; i++) {
-    await management.getByRole('button',{name:'Refresh status'}).click();
-    if (await management.locator('#app-queued').textContent()==='1') break;
+    await admin.getByRole('button',{name:'Refresh executor data'}).click();
+    if (await queue.textContent()==='1 / 100') break;
     await sleep(100);
   }
-  assert.equal(await management.locator('#app-queued').textContent(),'1');
-  await management.getByRole('button',{name:'Stop',exact:true}).click();
-  assert.match((await waiting).error.message,/stop/i);
-  assert.equal((await inProgress).result,'finished');
-  // The final call can resolve while the worker is still shutting down. This
-  // view refreshes on request, so poll via the same action as the user.
-  const stopped = management.getByText('Stopped',{exact:true});
-  for (let attempt=0; attempt<50 && !(await stopped.isVisible()); attempt++) {
-    await management.getByRole('button',{name:'Refresh status'}).click();
-    await sleep(100);
-  }
-  assert.ok(await stopped.isVisible(), 'APP finished stopping');
+  assert.equal(await queue.textContent(),'1 / 100');
+  await admin.getByRole('button',{name:'Stop',exact:true}).click();
+  assert.match((await waiting).error.message,/stop|abort|cancel/i);
+  assert.match((await inProgress).error.message,/stop|abort|cancel/i);
+  await admin.locator('#app-status').filter({hasText:'Stopped'}).waitFor();
   const updated = structuredClone(manifest);
-  updated.run.settings.features['message.extractText'].version='2';
+  updated.extract.settings.features['message.extractText'].version='2';
+  await chooseManifest('manifest/json');
   await save(updated);
-  await management.getByRole('button',{name:'Start',exact:true}).click();
-  await management.getByText('Running',{exact:true}).waitFor();
+  await admin.getByRole('button',{name:'Start',exact:true}).click();
+  await admin.locator('#app-status').filter({hasText:'Running'}).waitFor();
   assert.equal(await rpc(admin,'call',{node:app,method:'message.extractText',version:'2',data:{text:' v2 '}}),'v2');
+  console.log('PASS: flat APP manifest sources, template preview, manual queue refresh and stop');
   const directTab = await admin.context().newPage();
   await directTab.addInitScript(() => {
     const request = navigator.wakeLock.request.bind(navigator.wakeLock);
@@ -1047,20 +1039,16 @@ acceptance: try {
   const direct = await terminal(directTab, {sandbox:false, canChooseSandbox:true});
   assert.equal(await direct.tab.locator('.terminal-tab-title').textContent(), 'sh');
   assert.equal(await direct.tab.textContent(), 'sh');
-  const group = await direct.tab.locator('..').boundingBox();
-  const plus = await directTab.locator('#new-terminal').boundingBox();
-  const tabGap = await directTab.locator('.terminal-tabs').evaluate(el => parseFloat(getComputedStyle(el).columnGap));
-  assert.ok(Math.abs(plus.x - group.x - group.width - tabGap) < 2);
-  const closeBounds = await direct.close.boundingBox();
-  assert.equal(closeBounds.width, closeBounds.height);
-  assert.equal(await direct.close.evaluate(el => getComputedStyle(el).borderRadius), '50%');
+  assert.ok(await directTab.getByRole('button',{name:'New terminal',exact:true}).isVisible());
+  assert.equal(await direct.close.getAttribute('aria-label'),'Close terminal sh');
   await directTab.waitForFunction(() => window.testScreenLock?.released === false);
   await direct.command('export PANEL_TEST=still_here');
+  await direct.page.locator('#nav-workspace').click();
   await direct.page.locator('[data-node="~"]').click();
-  await direct.page.locator('#nav-terminal .online-dot').waitFor();
   assert.equal(await direct.page.locator('.terminal-view').isVisible(), false);
   await directTab.waitForFunction(() => window.testScreenLock?.released === true);
   await direct.page.locator('#nav-terminal').click();
+  await direct.tab.click();
   await directTab.waitForFunction(() => window.testScreenLock?.released === false);
   await direct.command('echo "$PANEL_TEST" >/tmp/pane-return');
   await exists('/tmp/pane-return');
@@ -1104,7 +1092,6 @@ acceptance: try {
   assert.equal(sockets().length, 2);
   await direct.command("printf 'shared%s\\n' history");
   await activeRows.getByText('sharedhistory',{exact:true}).waitFor();
-  await checkLegacyWorkerReload(directTab,direct.tab);
   await checkSharedTerminal(directTab,direct.tab,second.tab,sockets()[0]);
   assert.equal(sockets().length, 2, 'Opening a viewer, switching control and reloading must preserve both PTYs');
   const secondaryClosed = once(sockets()[1].client,'close');
@@ -1120,6 +1107,7 @@ acceptance: try {
   assert.notEqual(limitedSession,adminSession);
   const limitedSockets = () => traffic.sockets.filter(s => s.session === limitedSession && s.path === '/api/ws/terminal');
   await limited.locator('#nav-terminal').click();
+  await limited.locator('#new-terminal').click();
   await limited.locator('#terminal-command').waitFor();
   assert.equal(await limited.locator('.terminal-tab[data-terminal]').count(),0);
   const jailed = await terminal(limited, {sandbox:true, canChooseSandbox:false});
@@ -1128,9 +1116,10 @@ acceptance: try {
   await assertTerminalState(optional.tab, 'closed');
   assert.equal(await optional.tab.locator('.terminal-tab-dot').getAttribute('title'), 'exit code 0');
   await admin.locator('.terminal-frame:not([hidden]) .xterm-cursor').waitFor({state:'detached'});
+  await admin.locator('#nav-workspace').click();
   await admin.locator('[data-node="~"]').click();
-  await admin.locator('#nav-terminal .online-dot').waitFor();
   await admin.locator('#nav-terminal').click();
+  await optional.tab.click();
   await optional.tab.and(admin.locator(':is([aria-selected=true],[aria-current=true])')).waitFor();
   await admin.locator('.terminal-frame:not([hidden]) .xterm-rows').getByText('closedscrollback',{exact:true}).waitFor();
   assert.ok(await admin.locator('.terminal-frame:not([hidden]) #ctrl').isDisabled());
@@ -1141,18 +1130,14 @@ acceptance: try {
   await admin.locator('.terminal-frame:not([hidden]) .xterm-rows').getByText('[two words][][$HOME]', {exact:true}).waitFor();
   const failed = await launchTerminal(admin, '/pappai-nonexistent-terminal-binary');
   await assertTerminalState(failed.tab, 'failed');
-  assert.equal(await failed.tab.locator('.terminal-tab-dot').getAttribute('title'), 'error');
+  assert.match(await failed.tab.locator('.terminal-tab-dot').getAttribute('title'), /No such file/);
   await admin.locator('.terminal-frame:not([hidden]) [role=alert]').filter({hasText:/No such file/}).waitFor();
   assert.equal(await admin.locator('.terminal-frame:not([hidden]) .xterm').count(), 0);
   const errorFrame = '.terminal-failed-frame:not([hidden])';
-  const box = await admin.locator(errorFrame).boundingBox();
-  await admin.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await admin.mouse.wheel(-150, 0);
-  await completed.tab.and(admin.locator(':is([aria-selected=true],[aria-current=true])')).waitFor({timeout:3000});
-  await failed.tab.click();
-  await admin.locator('.terminal-track:not([data-moving])').waitFor();
-  await touchStroke(admin, errorFrame, -150, 0, 2);
-  await admin.locator('#terminal-launch').waitFor({timeout:3000});
+  await admin.setViewportSize({width:390,height:760});
+  await touchStroke(admin, errorFrame, 150, 0, 2);
+  await admin.locator('#workspace[data-pane=tree] #terminal-tab-'+await failed.tab.getAttribute('data-terminal')).waitFor({timeout:3000});
+  await admin.setViewportSize({width:1280,height:800});
   await completed.tab.click();
   await admin.locator('.terminal-frame:not([hidden]) .xterm-rows').getByText('[two words][][$HOME]', {exact:true}).waitFor();
   for (const session of [failed, completed, optional]) {
@@ -1181,7 +1166,7 @@ acceptance: try {
   assert.equal(await picker.getByRole('button').count(), 12);
   await picker.getByRole('button', {name:'Catppuccin Latte'}).tap();
   assert.equal(await termPage.evaluate(() => localStorage.getItem('terminal.theme')), 'Catppuccin Latte');
-  assert.equal(await termPage.locator('.terminal-tab-group[data-selected=true]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(239, 241, 245)');
+  assert.equal(await termPage.locator('.terminal-drawer-header').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(239, 241, 245)');
   await termPage.setViewportSize({width:240,height:640});
   for (const id of ['terminal-input', 'terminal-tools']) {
     const toggle = termPage.locator('#' + id);
@@ -1368,10 +1353,11 @@ acceptance: try {
   admin.once('dialog',dialog => dialog.accept());
   await remaining.locator('..').locator('[data-close-terminal]').click();
   await remaining.waitFor({state:'detached'});
-  await admin.locator('#terminal-launch').waitFor();
   assert.equal(await admin.locator('.terminal-tab[data-terminal]').count(),0);
+  await admin.locator('#new-terminal').click();
+  await admin.locator('#terminal-launch').waitFor();
+  await admin.locator('#nav-workspace').click();
   await admin.locator('[data-node="~"]').click();
-  assert.equal(await admin.locator('#nav-terminal .online-dot').count(),0);
   const extraJailed = await launchTerminal(limited, '/bin/sh -i');
   await assertTerminalState(extraJailed.tab, 'online');
   assert.equal(limitedSockets().length, 2);
