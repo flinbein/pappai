@@ -344,14 +344,19 @@ test('installed Codex package imports an authorized profile and handles typed wo
   assert.ok(firstSession.sizeBytes>0);
   assert.ok(Date.parse(firstSession.startedAt)>0);
   assert.equal(service.controller.help(admin.id,{node:namedShot,features:'agent.model.get'})['agent.model.get'].type,'method');
-  assert.deepEqual(await call(namedSession,'agent.model.get'),{model:'gpt-5.4',effort:null});
+  const initialPair={model:'gpt-5.4',effort:null};
+  assert.deepEqual(await call(namedSession,'agent.model.get'),initialPair);
+  assert.deepEqual(await sessionCall(namedSession,'model.get'),initialPair);
   const {models}=await call(namedSession,'agent.model.list');
   const choice=models.find(candidate=>candidate.id==='gpt-6.2-sol');
   assert.ok(choice?.efforts?.includes('medium'));
   const pair={model:choice.id,effort:'medium'};
+  assert.ok(choice.efforts.includes('high'));
+  const sessionPair={model:choice.id,effort:'high'};
   const updates:unknown[]=[];
   const disconnect=service.controller.connectUser(admin.id,item=>{
-    if (item.from===namedSession && item.event==='agent.model.updated') updates.push(item.data);
+    if (item.from===namedSession && ['agent.model.updated','agent.session.model.updated'].includes(item.event))
+      updates.push(item.data);
     return true;
   });
   t.after(disconnect);
@@ -362,12 +367,17 @@ test('installed Codex package imports an authorized profile and handles typed wo
     assert.deepEqual(await call(namedSession,'agent.model.set',pair),pair);
     await assert.rejects(call(namedSession,'agent.model.set',{effort:'unsupported'}),/effort/i);
     assert.deepEqual(await call(namedSession,'agent.model.get'),pair);
+    assert.deepEqual(await sessionCall(namedSession,'model.get'),initialPair);
+    assert.deepEqual(await sessionCall(namedSession,'model.set',sessionPair),sessionPair);
     const steered=await sessionCall(namedSession,'sendMessage',{input:'STEER-OLD-MODEL'});
     for (let i=0;i<120 && !(await sessionCall(namedSession,'getHistory')).messages.some(m=>m.id===steered.messageId);i++)
       await new Promise(resolve=>setTimeout(resolve,25));
     assert.ok((await sessionCall(namedSession,'getHistory')).messages.some(m=>m.id===steered.messageId));
   } finally { releaseModelResponse.resolve(); }
-  assert.deepEqual(updates,[{previous:{model:'gpt-5.4',effort:null},current:pair,changed:['model','effort']}]);
+  assert.deepEqual(updates,[
+    {previous:initialPair,current:pair,changed:['model','effort']},
+    {session:'main',previous:initialPair,current:sessionPair,changed:['model','effort']},
+  ]);
   await waitIdle(namedSession);
   nextModelMarker='NEW-MODEL-TURN-'+firstSession.sessionId;
   // The HTTP-only fixture intentionally declines WebSocket upgrades. With the
@@ -376,14 +386,15 @@ test('installed Codex package imports an authorized profile and handles typed wo
   nextModelRequest.catch(()=>{});
   await sessionCall(namedSession,'sendMessage',{input:nextModelMarker});
   const [newTurn]=await nextModelRequest;
-  assert.equal(newTurn.model,pair.model);
-  assert.equal(newTurn.effort,pair.effort);
+  assert.equal(newTurn.model,sessionPair.model);
+  assert.equal(newTurn.effort,sessionPair.effort);
   assert.equal((await sessionCall(namedSession,'get'))?.sessionId,firstSession.sessionId);
   assert.deepEqual(await sessionCall(namedSession,'clear'),{accepted:true});
   for (let i=0;i<200 && await sessionCall(namedSession,'get');i++)
     await new Promise(resolve=>setTimeout(resolve,25));
   assert.equal(await sessionCall(namedSession,'get'),null);
   assert.deepEqual(await call(namedSession,'agent.model.get'),pair);
+  assert.deepEqual(await sessionCall(namedSession,'model.get'),sessionPair);
   assert.deepEqual((await sessionCall(namedSession,'getHistory')).messages,[]);
   const replacement=await sessionCall(namedSession,'sendMessage',{input:'AFTER-SESSION-CLEAR'});
   for (let i=0;i<400 && !(await sessionCall(namedSession,'getHistory')).messages.some(m=>m.role==='assistant');i++)
@@ -391,6 +402,9 @@ test('installed Codex package imports an authorized profile and handles typed wo
   const nextSession=await sessionCall(namedSession,'get');
   assert.notEqual(nextSession?.sessionId,firstSession.sessionId);
   assert.ok((await sessionCall(namedSession,'getHistory')).messages.some(m=>m.id===replacement.messageId));
+  await sessionCall(namedSession,'sendMessage',{session:'new-model-default',input:'START-NEW-SESSION'});
+  assert.deepEqual(await sessionCall(namedSession,'model.get',{session:'new-model-default'}),pair);
+  await waitIdle(namedSession);
   for (const [app,method,data] of [[namedSession,'agent.session.sendMessage',{session:'main',input:'VERIFY-APP-SHELL'}],
     [namedShot,'classify','VERIFY-APP-SHELL']] as const) {
     workspaceResults.delete('shell-probe');
