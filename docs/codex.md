@@ -65,7 +65,11 @@ The PROFILE selects the authorization the APP can use. The APP's effective permi
 
 ## Switch model or effort
 
-Set the default `model` and `effort` in the selected runner configuration's `settings`. Restart the APP for changes to session defaults. A one-shot `trigger.run` can override those defaults.
+Set the default `model` and `effort` in the selected runner configuration's `settings`, or use `agent.model.set` to save APP defaults at runtime. Use `agent.model.get` to read those defaults and `agent.model.list` to see the available models and their supported efforts. A named session saves its own pair when the first message or event creates it. Changes to the APP defaults apply to future sessions.
+
+Open a chat and select the model or effort below the composer to change that session. The change applies when its next turn starts. The chat shows **Unknown** for a setting that the runner cannot report. Existing sessions without a saved selection can be configured from the same control. The methods are `agent.session.model.get` and `agent.session.model.set`. Clearing chat history preserves the session's selection.
+
+For one-shot work, the selected configuration supplies the defaults and `trigger.run` can override them.
 
 ## Choose shared MCP servers
 

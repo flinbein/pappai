@@ -19,6 +19,20 @@ An acknowledgement containing the same message ID as history lets the panel upda
 - Expose `agent.session.interrupt` to let a permitted caller stop the current turn.
 - Publish context estimates under `agent.session.context` when the selected configuration enables context tracking.
 
+## Model settings
+
+The Codex runner advertises APP defaults under `agent.model` and saved session settings under `agent.session.model`.
+
+| Method | Input example | Result |
+|---|---|---|
+| `agent.model.get` | `{}` | APP defaults for future sessions |
+| `agent.model.set` | `{"model":"gpt-6.2-sol","effort":"high"}` | Updated APP defaults for future sessions |
+| `agent.model.list` | `{}` | Available models and their supported efforts |
+| `agent.session.model.get` | `{"session":"daily"}` | Saved pair for the named session |
+| `agent.session.model.set` | `{"session":"daily","model":"gpt-6.2-sol","effort":"high"}` | Saved pair for the next turn in that session |
+
+Model settings responses contain `model` and `effort`. A `null` session field appears as **Unknown** in the chat. The panel refreshes settings after `agent.session.model.updated` for the open session. This event includes `session`, `previous`, `current` and `changed`. The APP defaults event `agent.model.updated` reports changes to the defaults for new sessions.
+
 ## Codex delivery
 
 Each named session can run one turn at a time. A busy session can serve history and status reads during the turn. New chat messages attempt to steer that turn. A definitive steer refusal queues the message. An uncertain reply after a disconnected worker ends the send with an error so a retry cannot happen automatically.
