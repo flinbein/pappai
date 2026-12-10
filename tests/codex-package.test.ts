@@ -405,6 +405,7 @@ test('installed Codex package imports an authorized profile and handles typed wo
   await sessionCall(namedSession,'sendMessage',{session:'new-model-default',input:'START-NEW-SESSION'});
   assert.deepEqual(await sessionCall(namedSession,'model.get',{session:'new-model-default'}),pair);
   await waitIdle(namedSession);
+  assert.deepEqual(await sessionCall(namedSession,'delete',{session:'new-model-default'}),{accepted:true});
   for (const [app,method,data] of [[namedSession,'agent.session.sendMessage',{session:'main',input:'VERIFY-APP-SHELL'}],
     [namedShot,'classify','VERIFY-APP-SHELL']] as const) {
     workspaceResults.delete('shell-probe');
