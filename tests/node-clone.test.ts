@@ -56,6 +56,7 @@ test('clones configuration and remaps internal policy, profile and membership re
   }]});
   store.setStatus(app.id, 'error', 'Source issue');
   store.setStatus(profile.id, 'working');
+  store.manage('~',profile.id,'$.node.setIcon',{icon:'🧪'});
   store.setHttpName(app.id, 'unique-name');
 
   const {id, nodes} = cloneNode(store, source.id, target.id);
@@ -71,6 +72,7 @@ test('clones configuration and remaps internal policy, profile and membership re
   assert.equal(appCopy.profile, profileCopy.id);
   assert.equal(secondCopy.profile, external.id);
   assert.equal(profileCopy.status, 'stopped');
+  assert.equal(profileCopy.icon,'🧪');
   assert.equal(appCopy.status, 'stopped');
   assert.equal(appCopy.lastIssue, null);
   assert.equal(appCopy.httpName, null);

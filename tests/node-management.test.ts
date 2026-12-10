@@ -200,3 +200,42 @@ test('deleting a profile clears both bindings and only stops APPs that depend on
   assert.equal(store.get(required.id)?.profile,null);
   assert.deepEqual(stopped,[required.id]);
 });
+
+test('node icons are canonical single emoji and changes are authorized, durable and observable', async t=>{
+  const {store,controller,owner,call}=await fixture(t);
+  const target=store.create('~','team',{name:'Tools'});
+  const viewer=store.create('~','user',{name:'Viewer',permissions:[{node:target.id,discover:true}]});
+  store.setStatus(viewer.id,'working');
+  const current=()=>controller.discover(owner.id,{}).find(node=>node.id===target.id);
+  const events:unknown[]=[];
+  controller.connectUser(owner.id,item=>{
+    if (item.from===target.id && item.event==='$.node.iconChanged') events.push(item.data);
+    return true;
+  });
+  assert.equal(current()?.icon,undefined);
+  assert.equal((await call(target.id,'$.node.get')).icon,undefined);
+  const help=controller.help(owner.id,{node:target.id,features:['$.node.setIcon','$.node.iconChanged']});
+  assert.equal(help['$.node.setIcon']?.type,'method');
+  assert.equal(help['$.node.iconChanged']?.type,'event');
+  await assert.rejects(controller.call(viewer.id,{node:target.id,method:'$.node.setIcon',data:{icon:'🧪'}}),/Permission denied/);
+  assert.equal(current()?.icon,undefined);
+  for (const [input,icon] of [
+    ['👨‍👩‍👧‍👦','👨‍👩‍👧‍👦'],['👩🏽‍💻','👩🏽‍💻'],['🇨🇾','🇨🇾'],['1️⃣','1️⃣'],
+    ['❤','❤️'],['❤️','❤️'],['  🏳️‍🌈  ','🏳️‍🌈'],
+  ]) {
+    assert.deepEqual(await call(target.id,'$.node.setIcon',{icon:input}),{icon});
+    assert.equal(current()?.icon,icon);
+    assert.equal(controller.discover(viewer.id,{}).find(node=>node.id===target.id)?.icon,icon);
+    assert.equal((await call(target.id,'$.node.get')).icon,icon);
+    assert.equal(new Store(store.db).get(target.id)?.icon,icon);
+  }
+  for (const icon of ['', ' ', 'á', '🧪🧪', '🏽', '🇦', '🧪‍🧪', '❤︎', '🧪\n🧪', '🧪\0']) {
+    await assert.rejects(call(target.id,'$.node.setIcon',{icon}),/single Unicode emoji/);
+  }
+  assert.equal(current()?.icon,'🏳️‍🌈');
+  assert.deepEqual(await call(target.id,'$.node.setIcon',{icon:null}),{icon:null});
+  assert.deepEqual(await call(target.id,'$.node.setIcon',{icon:null}),{icon:null});
+  assert.equal(current()?.icon,undefined);
+  assert.equal((await call(target.id,'$.node.get')).icon,undefined);
+  assert.deepEqual(events,['👨‍👩‍👧‍👦','👩🏽‍💻','🇨🇾','1️⃣','❤️','🏳️‍🌈',null].map(icon=>({icon})));
+});

@@ -53,7 +53,7 @@ export type TerminalOrigin = 'browser'|'administrator'|'sandbox'|'executor'|'oau
 type DeleteWarning = {code:'STOP_UNCONFIRMED';appIds:string[]} | {code:'CLEANUP_PENDING';runner:string};
 type UserEventSink = (item:InputRecord,selects?:Store['selects'])=>boolean;
 type StagedEvent = {from:string;event:string;data:unknown;view?:EventGraph};
-const nodeSnapshot = ({name,type,parentId,status}:NodeRecord)=>({name,type,parentId,status});
+const nodeSnapshot = ({name,type,parentId,status,icon}:NodeRecord)=>({name,type,parentId,status,...(icon && {icon})});
 
 export type ControllerHooks = {
   system?:(actor:string,node:NonNullable<ReturnType<Store['get']>>,method:string,data:any,context?:PermissionContext,callerView?:FileView)=>{handled:boolean;result?:any}|undefined;
@@ -1202,6 +1202,8 @@ export class Controller {
           this.emitSystem(node.id,'$.permissions.changed',{});
           if (membership) this.emitMembershipChanges(membership);
           this.invalidatePermissions(node.id);
+        } else if (method === '$.node.setIcon') {
+          this.emitSystem(node.id,'$.node.iconChanged',managed.result);
         } else if (method === '$.user.recovery.email.set') {
           this.emitSystem(node.id,'$.user.recovery.email.changed',{configured:data.email!==null});
         }

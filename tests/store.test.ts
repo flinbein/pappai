@@ -13,7 +13,7 @@ test('workspace and durable nodes, defaults, shared email and admin recovery', (
   t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
   let store = new Store(db);
   assert.equal(store.get('~')?.type, 'workspace');
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 1);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 2);
   assert.equal(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys, 1);
   assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('store_migrations','migrated_profile_methods','replace_migrated_methods','personal_subscriptions')").get(), undefined);
   assert.equal(store.visible('missing').length, 0);
@@ -55,7 +55,7 @@ test('an unknown workspace schema version is rejected before bootstrapping', t=>
 test('a different SQLite application using the same schema version is rejected', t=>{
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
-  db.exec('PRAGMA application_id=42; PRAGMA user_version=1; CREATE TABLE foreign_data(value TEXT)');
+  db.exec('PRAGMA application_id=42; PRAGMA user_version=2; CREATE TABLE foreign_data(value TEXT)');
   assert.throws(()=>new Store(db),/Unsupported workspace database/);
   assert.deepEqual(db.prepare('SELECT name FROM sqlite_schema').all().map(row=>row.name),['foreign_data']);
 });
@@ -252,4 +252,24 @@ test('PROFILE terminal and RPC methods use the same stored ordered rules', t=>{
   assert.deepEqual(store.manage('~',team,'$.permissions.get',{}).result,{permissions:rules});
   assert.equal(store.manage('~',team,'$.permissions.set',{permissions:rules}).changed,false);
   assert.throws(()=>store.create('~','team',{name:'old',permissions:[{node:profile,cli:true}]}),/Unsupported permission/);
+});
+
+test('version one workspaces gain nullable icons without replacing existing nodes', t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const previous=new Store(db);
+  const admin=previous.ensureAdmin('admin@example.test');
+  const team=previous.create('~','team',{name:'Existing team'});
+  if (db.prepare("SELECT name FROM pragma_table_info('nodes') WHERE name='icon'").get()) {
+    db.exec('ALTER TABLE nodes DROP COLUMN icon');
+  }
+  db.exec('PRAGMA user_version=1');
+
+  const migrated=new Store(db);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version,2);
+  assert.equal(migrated.get(team.id)?.name,'Existing team');
+  assert.equal(migrated.get(team.id)?.icon,null);
+  assert.equal(migrated.byEmail('admin@example.test')?.id,admin.id);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+  assert.equal(new Store(db).get(team.id)?.icon,null);
 });

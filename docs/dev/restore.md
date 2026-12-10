@@ -2,7 +2,7 @@
 
 The `platform` volume holds the SQLite database and platform data. The `workspace` volume holds user files. Stop the controller before taking a snapshot of both volumes. Keep the archive in a private operator directory because the database contains account information and active web sessions.
 
-The controller initializes the current schema in an empty SQLite database and checks the stored schema version on later starts. Use the same controller release to restore a backup. Deploy this breaking release with fresh storage.
+The controller initializes the current schema in an empty SQLite database and checks the stored schema version on later starts. It upgrades schema version 1 to version 2 in a transaction by adding a nullable node icon column. Older database formats outside this schema lineage require fresh storage. Keep the pre-upgrade backup and controller image together for rollback.
 
 On Linux with the Compose file from this repository, create an archive from the project directory.
 

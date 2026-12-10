@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { normalizeNodeIcon } from './node-emoji.ts';
 import { allowsAtLevel, filesystemProfile, fileLevel, mountedPermissions, networkAllowed, selectsNode, validNodes, validateSchemaSelector, validatePermissions } from './permits.ts';
 import type { Capability, NodeType, PermissionBound, Permissions, Rule, SelectorGraph } from './permits.ts';
 
@@ -10,6 +11,7 @@ export type NodeRecord = {
   parentId: string | null;
   type: NodeType;
   name: string;
+  icon: string | null;
   status: NodeStatus;
   email: string | null;
   targetId?: string | null;
@@ -23,7 +25,7 @@ export type NodeRecord = {
 
 type NodeSettings = {name?: string; email?: string; target?: string; permissions?: unknown; manifest?: unknown; profile?: unknown; scope?: unknown};
 type SqlNode = Omit<NodeRecord,'permissions'|'manifest'|'scope'> & {permissions: string; manifest: string | null; scope?: string | null};
-export type DirectoryEntry = Pick<NodeRecord,'id'|'parentId'|'type'|'name'> & {status?: NodeStatus;targetId?:string};
+export type DirectoryEntry = Pick<NodeRecord,'id'|'parentId'|'type'|'name'> & {status?: NodeStatus;targetId?:string;icon?:string};
 type PolicyNode = Pick<NodeRecord,'id'|'parentId'|'type'|'name'|'status'|'permissions'>;
 type Graph = SelectorGraph & {
   get(id:string): NodeRecord | undefined;
@@ -31,7 +33,7 @@ type Graph = SelectorGraph & {
 };
 const membershipTargets: NodeType[] = ['app','user','profile','team'];
 const workspaceApplicationId = 0x50415050; // PAPP
-const workspaceSchemaVersion = 1;
+const workspaceSchemaVersion = 2;
 export type EventGraph = Pick<Store,'selects'|'eventRecipients'|'allowsEvent'>;
 export function isProcessApp(node:NodeRecord) {
   return node.type==='app' && (node.manifest as {run?:{type?:string}} | null)?.run?.type==='process';
@@ -94,6 +96,10 @@ export class Store {
     try {
       const application=Number(db.prepare('PRAGMA application_id').get()!.application_id);
       const version=Number(db.prepare('PRAGMA user_version').get()!.user_version);
+      if (application === workspaceApplicationId && version === 1) {
+        db.exec(`ALTER TABLE nodes ADD COLUMN icon TEXT; PRAGMA user_version=${workspaceSchemaVersion}; COMMIT;`);
+        return;
+      }
       if (application === workspaceApplicationId && version === workspaceSchemaVersion) {
         db.exec('COMMIT');
         return;
@@ -105,6 +111,7 @@ export class Store {
         CREATE TABLE nodes (
           id TEXT PRIMARY KEY, parentId TEXT REFERENCES nodes(id), type TEXT NOT NULL,
           name TEXT NOT NULL, status TEXT NOT NULL, email TEXT, permissions TEXT NOT NULL,
+          icon TEXT,
           manifest TEXT, lastIssue TEXT, profile TEXT, scope TEXT,
           targetId TEXT REFERENCES nodes(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED,
           CHECK(type IN ('workspace','team','user','app','profile','client','membership')),
@@ -365,7 +372,7 @@ export class Store {
   }
 
   eventSnapshot():EventGraph {
-    const rows=this.db.prepare("SELECT id,parentId,type,name,status,permissions,profile,scope,targetId,json_extract(manifest,'$.run.type') AS runner FROM nodes ORDER BY rowid").all();
+    const rows=this.db.prepare("SELECT id,parentId,type,name,status,permissions,profile,scope,targetId,icon,json_extract(manifest,'$.run.type') AS runner FROM nodes ORDER BY rowid").all();
     const nodes=new Map(rows.map(row=>{
       const node=decode({...row,email:null,lastIssue:null,manifest:JSON.stringify({run:{type:row.runner}})} as SqlNode);
       return [node.id,node];
@@ -710,7 +717,8 @@ export class Store {
     return Object.fromEntries(this.db.prepare('SELECT key,value FROM user_env WHERE user=?').all(id).map(row=>[String(row.key),String(row.value)]));
   }
   managementNames(type:NodeType) {
-    const names=type==='workspace'?['$.node.get']:['$.node.get','$.permissions.get','$.permissions.set'];
+    const names=['$.node.get','$.node.setIcon'];
+    if(type!=='workspace') names.push('$.permissions.get','$.permissions.set');
     if(type==='user') names.push('$.user.env.list','$.user.env.set','$.user.recovery.email.get','$.user.recovery.email.set');
     if(membershipTargets.includes(type)) names.push('$.memberships.list');
     if(type==='membership') names.push('$.membership.get');
@@ -724,8 +732,14 @@ export class Store {
     if(!this.contextAllows(actorId,ctx,id,'methods',method,data)) throw Error('Permission denied');
     let result:any={};
     let changed:boolean|undefined;
-    if (method==='$.node.get') result={id,parentId:node.parentId,type:node.type,name:node.name,status:node.status};
-    else if (method==='$.membership.get') result={targetId:node.targetId};
+    if (method==='$.node.get') {
+      const {parentId,type,name,status,icon}=node;
+      result={id,parentId,type,name,status,...(icon && {icon})};
+    } else if (method==='$.node.setIcon') {
+      const icon=normalizeNodeIcon(data.icon);
+      changed=this.db.prepare('UPDATE nodes SET icon=? WHERE id=? AND icon IS NOT ?').run(icon,id,icon).changes!==0;
+      result={icon};
+    } else if (method==='$.membership.get') result={targetId:node.targetId};
     else if (method==='$.user.recovery.email.get') result={email:node.email};
     else if (method==='$.user.recovery.email.set') {
       const email=data.email===null?null:emailKey(data.email);
@@ -757,8 +771,8 @@ export class Store {
       }
     } else if(method==='$.app.http.get') result={name:node.httpName};
     else if(method==='$.app.http.set') this.setHttpName(id,data.name);
-    else if(method==='$.memberships.list') result=this.activeMemberships(node).map(({id,parentId,type,name,status})=>
-      ({id,parentId,type,name,status}));
+    else if(method==='$.memberships.list') result=this.activeMemberships(node).map(({id,parentId,type,name,status,icon})=>
+      ({id,parentId,type,name,status,...(icon && {icon})}));
     return {handled:true,result,...(changed!==undefined && {changed})};
   }
 
@@ -767,9 +781,9 @@ export class Store {
     const actor=this.get(actorId);
     if(!activeCaller(actor)) return [];
     if (actor.profile) { try { this.profileFor(actor); } catch { return []; } }
-    const index=new Map<string,PolicyNode & {targetId?:string}>();
-    for(const row of this.db.prepare('SELECT id,parentId,type,name,status,permissions,targetId FROM nodes ORDER BY rowid').all()){
-      const n=row as Omit<PolicyNode,'permissions'> & {permissions:string;targetId?:string};
+    const index=new Map<string,PolicyNode & {targetId?:string;icon:string|null}>();
+    for(const row of this.db.prepare('SELECT id,parentId,type,name,status,permissions,targetId,icon FROM nodes ORDER BY rowid').all()){
+      const n=row as Omit<PolicyNode,'permissions'> & {permissions:string;targetId?:string;icon:string|null};
       index.set(n.id,{...n,permissions:JSON.parse(n.permissions)});
     }
     const lookup=(id:string)=>index.get(id);
@@ -787,9 +801,9 @@ export class Store {
       if(!subjects.every(subject=>subject.paths.some(path=>path.every(o=>
         allowsAtLevel(o.rules,o.ids,ids,node.type,subject.id,undefined,'discover',undefined,undefined,this.liveGraph))))) continue;
       for(const n of chain.reverse()) if(!entries.has(n.id)) {
-        const {id,parentId,type,name,status,targetId}=n;
+        const {id,parentId,type,name,status,targetId,icon}=n;
         entries.set(id,{id,parentId,type,name,...(['app','user','profile','client','membership'].includes(type)?{status}:{}),
-          ...(type==='membership' && targetId ? {targetId}:{})});
+          ...(type==='membership' && targetId ? {targetId}:{}),...(icon && {icon})});
       }
     }
     return [...entries.values()];

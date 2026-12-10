@@ -60,10 +60,14 @@ Keep the names and locations of hidden objects and individually mounted files or
 
 ## Organize the workspace
 
+Use **Change icon** in the node's context menu or select the icon in its overview. Paste a single emoji and save it, or select **Use default icon**. Families, flags and emoji with skin tones count as one when they are listed by Unicode. Anyone who can see the node in the workspace tree can see its icon.
+
 Open a node's context menu with the secondary mouse button or the adjacent menu button. Actions are available according to its type and your permits. Drag a row over a destination to preview the action. Hold Ctrl to clone, or Ctrl+Shift to create a stopped MEMBERSHIP in the receiving TEAM. Its tree row opens the link's own settings. Expand the row to reveal the link to a visible target. Selecting that link reveals and selects the target in its actual location. See [membership and permissions](permissions.md#manage-membership).
 
 A move retains the node ID. A MEMBERSHIP moves between TEAMs with its target intact, and the controller reevaluates whether the target accepts it in the new location. Deleting a node requires confirmation. When you delete a node or branch, the controller also deletes memberships that point to any deleted node, even when those links are stopped or stored elsewhere. Deleting a MEMBERSHIP alone leaves its target in place.
 
-A clone gets new node IDs, starts nodes with lifecycles in `stopped` and retains copied settings. A TEAM clone includes its USER and MEMBERSHIP nodes. Copied links follow copied targets within the same operation and preserve references to external targets. A USER copy keeps its recovery email and starts with its own account identity. Register a passkey for it separately. The copy excludes CLIENTs, credentials, secret values, sessions and recovery codes. A cloned APP keeps a binding to an external PROFILE, subject to that profile's scope.
+A clone gets new node IDs, starts nodes with lifecycles in `stopped` and keeps custom icons and copied settings. A TEAM clone includes its USER and MEMBERSHIP nodes. Copied links follow copied targets within the same operation and preserve references to external targets. A USER copy keeps its recovery email and starts with its own account identity. Register a passkey for it separately. The copy excludes CLIENTs, credentials, secret values, sessions and recovery codes. A cloned APP keeps a binding to an external PROFILE, subject to that profile's scope.
 
 For automation, call `$.node.rename` or `$.node.delete` on the node. Call `$.children.move` or `$.children.clone` on the nearest common structural ancestor. The tree refreshes on `$.node.nameChanged`, `$.node.deleted` and `$.node.created`. A move emits deletion and creation snapshots using the respective old and new branches.
+
+For icon changes, call `$.node.setIcon({icon})` with an emoji string or `null` to restore the default. The method requires its own permit and returns the saved value. The controller normalizes known Unicode variants and emits `$.node.iconChanged({icon})` after an actual change. `discover` and `$.node.get` omit `icon` when the node uses its default.

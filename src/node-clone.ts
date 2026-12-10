@@ -173,8 +173,8 @@ export function cloneNode(store: Store, source: string, target: string, options:
     const hasSources = !!table.get('manifest_sources');
     const hasChoices = !!table.get('app_run_choices');
     const insert = db.prepare(`
-      INSERT INTO nodes(id,parentId,type,name,status,email,permissions,manifest,profile,scope,targetId)
-      VALUES(?,?,?,?,?,?,?,NULL,?,?,?)
+      INSERT INTO nodes(id,parentId,type,name,status,email,permissions,manifest,profile,scope,targetId,icon)
+      VALUES(?,?,?,?,?,?,?,NULL,?,?,?,?)
     `);
     for (const node of branch) {
       const id = ids.get(node.id)!;
@@ -184,7 +184,7 @@ export function cloneNode(store: Store, source: string, target: string, options:
       insert.run(id, parent, node.type, node.name, node.type === 'team' ? 'working' : 'stopped',
         node.email, JSON.stringify(permissions), node.profile ? ids.get(node.profile) ?? node.profile : null,
         node.type === 'profile' ? JSON.stringify(remapSelector(node.scope ?? [], ids)) : null,
-        node.targetId ? ids.get(node.targetId) ?? node.targetId : null);
+        node.targetId ? ids.get(node.targetId) ?? node.targetId : null,node.icon);
       if (node.type !== 'app') continue;
       copyApp(store, node, ids, options, hasSources, hasChoices);
     }

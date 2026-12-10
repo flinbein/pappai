@@ -1,7 +1,10 @@
 import {document, event, method} from './feature.ts';
 import {array, boolean, either, empty, id, nil, nodeName, nodeType, object, permissions as rules, scope, status, string} from './schema.ts';
 
+const icon={type:'string',maxLength:64,description:'One Unicode emoji, including a complete multi-code-point sequence.'};
+const iconValue=object({icon:either(icon,nil)});
 const structuralSnapshot={name:string,type:nodeType,parentId:either(id,nil),status};
+const structuralFields={...structuralSnapshot,icon};
 const warning=either(
   object({code:{const:'STOP_UNCONFIRMED'},appIds:array(id)}),
   object({code:{const:'CLEANUP_PENDING'},runner:string}),
@@ -9,14 +12,16 @@ const warning=either(
 
 export const node = {
   '$.node.init': event('Local event: workspace initialization completed.', 'Only this node can receive this event. The controller sends it from the node to itself after runners initialize and manifest sources are restored.', empty),
-  '$.node': document('Read node identity and observe creation.', 'Use $.node.get to identify the node and its structural parent. Subscribe to $.node.created to observe new children. On CLIENT, APP, USER and PROFILE the summary includes the same status returned by $.lifecycle.get.', '2'),
-  '$.node.get': method('Read the ID, type, name, parent ID and status.', 'Call with {}. The parentId identifies the structural parent. For a direct child of the workspace its value is "~". Memberships are available separately through $.memberships.list.', empty,
-    object({id,type:nodeType,name:string,parentId:either(id,nil),status})),
+  '$.node': document('Read node identity and observe creation.', 'Use $.node.get to identify the node and its structural parent. Subscribe to $.node.created to observe new children. On CLIENT, APP, USER and PROFILE the summary includes the same status returned by $.lifecycle.get.', '3'),
+  '$.node.get': method('Read the ID, type, name, parent ID, status and custom icon.', 'Call with {}. The parentId identifies the structural parent. For a direct child of the workspace its value is "~". The icon is present when customized. Memberships are available separately through $.memberships.list.', empty,
+    object({id,...structuralFields},['id',...Object.keys(structuralSnapshot)]),'2'),
+  '$.node.setIcon': method('Set or reset the node icon.', 'Pass one Unicode emoji or null to restore the default. Returns the canonical icon or null. A change emits $.node.iconChanged.',iconValue,iconValue),
   '$.node.rename': method('Rename this node.', 'The ID and structural parent stay the same. USER names cannot be changed here.',object({name:nodeName}),empty),
   '$.node.delete': method('Delete this node and its structural descendants.', 'This permanently removes the node, its descendants, their managed data and memberships that point to them. WORKSPACE cannot be deleted. For TEAM, empty:true requires no children. Use force:true to proceed after an unconfirmed executor stop. Inspect warnings for unconfirmed stops and deferred runner cleanup.',object({force:boolean,empty:boolean},[]),object({warnings:array(warning)})),
   '$.node.nameChanged': event('The node was renamed.', 'Returns the new display name.',object({name:nodeName})),
-  '$.node.created': event('This node was created or moved into a branch.', 'The payload describes the node at publication. A moved or cloned node includes its reason.',object({...structuralSnapshot,reason:{enum:['moved','cloned']}},Object.keys(structuralSnapshot)),'2'),
-  '$.node.deleted': event('This node was removed from its old branch.', 'The controller checks delivery using the tree before the deletion or move. A moved node includes reason moved.',object({...structuralSnapshot,reason:{const:'moved'}},Object.keys(structuralSnapshot))),
+  '$.node.iconChanged': event('The node icon changed.', 'Reports the canonical emoji or null after the change was saved.',iconValue),
+  '$.node.created': event('This node was created or moved into a branch.', 'The payload describes the node at publication. A moved or cloned node includes its reason.',object({...structuralFields,reason:{enum:['moved','cloned']}},Object.keys(structuralSnapshot)),'3'),
+  '$.node.deleted': event('This node was removed from its old branch.', 'The controller checks delivery using the tree before the deletion or move. A moved node includes reason moved.',object({...structuralFields,reason:{const:'moved'}},Object.keys(structuralSnapshot)),'2'),
   '$.node.contractChanged': event('The node’s advertised features changed.', 'The controller publishes {} from the affected node after applying a change to the features returned by help. Refresh help with features, doc and schema set to true to read the current contract. A pending manifest does not change the contract until it is applied.', empty),
 };
 
@@ -46,9 +51,9 @@ export const membership = {
   '$.membership.get': method('Read this membership’s target ID.', 'Call with {}. The returned target ID is fixed when the membership is created. Discovering this membership also returns the targetId.',empty,object({targetId:id})),
 };
 export const memberships = {
-  '$.memberships': document('Inspect the effective direct memberships of this node.', 'Manage a membership using its own lifecycle, permissions and node methods. Use discover to list memberships in a team.'),
+  '$.memberships': document('Inspect the effective direct memberships of this node.', 'Manage a membership using its own lifecycle, permissions and node methods. Use discover to list memberships in a team.','2'),
   '$.memberships.list': method('List effective memberships pointing directly to this node.', 'Returns working memberships allowed by this node and its structural ancestors. Each entry uses the discover format. Its parentId identifies the receiving team.', empty,
-    array(object({id,parentId:id,type:{const:'membership'},name:string,status}))),
+    array(object({id,parentId:id,type:{const:'membership'},name:string,status,icon},['id','parentId','type','name','status'])),'2'),
   '$.memberships.changed': event('An effective direct membership was added or removed.', 'Reports the membership ID and action. To observe moves or changes in inherited access, follow $.effectivePermissions.invalidated.',object({membershipId:id,action:{enum:['added','removed']}})),
 };
 

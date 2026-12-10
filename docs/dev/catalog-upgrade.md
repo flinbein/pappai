@@ -1,6 +1,6 @@
 # Upgrading stored node service contracts
 
-The current controller starts with a fresh workspace database. To recover the configuration details you plan to recreate, run the advisory inventory against a consistent backup of the previous SQLite database. The tool reports older method and event names in saved permission rules, subscriptions and manifests.
+When upgrading an older database format that requires fresh storage, run the advisory inventory against a consistent backup of the previous SQLite database. The tool reports older method and event names in saved permission rules, subscriptions and manifests.
 
 ```sh
 node src/catalog-upgrade.ts /path/to/pappai.sqlite
@@ -46,3 +46,7 @@ The new `$.effectivePermissions.invalidated` event can match broad event permits
 The report covers APP personal subscriptions, the applied manifest and the saved inline manifest or file override. An entry marked `source.file` identifies a publisher file for separate inspection. Read the saved source for that APP, check the publisher's manifest and update any override. An explicit `override.subscriptions` replaces the file's list. Check running code, external clients and browser subscriptions for references to old names, including scripts that construct calls at runtime. The inventory reads database rule selectors only.
 
 Exercise representative allowed and denied calls and verify delivery from an event source with its actual subscriber before rolling out the updated configuration. [Backing up and restoring the workspace](restore.md)
+
+## Node icons
+
+The controller validates icons against the Unicode 17.0 emoji test data. The generated table groups each fully qualified emoji with its documented aliases and excludes standalone components. Run `node scripts/update-node-emoji.mjs` to regenerate the table. The SQLite schema upgrade adds a nullable column and keeps the existing node records. Node identity, structural events and membership lists now include an optional icon. Clients that specify a feature version should refresh HELP before invoking these updated contracts.
