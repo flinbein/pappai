@@ -272,4 +272,8 @@ test('version one workspaces gain nullable icons without replacing existing node
   assert.equal(migrated.byEmail('admin@example.test')?.id,admin.id);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
   assert.equal(new Store(db).get(team.id)?.icon,null);
+
+  migrated.manage('~',team.id,'$.node.setIcon',{icon:'🧪'});
+  db.exec('PRAGMA user_version=1');
+  assert.equal(new Store(db).get(team.id)?.icon,'🧪');
 });

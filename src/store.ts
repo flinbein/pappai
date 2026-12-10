@@ -97,7 +97,11 @@ export class Store {
       const application=Number(db.prepare('PRAGMA application_id').get()!.application_id);
       const version=Number(db.prepare('PRAGMA user_version').get()!.user_version);
       if (application === workspaceApplicationId && version === 1) {
-        db.exec(`ALTER TABLE nodes ADD COLUMN icon TEXT; PRAGMA user_version=${workspaceSchemaVersion}; COMMIT;`);
+        // A rollback can retain the nullable column while restoring the previous version marker.
+        if (!db.prepare("SELECT 1 FROM pragma_table_info('nodes') WHERE name='icon' AND type='TEXT' AND [notnull]=0").get()) {
+          db.exec('ALTER TABLE nodes ADD COLUMN icon TEXT');
+        }
+        db.exec(`PRAGMA user_version=${workspaceSchemaVersion}; COMMIT;`);
         return;
       }
       if (application === workspaceApplicationId && version === workspaceSchemaVersion) {
