@@ -92,6 +92,8 @@ export function attachEvents(server:Server, address:URL, store:Store, user:UserS
             const action=request.method.slice('subscriptions.'.length);
             if(action==='get') result={subscriptions};
             else {
+              // Keep subscription changes synchronous: the next request on this WebSocket may
+              // rely on the new filters already being installed when its handler starts.
               if (!['add','set','delete'].includes(action)) throw Error('Unknown subscription operation');
               if (action==='add' || action==='set') {
                 if (!Array.isArray(params.subscriptions) || params.subscriptions.some((r:any)=>
