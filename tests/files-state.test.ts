@@ -30,6 +30,9 @@ test('received keys, own keys and the access tree', () => {
   assert.deepEqual(s.received.map(r => [r.origin, r.key, r.mode, r.opened]).sort(), [[ricardo, 'home', 'RW', null], [ricardo, 'ro', 'R', null]]);
   const home = s.own.find(o => o.name === 'home')!;
   assert.deepEqual(home.paths, ['/workspace/projects/ricardo']);
+  // The root a key starts from, so that the panel can derive keys below it (spec 13.4).
+  assert.equal(s.received.find(r => r.key === 'home')!.root, '/workspace/projects/ricardo');
+  assert.equal(s.own.find(o => o.name === 'w1')!.root, '/workspace/projects/ricardo/secrets/w1');
   assert.equal(home.mode, 'R');
   const r = '/workspace/projects/ricardo';
   assert.deepEqual(s.tree.map(e => [e.path, e.mode]), [[r, 'R'], [r + '/secrets', 'none'], [r + '/secrets/w1', 'RW']]);
