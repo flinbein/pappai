@@ -12,7 +12,7 @@ import { PappaiError } from './protocol.ts';
 const HELPER = fileURLToPath(new URL('./files-helper.py', import.meta.url));
 const OPS = ['stat', 'list', 'read', 'write', 'mkdir', 'remove', 'move', 'copy'];
 
-function runHelper(conn: Connection, request: object): Promise<any> {
+export function runHelper(conn: Pick<Connection, "ctx" | "identity">, request: object): Promise<any> {
   const input = JSON.stringify(request) + '\n';
   const collect = (out: NodeJS.ReadableStream) => new Promise<string>(r => { let s = ''; out.on('data', d => { s += d; }); out.on('end', () => r(s)); });
   if (conn.identity.owner) {

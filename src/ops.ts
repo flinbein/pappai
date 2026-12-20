@@ -12,6 +12,7 @@ import { computeEnv } from './env.ts';
 import { accessOf, computeKeys } from './keys.ts';
 import type { Action } from './rules.ts';
 import { FILE_OPS, fileOperation } from './files-api.ts';
+import { attachBatch, cancelBatch, planBatch, startBatch } from './files-batch.ts';
 import { launch, type Forward } from './process.ts';
 import { callSystem, isReadOnly, SYSTEM_METHODS } from './system.ts';
 import { ACCOUNT_OPS } from './account-ops.ts';
@@ -335,5 +336,6 @@ const subscriptions: Record<string, Op> = {
 };
 
 export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['cancel', cancel], ['publish', publish], ['run', run], ['resize', resize],
-  ...FILE_OPS.map(op => [`files.${op}`, ((params, conn) => fileOperation(conn, op, object(params))) as Op] as [string, Op]), ...Object.entries(subscriptions), ...ACCOUNT_OPS, ...setupOps]);
+  ...FILE_OPS.map(op => [`files.${op}`, ((params, conn) => fileOperation(conn, op, object(params))) as Op] as [string, Op]),
+  ...([["plan", planBatch], ["start", startBatch], ["attach", attachBatch], ["cancel", cancelBatch]] as const).map(([n, f]) => [`files.batch.${n}`, ((params, conn) => f(conn, object(params))) as Op] as [string, Op]), ...Object.entries(subscriptions), ...ACCOUNT_OPS, ...setupOps]);
 

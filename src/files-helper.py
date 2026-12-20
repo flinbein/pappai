@@ -84,9 +84,108 @@ def copy(src, dst, overwrite, recursive):
         shutil.copy2(src, dst, follow_symlinks=False)
 
 
+def tree_bytes(path):
+    """Bytes of the regular files under a path, without following links."""
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode):
+        return st.st_size if stat.S_ISREG(st.st_mode) else 0
+    total = 0
+    for root, dirs, files in os.walk(path):
+        for name in files:
+            try:
+                s = os.lstat(os.path.join(root, name))
+            except OSError:
+                continue
+            if stat.S_ISREG(s.st_mode):
+                total += s.st_size
+    return total
+
+
+def signature(path):
+    """What a copy must reproduce: relative paths with their type and size, links with their target."""
+    out = {}
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode):
+        return {'.': (stat.S_IFMT(st.st_mode), st.st_size if stat.S_ISREG(st.st_mode) else os.readlink(path) if stat.S_ISLNK(st.st_mode) else 0)}
+    for root, dirs, files in os.walk(path):
+        for name in dirs + files:
+            p = os.path.join(root, name)
+            s = os.lstat(p)
+            out[os.path.relpath(p, path)] = (stat.S_IFMT(s.st_mode), s.st_size if stat.S_ISREG(s.st_mode) else os.readlink(p) if stat.S_ISLNK(s.st_mode) else 0)
+    return out
+
+
+def free_name(path):
+    """The first of 'name (2).ext', 'name (3).ext', ... that does not exist."""
+    head, tail = os.path.split(path)
+    stem, ext = os.path.splitext(tail)
+    n = 2
+    while True:
+        candidate = os.path.join(head, f'{stem} ({n}){ext}')
+        if not os.path.lexists(candidate):
+            return candidate
+        n += 1
+
+
+def remove_any(path):
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+
+
+def move_one(src, dst, overwrite):
+    """rename, or across mounts (EXDEV) copy, check the copy, then remove the source."""
+    if not overwrite and os.path.lexists(dst):
+        raise OSError(errno.EEXIST, 'exists')
+    try:
+        os.rename(src, dst)
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+        expected = signature(src)
+        copy(src, dst, overwrite, True)
+        if signature(dst) != expected:
+            raise Fail('pappai.io', 'The copy differs from the source; the source was kept')
+        remove_any(src)
+
+
+def merge(src, dst, move):
+    """Merges the directory src into the directory dst. New entries arrive, the target's own stay, two directories
+    merge again, and any other clash keeps both under a free name. A move removes what it took from src."""
+    for name in sorted(os.listdir(src)):
+        s, d = os.path.join(src, name), os.path.join(dst, name)
+        s_dir = os.path.isdir(s) and not os.path.islink(s)
+        if os.path.lexists(d):
+            if s_dir and os.path.isdir(d) and not os.path.islink(d):
+                merge(s, d, move)
+                continue
+            d = free_name(d)
+        if move:
+            move_one(s, d, False)
+        else:
+            copy(s, d, False, True)
+    if move:
+        os.rmdir(src)
+
+
 def handle(req):
     op = req['op']
     path = req.get('path')
+    if op == 'probe':
+        entries = []
+        for p in req['paths']:
+            try:
+                st = os.lstat(p)
+                entries.append(dict(describe(p, st), bytes=tree_bytes(p)))
+            except OSError as e:
+                entries.append({'error': {'code': CODES.get(e.errno, 'pappai.io'), 'message': os.strerror(e.errno) if e.errno else str(e)}})
+        return {'entries': entries}
+    if op == 'free':
+        return {'path': free_name(path)}
+    if op == 'merge':
+        merge(req['from'], req['to'], bool(req.get('move')))
+        return {}
     if op == 'stat':
         return describe(path, os.lstat(path))
     if op == 'list':
@@ -139,16 +238,7 @@ def handle(req):
             else:
                 os.unlink(src)
                 return {}
-        try:
-            os.rename(src, dst)
-        except OSError as e:
-            if e.errno != errno.EXDEV:
-                raise
-            copy(src, dst, req.get('overwrite'), True)
-            if os.path.isdir(src) and not os.path.islink(src):
-                shutil.rmtree(src)
-            else:
-                os.unlink(src)
+        move_one(src, dst, True)
         return {}
     if op == 'copy':
         copy(req['from'], req['to'], req.get('overwrite'), req.get('recursive'))

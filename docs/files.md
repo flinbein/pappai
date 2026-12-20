@@ -62,6 +62,20 @@ The `files.*` operations see exactly what a process of the identity would see: e
 
 `files.move` without `overwrite` never replaces a file that appears at `to` during the move. Inline content is limited to 1 MiB. Errors: `pappai.permission_denied`, `pappai.not_found`, `pappai.file_exists`, `pappai.not_empty`, `pappai.wrong_type` and `pappai.io`. A path inside an exclusion always gives `pappai.permission_denied`, whether or not it exists. The CLI offers `pappai files ls|stat|read|write|mkdir|rm|mv|cp|access`; `--` ends the options, so a later path may start with `-`.
 
+A move between two keys is a move between mounts. The helper copies the item, checks that the copy has the same paths, types, sizes and link targets, and only then removes the source.
+
+## Batches
+
+The panel moves, copies, removes and uploads many items as one batch: a plan first, then one start with every answer.
+
+1. `files.batch.plan({op, items, to})`: `op` is `move`, `copy`, `remove` or `upload`; `items` are absolute paths, or `{path, size}` with a path relative to `to` for an upload (folders by their relative paths). The reply is `{planId, items, bytes, conflicts: [{path, target, kind, existing}], errors: [{path, code, message}]}`. Errors are items that cannot run: no access, a folder moved or copied into itself, a missing source. `kind` is `directory` when a folder meets a folder, else `file`. Moving an item into its own folder does nothing.
+2. `files.batch.start({planId, resolutions?})` with `resolutions: {default, byPath?}`, each `skip`, `replace`, `keep-both` (a free name such as `name (2).ext`) or `merge` (folders only: new entries arrive, the target's own stay, a clash inside keeps both). A plan with conflicts needs an answer for each. The reply is `{id}`.
+3. Items run one by one. An item's error does not stop the batch, and a conflict that appears after the plan is that item's error, without a new question. `$.files.batch.progress` notifications carry `{id, total, done, skipped, failed, current}`; `$.files.batch.done` carries `{id, status, total, done, skipped, failed: [{path, code, message}], touched}`, where `touched` lists the folders to read again.
+
+An upload batch only prepares the uploads: `start` creates the missing folders and answers `{id, uploads: [{path, target, mode}]}`; the panel then sends each file with `PUT /api/files/<target>?mode=create|replace`.
+
+A batch belongs to its identity, not to a connection. After a reload the tab calls `files.batch.attach({id})`, which returns the batch state and sends its notifications to that connection again. A batch that no connection has attached for 30 seconds is cancelled. `files.batch.cancel({id})` stops it after the current item. A plan not started within 10 minutes expires; a finished batch stays readable for 5 minutes.
+
 ## Checking access
 
 `checkPermissions` accepts `{"type": "read", "path": "/workspace/x"}` and `{"type": "write", "path": …}`. Subscribe to `$.files.changed` on a node to see setting changes and to `$.access.changed` to learn that its effective access may have changed.
