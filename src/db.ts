@@ -33,6 +33,13 @@ const migrations: string[] = [
   UPDATE nodes SET files = '{"open":[],"keys":{"workspace":{"path":"/workspace","access":"RW"}}}' WHERE id = '~';`,
   `ALTER TABLE nodes ADD COLUMN limits TEXT NOT NULL DEFAULT '{}';
   ALTER TABLE nodes ADD COLUMN limits_version INTEGER NOT NULL DEFAULT 1;`,
+  `CREATE TABLE exclusions (
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    dev TEXT NOT NULL,
+    ino TEXT NOT NULL,
+    PRIMARY KEY (node_id, path)
+  );`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

@@ -1,6 +1,7 @@
 // Bubblewrap sandboxes built from a node's mount plan. Every path is checked on the host before launch;
 // a failed check is a launch error, never a launch without the sandbox.
-import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Mount } from './mount-plan.ts';
 import { PappaiError } from './protocol.ts';
@@ -29,26 +30,50 @@ function checkSafe(path: string, missingReason: string) {
   return stat;
 }
 
-// Checks every mount point; creates a missing exclusion directory when the node may write its parent.
-export function prepareMounts(plan: Mount[], canCreate: (dir: string) => boolean): void {
+// Remembers which directory an exclusion hid, so that a directory moved away (for example by renaming a parent)
+// is noticed instead of being replaced by a fresh empty one while the original sits unmasked elsewhere.
+export type ExclusionRecords = {get(path: string): {dev: string; ino: string} | undefined; set(path: string, dev: string, ino: string): void};
+
+// Checks every mount point; creates a missing exclusion directory when the node may write its parent and has never
+// seen that exclusion before.
+export function prepareMounts(plan: Mount[], canCreate: (dir: string) => boolean, records?: ExclusionRecords): void {
   for (const m of plan) {
     if (m.type === 'bind') { checkSafe(m.path, 'key_missing'); continue; }
+    const known = records?.get(m.path);
     if (!existsSync(m.path)) {
+      if (known) throw failed('exclude_missing', m.path);
       let parent = dirname(m.path);
       while (!existsSync(parent)) parent = dirname(parent);
       if (!canCreate(parent)) throw failed('exclude_missing', m.path);
       checkSafe(parent, 'exclude_missing');
       mkdirSync(m.path, {recursive: true});
     }
-    if (!checkSafe(m.path, 'exclude_missing').isDirectory()) throw failed('unsafe_path', m.path);
+    const stat = checkSafe(m.path, 'exclude_missing');
+    if (!stat.isDirectory()) throw failed('unsafe_path', m.path);
+    const id = {dev: String(stat.dev), ino: String(stat.ino)};
+    if (known && (known.dev !== id.dev || known.ino !== id.ino)) throw failed('exclude_changed', m.path);
+    if (!known) records?.set(m.path, id.dev, id.ino);
   }
 }
 
-export function privateTmp(root: string, node: string): string {
+// Checks a host path given by a caller: it must exist and contain no symbolic link in any component.
+export function checkForwardSource(path: string): void {
+  let real: string;
+  try { real = realpathSync(path); } catch { throw new PappaiError('pappai.not_found', `No such path: ${path}`); }
+  if (real !== path) throw new PappaiError('pappai.permission_denied', `A forwarded path cannot contain symbolic links: ${path}`);
+}
+
+// The node's private /tmp on the host. With a size, it is a tmpfs of that size so that a node cannot fill the data volume.
+export function privateTmp(root: string, node: string, size?: number): string {
   if (!/^[A-Za-z0-9_-]+$/.test(node) && node !== '~') throw new PappaiError('pappai.invalid_input', 'Invalid node ID');
   mkdirSync(root, {recursive: true, mode: 0o700});
   const path = join(root, node === '~' ? 'workspace' : node);
   mkdirSync(path, {recursive: true, mode: 0o700});
+  if (size && process.platform === 'linux') {
+    const mounted = readFileSync('/proc/self/mountinfo', 'utf8').split('\n').some(l => l.split(' ')[4] === path);
+    const r = spawnSync('mount', mounted ? ['-o', `remount,size=${size}`, path] : ['-t', 'tmpfs', '-o', `size=${size},mode=0700`, 'tmpfs', path]);
+    if (r.status !== 0) console.warn(`[pappai] cannot limit /tmp of ${node}: ${String(r.stderr).trim()}`);
+  }
   return path;
 }
 
@@ -57,9 +82,23 @@ export function bwrapArgs(spec: SandboxSpec): string[] {
   if (spec.network) args.push('--share-net');
   for (const p of SYSTEM) if (existsSync(p)) args.push('--ro-bind', p, p);
   args.push('--proc', '/proc', '--dev', '/dev', '--bind', spec.tmp, '/tmp');
+  const mounted = new Set<string>();
   for (const m of spec.plan) {
-    if (m.type === 'tmpfs') args.push('--tmpfs', m.path);
-    else args.push(m.mode === 'RW' ? '--bind' : '--ro-bind', m.path, m.path);
+    if (m.type === 'tmpfs') {
+      // Pin the directories between the enclosing key and the exclusion: a mount point cannot be renamed, so the
+      // sandbox cannot move the hidden directory out from under its mask.
+      const enclosing = [...spec.plan].filter(o => o.type === 'bind' && m.path.startsWith(o.path + '/')).sort((a, b) => b.path.length - a.path.length)[0];
+      if (enclosing && enclosing.type === 'bind') {
+        const parts = m.path.slice(enclosing.path.length + 1).split('/').slice(0, -1);
+        let dir = enclosing.path;
+        for (const part of parts) {
+          dir += '/' + part;
+          if (!mounted.has(dir)) { args.push(enclosing.mode === 'RW' ? '--bind' : '--ro-bind', dir, dir); mounted.add(dir); }
+        }
+      }
+      args.push('--tmpfs', m.path);
+    } else args.push(m.mode === 'RW' ? '--bind' : '--ro-bind', m.path, m.path);
+    mounted.add(m.path);
   }
   if (spec.socket) args.push('--bind', spec.socket, '/run/pappai/rpc.sock');
   for (const f of spec.forward ?? []) args.push(f.mode === 'rw' ? '--bind' : '--ro-bind', f.src, f.dst);

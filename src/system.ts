@@ -141,6 +141,12 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.files.set': {readOnly: false, types: FILE_NODES, schema: obj({files: {}, baseVersion: version}, ['files']),
     handler: (conn, node, {files, baseVersion}) => change(conn, [node], () => {
       const v = conn.ctx.tree.setFiles(node, validateFiles(files), baseVersion);
+      // Exclusions may have changed: forget the remembered directories of this subtree.
+      const subtree = [node];
+      const snap = conn.ctx.tree.snapshot();
+      for (let i = 0; i < subtree.length; i++) subtree.push(...(snap.children.get(subtree[i]) ?? []));
+      const forget = conn.ctx.db.prepare('DELETE FROM exclusions WHERE node_id = ?');
+      for (const id of subtree) forget.run(id);
       conn.ctx.bus.emit(node, '$.files.changed', {});
       return {version: v};
     })},

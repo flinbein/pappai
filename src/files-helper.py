@@ -97,6 +97,8 @@ def handle(req):
         return {'entries': sorted(entries, key=lambda x: x['name'])}
     if op == 'read':
         offset, length = req.get('offset', 0), req.get('length', LIMIT)
+        if not isinstance(offset, int) or not isinstance(length, int) or isinstance(offset, bool) or isinstance(length, bool) or offset < 0 or length < 0:
+            raise Fail('pappai.invalid_input', 'offset and length must be non-negative integers')
         if length > LIMIT:
             raise Fail('pappai.invalid_input', 'Inline reads are limited to 1 MiB')
         with open(path, 'rb') as f:

@@ -1,7 +1,7 @@
 // cgroup v2 groups that mirror the node tree: /sys/fs/cgroup/pappai/<node chain>. A node's limits apply to the node
 // and everything below it; its own processes run in the leaf "procs" (cgroup v2 forbids processes in inner groups).
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export type Limits = {memory?: string; cpu?: number; processes?: number; tmp?: string};
@@ -63,6 +63,22 @@ export class Cgroups {
       mkdirSync(dir, {recursive: true});
       writeFileSync(join(dir, 'cgroup.subtree_control'), CONTROLLERS);
     }
+  }
+
+  // A leaf for one process, so that an OOM kill is attributed to that process only.
+  runPath(chain: string[], id: string): string {
+    this.#ensure(chain);
+    const leaf = join(this.pathFor(chain), `run-${id}`);
+    mkdirSync(leaf, {recursive: true});
+    return leaf;
+  }
+
+  oomKillsAt(path: string): number {
+    try { const m = /oom_kill (\d+)/.exec(readFileSync(join(path, 'memory.events'), 'utf8')); return m ? Number(m[1]) : 0; } catch { return 0; }
+  }
+
+  removeRun(path: string): void {
+    for (let i = 0; i < 20; i++) { try { rmdirSync(path); return; } catch { /* processes still leaving */ } }
   }
 
   apply(chain: string[], limits: Limits): void {

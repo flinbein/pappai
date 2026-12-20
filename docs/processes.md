@@ -10,7 +10,9 @@ Every process of a node runs in a bubblewrap sandbox built from the node's [open
 - the network is available only with the `network` permit;
 - nothing else from the host is visible, including `/run` and its secrets.
 
-A missing key path stops the launch with `pappai.failed` and `reason: "key_missing"`. A symbolic link at a mount point gives `reason: "unsafe_path"`. A missing exclusion directory is created when the node may write its parent, and otherwise gives `reason: "exclude_missing"`. A running process keeps its mounts; changes apply to new processes.
+A missing key path stops the launch with `pappai.failed` and `reason: "key_missing"`. A symbolic link at a mount point gives `reason: "unsafe_path"`. The directories between a key and its exclusions are pinned inside the sandbox, so a process cannot rename them to move a hidden directory out from under its mask.
+
+The first launch creates a missing exclusion directory when the node may write its parent, and otherwise fails with `reason: "exclude_missing"`. pappai remembers the directory an exclusion hid. If that directory later disappears or is replaced, for example because something outside the sandbox renamed its parent, the launch fails with `exclude_missing` or `exclude_changed` instead of exposing the moved directory. Changing the node's `files` setting forgets the remembered directories of its subtree. A running process keeps its mounts; changes apply to new processes.
 
 ## pappai run
 
@@ -21,13 +23,13 @@ pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM 
 `run` starts a process with the open keys of the current identity and connects its stdin, stdout and stderr to the command. The exit status is the process's status, or 128 plus the signal number.
 
 - `--rpc` gives the process its own `/run/pappai/rpc.sock`, acting as the same identity without owner rights. Without it the process has no connection to pappai.
-- `--forward` makes a unix socket, file or directory from the caller's view available at `DST`. The caller needs read access to it, or write access for `rw`. A path under `/tmp` refers to the caller's private `/tmp`.
+- `--forward` makes a unix socket, file or directory from the caller's view available at `DST`. The caller needs read access to it, or write access for `rw`. A path under `/tmp` refers to the caller's private `/tmp`. The path cannot contain a symbolic link.
 - `--env` sets an environment variable. Names starting with `PAPPAI_` are reserved.
 
-Closing the connection stops the process: SIGTERM, then SIGKILL after 10 seconds.
+Closing the connection stops the process: SIGTERM, then SIGKILL after 10 seconds. A process whose connection closed before it started is not started.
 
 Over the protocol, `run` takes `{argv, cwd?, env?, rpc?, forward?, streamKey, streams}`. For each channel listed in `streams` (`stdin`, `stdout`, `stderr`) the client opens another connection to the same socket and sends `{"stream": {"key": STREAM_KEY, "channel": NAME}}` as its first line, followed by raw bytes. The process starts once all listed streams are connected, or the request fails with `pappai.timeout` after 10 seconds. The reply `{exitCode, signal, reason?}` arrives when the process exits.
 
 ## Resource limits
 
-`$.limits.get`, `$.limits.set({limits, baseVersion?})` and `$.limits.state` manage `{memory, cpu, processes, tmp}` of a TEAM, USER, APP or LEASE, for example `{"memory": "1GiB", "cpu": 1.5, "processes": 256}`. The controller mirrors the node tree in cgroup v2, so a node's limit covers the node and everything below it. Defaults for the workspace come from the [service configuration](dev/v2.md#configuration). A process killed for exceeding its memory limit reports `reason: "memory"`.
+`$.limits.get`, `$.limits.set({limits, baseVersion?})` and `$.limits.state` manage `{memory, cpu, processes, tmp}` of a TEAM, USER, APP or LEASE, for example `{"memory": "1GiB", "cpu": 1.5, "processes": 256}`. The controller mirrors the node tree in cgroup v2, so a node's limit covers the node and everything below it. Defaults for the workspace come from the [service configuration](dev/v2.md#configuration). Each process runs in its own leaf group, and a process killed for exceeding its memory limit reports `reason: "memory"` (its exit status is 137). `tmp` makes the node's `/tmp` a tmpfs of that size; the nearest ancestor's value applies when the node sets none. The controller image runs `tini` as PID 1 to reap sandbox processes.

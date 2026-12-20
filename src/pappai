@@ -239,8 +239,20 @@ def main(argv):
         send(conn, {'id': 1, 'method': method, 'params': params})
         reply = reader.wait(1)
         if method == 'files.read' and reply and 'result' in reply:
-            sys.stdout.buffer.write(base64.b64decode(reply['result']['content']))
-            return 0
+            # Inline reads carry at most 1 MiB; continue at the next offset until a short chunk.
+            chunk = 1024 * 1024
+            offset, request_id = 0, 1
+            while True:
+                data = base64.b64decode(reply['result']['content'])
+                sys.stdout.buffer.write(data)
+                if len(data) < chunk:
+                    return 0
+                offset += len(data)
+                request_id += 1
+                send(conn, {'id': request_id, 'method': method, 'params': dict(params, offset=offset, length=chunk)})
+                reply = reader.wait(request_id)
+                if reply is None or 'error' in reply:
+                    return report(reply)
         return report(reply, print_result=True)
 
 

@@ -17,8 +17,10 @@ function runHelper(conn: Connection, request: object): Promise<any> {
   const collect = (out: NodeJS.ReadableStream) => new Promise<string>(r => { let s = ''; out.on('data', d => { s += d; }); out.on('end', () => r(s)); });
   if (conn.identity.owner) {
     const child = spawn('python3', ['-I', HELPER], {stdio: ['pipe', 'pipe', 'ignore']});
+    const failed = new Promise<never>((_, reject) => child.once('error', e => reject(new PappaiError('pappai.io', `Cannot run the file helper: ${e.message}`))));
+    child.stdin.on('error', () => {});
     child.stdin.end(input);
-    return collect(child.stdout).then(parse);
+    return Promise.race([collect(child.stdout).then(parse), failed]);
   }
   const stdin = new PassThrough(), stdout = new PassThrough();
   stdin.end(input);
@@ -39,7 +41,8 @@ export async function fileOperation(conn: Connection, op: string, params: Record
   const paths = ['path', 'from', 'to'].filter(k => k in params);
   for (const k of paths) if (!isAbsolutePath(params[k])) throw new PappaiError('pappai.invalid_input', `${k} must be an absolute path`);
   if (!conn.identity.owner || op === 'access') {
-    const keys = computeKeys(conn.ctx.tree.snapshot()).get(conn.identity.nodeId)!;
+    const keys = computeKeys(conn.ctx.tree.snapshot()).get(conn.identity.nodeId);
+    if (!keys) throw new PappaiError('pappai.not_found', 'The connection identity no longer exists');
     if (op === 'access') return conn.identity.owner ? {mode: 'RW', sources: [], masked: false} : accessOf(keys, params.path as string);
     for (const k of paths) if (accessOf(keys, params[k] as string).masked) throw new PappaiError('pappai.permission_denied', 'Permission denied');
     const result = await runHelper(conn, {...params, op});
