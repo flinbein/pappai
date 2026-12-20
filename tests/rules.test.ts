@@ -62,3 +62,18 @@ test('invalid rules', () => {
   assert.equal(path('x'), '');
   assert.equal(path([{methods: {'x.*': {type: 'nonsense'}}}]), '/0/methods');
 });
+
+test('schemas of different rules do not share identifiers', () => {
+  assert.throws(() => validateRules([{methods: {'a.b': {$id: 'x', type: 'object'}}}]), (e: any) => e.code === 'pappai.invalid_input');
+  validateRules([{methods: {'a.b': {type: 'object'}}}]);
+  validateRules([{methods: {'a.b': {type: 'object'}}}]);
+  assert.throws(() => validateRules([{methods: {'a.b': {$ref: 'x'}}}]), (e: any) => e.code === 'pappai.invalid_input');
+  assert.throws(() => validateRules([{methods: {'a.b': {properties: {q: {$ref: '#/definitions/z'}}}}}]), (e: any) => e.code === 'pappai.invalid_input');
+});
+
+test('a backtracking pattern does not hang the controller', () => {
+  const rules = validateRules([{node: true, methods: {'x.run': {properties: {s: {type: 'string', pattern: '^(a+)+$'}}}}}]);
+  const start = Date.now();
+  levelDecision(s, rules, 'T', {type: 'call', node: 'A', method: 'x.run', data: {s: 'a'.repeat(40) + '!'}}, {isReadOnly});
+  assert.ok(Date.now() - start < 1000, `took ${Date.now() - start} ms`);
+});

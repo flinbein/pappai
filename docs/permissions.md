@@ -31,7 +31,7 @@ A rule names its target with `node` and grants one or more capabilities. The fir
 | `network`, `http` | Outgoing network access and incoming public HTTP requests. These ignore `node` |
 | `readOnly` | Narrows `methods` to methods marked read-only |
 
-Name patterns split on dots. `*` matches one part and a trailing `**` matches the rest. In a list, the first matching entry decides, `!pattern` excludes and `true` matches everything else: `["!$.**", true]` allows application methods but no system methods.
+Schemas in rules cannot use `$id`, `$ref` or anchors. Name patterns split on dots. `*` matches one part and a trailing `**` matches the rest. In a list, the first matching entry decides, `!pattern` excludes and `true` matches everything else: `["!$.**", true]` allows application methods but no system methods.
 
 A method or feature marked `readOnly` promises not to change anything. The mark comes from the application, so it is a hint, not a guarantee.
 
@@ -61,6 +61,8 @@ Move a node with `$.new.move({node})` on the destination's `+`; the caller also 
 ## Membership
 
 A TEAM can act as a group. Its `members` list holds node IDs; manage it with `$.members.get`, `add`, `remove` and `set`. A group is the same second parent for every member: a member gets the group's rights through a path where the group and its ancestors replace the member and its ancestors.
+
+On that path the member's own rules and its ancestors' rules do not apply, so accepting a group trusts its current and future rights. A rule such as `{"node": true, "membership": true}` on an ancestor lets any group lift that ancestor's restrictions for its descendants.
 
 A membership is active only when the member and each of its ancestors allow it with a rule such as `{"node": "GROUP_ID", "membership": true}`; `null` accepts any group. A node cannot be a member of itself or of one of its descendants, and the workspace has no members. Group cycles are allowed. `$.memberships.list` returns the active memberships of a node.
 

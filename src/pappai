@@ -99,31 +99,50 @@ def main(argv):
         sys.stderr.write('error: no connection to pappai\n')
         return 1
     with conn:
-        requests = []
+        reader = Replies(conn)
         if identity is not None:
-            requests.append({'id': 0, 'method': 'as', 'params': {'node': identity}})
-        requests.append({'id': 1, 'method': method, 'params': params})
-        conn.sendall(''.join(json.dumps(r) + '\n' for r in requests).encode())
-        buf = b''
+            send(conn, {'id': 0, 'method': 'as', 'params': {'node': identity}})
+            reply = reader.wait(0)
+            if reply is None or 'error' in reply:
+                return report(reply)
+        send(conn, {'id': 1, 'method': method, 'params': params})
+        return report(reader.wait(1), print_result=True)
+
+
+def send(conn, message):
+    conn.sendall((json.dumps(message) + '\n').encode())
+
+
+class Replies:
+    """Reads protocol lines and returns the reply with a given ID."""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.buf = b''
+
+    def wait(self, wanted):
         while True:
-            chunk = conn.recv(65536)
-            if not chunk:
-                sys.stderr.write('error: the connection closed before a reply\n')
-                return 1
-            buf += chunk
-            while b'\n' in buf:
-                line, buf = buf.split(b'\n', 1)
+            while b'\n' in self.buf:
+                line, self.buf = self.buf.split(b'\n', 1)
                 message = json.loads(line)
-                if message.get('id') == 0 and 'error' in message:
-                    sys.stderr.write(json.dumps(message['error'], ensure_ascii=False) + '\n')
-                    return 1
-                if message.get('id') != 1:
-                    continue
-                if 'error' in message:
-                    sys.stderr.write(json.dumps(message['error'], ensure_ascii=False) + '\n')
-                    return 1
-                sys.stdout.write(json.dumps(message.get('result'), ensure_ascii=False) + '\n')
-                return 0
+                if message.get('id') == wanted:
+                    return message
+            chunk = self.conn.recv(65536)
+            if not chunk:
+                return None
+            self.buf += chunk
+
+
+def report(message, print_result=False):
+    if message is None:
+        sys.stderr.write('error: the connection closed before a reply\n')
+        return 1
+    if 'error' in message:
+        sys.stderr.write(json.dumps(message['error'], ensure_ascii=False) + '\n')
+        return 1
+    if print_result:
+        sys.stdout.write(json.dumps(message.get('result'), ensure_ascii=False) + '\n')
+    return 0
 
 
 if __name__ == '__main__':

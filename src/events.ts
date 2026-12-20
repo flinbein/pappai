@@ -2,7 +2,7 @@
 import { authorize } from './authorize.ts';
 import type { Connection } from './connection.ts';
 import { PappaiError } from './protocol.ts';
-import { matchesName, type NameSelector } from './rules.ts';
+import { matchesName, validateNames, type NameSelector } from './rules.ts';
 import { selects, validateSelector, type Selector } from './selectors.ts';
 import type { Snapshot, Tree } from './tree.ts';
 
@@ -17,6 +17,7 @@ export function validateSubscriptions(value: unknown): Subscription[] {
     if (typeof s !== 'object' || s === null || typeof s.id !== 'string' || !s.id) throw invalid('A subscription needs a string id');
     for (const key of Object.keys(s)) if (!['id', 'node', 'events'].includes(key)) throw invalid(`Unknown subscription field: ${key}`);
     if ('node' in s) { const err = validateSelector(s.node); if (err) throw invalid(err); }
+    if ('events' in s) validateNames(s.events, '/events');
     if (ids.has(s.id)) throw invalid(`Duplicate subscription id: ${s.id}`);
     ids.add(s.id);
     return s as Subscription;
@@ -50,12 +51,18 @@ export class EventBus {
     const snap = snapshot ?? this.#tree.snapshot();
     for (const [conn, list] of this.#subs) {
       if (conn.closed) { this.#subs.delete(conn); continue; }
-      const me = conn.identity.nodeId;
-      const ids = list.filter(s => (s.node === undefined || selects(snap, s.node, me, from, me)) &&
-        (s.events === undefined || matchesName(s.events, name))).map(s => s.id);
-      if (!ids.length) continue;
-      const decision = authorize(snap, me, {type: 'event', node: from, event: name, data}, {owner: conn.identity.owner, isReadOnly: () => false});
-      if (decision === 'allowed') conn.notify('$.event', {name, from, data, subscriptionIds: ids});
+      try { this.#deliver(conn, list, snap, from, name, data); } catch (e) {
+        console.error('[pappai] event delivery failed:', e);
+      }
     }
+  }
+
+  #deliver(conn: Connection, list: Subscription[], snap: Snapshot, from: string, name: string, data: unknown) {
+    const me = conn.identity.nodeId;
+    const ids = list.filter(s => (s.node === undefined || selects(snap, s.node, me, from, me)) &&
+      (s.events === undefined || matchesName(s.events, name))).map(s => s.id);
+    if (!ids.length) return;
+    const decision = authorize(snap, me, {type: 'event', node: from, event: name, data}, {owner: conn.identity.owner, isReadOnly: () => false});
+    if (decision === 'allowed') conn.notify('$.event', {name, from, data, subscriptionIds: ids});
   }
 }

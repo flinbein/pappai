@@ -67,3 +67,18 @@ test('delete, get and closed connections', async () => {
   ctx.bus.emit(x, '$.node.changed', {});
   assert.deepEqual(w.events(), []);
 });
+
+test('invalid subscription filters are rejected and cannot break delivery', async () => {
+  const {ctx, x, watcher, open} = world();
+  const bad = open(watcher);
+  bad.send({id: 1, method: 'subscriptions.add', params: {subscriptions: [{id: 's', events: 42}]}});
+  bad.send({id: 2, method: 'subscriptions.add', params: {subscriptions: [{id: 't', events: 'a.**.b'}]}});
+  await settle();
+  assert.equal(bad.out.find(m => m.id === 1).error.code, 'pappai.invalid_input');
+  assert.equal(bad.out.find(m => m.id === 2).error.code, 'pappai.invalid_input');
+  const good = open(watcher);
+  good.send({id: 1, method: 'subscriptions.add', params: {subscriptions: [{id: 'ok'}]}});
+  await settle();
+  assert.doesNotThrow(() => ctx.bus.emit(x, '$.node.changed', {}));
+  assert.equal(good.events().length, 1);
+});

@@ -115,3 +115,16 @@ test('node set and clone', async () => {
   const {id: copy} = await owner.call('~/+', '$.new.clone', {node: id, name: 'C'});
   assert.equal((await owner.call(copy, '$.node.get')).description, 'Sales tools');
 });
+
+test('deleting a member notifies its groups and bumps their version', async () => {
+  const {owner} = world();
+  const {id: g} = await owner.call('~/+', '$.new.team', {name: 'G'});
+  const {id: m} = await owner.call('~/+', '$.new.app', {name: 'M'});
+  const {version} = await owner.call(g, '$.members.add', {node: m});
+  await owner.watch();
+  await owner.call(m, '$.node.delete');
+  assert.ok(owner.events().some(([name, from]) => name === '$.members.changed' && from === g));
+  const after = await owner.call(g, '$.members.get');
+  assert.deepEqual(after.members, []);
+  assert.ok(after.version > version);
+});

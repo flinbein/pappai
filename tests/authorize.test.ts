@@ -81,3 +81,16 @@ test('owner and data-dependent decisions', () => {
   assert.equal(can(t, lone.id, run(target), true), 'dependsOnData');
   assert.equal(can(t, lone.id, {...run(target), data: {ok: 1}} as Action), 'allowed');
 });
+
+test('mutual membership of many groups stays fast', () => {
+  const t = newTree();
+  const target = t.create('~', 'app', {name: 'TARGET'}).id;
+  const groups = Array.from({length: 12}, (_, i) => t.create('~', 'team', {name: `G${i}`, permissions: [{membership: true, node: true}]}).id);
+  for (const g of groups) t.setMembers(g, groups.filter(x => x !== g));
+  t.setPermissions(groups[11], [{node: target, methods: 'x.run'}, {membership: true, node: true}]);
+  const app = t.create(groups[0], 'app', {name: 'a', permissions: null});
+  const start = Date.now();
+  assert.equal(can(t, app.id, run(target)), 'allowed');
+  assert.equal(can(t, app.id, {type: 'call', node: target, method: 'x.other'}), 'denied');
+  assert.ok(Date.now() - start < 500, `took ${Date.now() - start} ms`);
+});

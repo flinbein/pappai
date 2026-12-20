@@ -24,39 +24,39 @@ export function activeMemberships(snap: Snapshot, member: string, isReadOnly: Re
     path.every(level => levelDecision(snap, rulesOf(snap, level), level, {type: 'membership', node: group}, {isReadOnly}) === 'allowed'));
 }
 
-// Every candidate path from the subject upwards. A path through a group replaces the member and its ancestors
-// with the group and its ancestors; each group appears at most once per path, so cycles terminate.
-export function candidatePaths(snap: Snapshot, subject: string, isReadOnly: ReadOnly): string[][] {
-  const active = new Map<string, string[]>();
-  const groupsOf = (id: string) => active.get(id) ?? active.set(id, activeMemberships(snap, id, isReadOnly)).get(id)!;
-  const paths: string[][] = [];
-  const expand = (prefix: string[], chain: string[], used: Set<string>) => {
-    paths.push([...prefix, ...chain]);
-    chain.forEach((node, i) => {
-      for (const group of groupsOf(node)) {
-        if (used.has(group)) continue;
-        expand([...prefix, ...chain.slice(0, i)], structural(snap, group), new Set([...used, group]));
-      }
-    });
-  };
-  expand([], structural(snap, subject), new Set());
-  return paths;
-}
+const RANK: Record<Decision, number> = {denied: 0, dependsOnData: 1, allowed: 2};
+const better = (a: Decision, b: Decision) => RANK[a] >= RANK[b] ? a : b;
+const worse = (a: Decision, b: Decision) => RANK[a] <= RANK[b] ? a : b;
 
+// A node's result f(N) is the best of: its own level combined with its parent's result (the structural path),
+// and the result of each active group (a path where the group chain replaces N and its ancestors).
+// The least fixpoint over the nodes reachable from the subject gives the same answer as enumerating every path
+// with each group at most once, because a repeated group only adds levels; it is linear in nodes plus edges.
 export function authorize(snap: Snapshot, subject: string, action: Action,
   opts: {owner?: boolean; withoutData?: boolean; initiator?: string; isReadOnly: ReadOnly}): Decision {
   if (opts.owner) return 'allowed';
   if (!snap.nodes.has(subject)) return 'denied';
-  let dependsOnData = false;
-  for (const path of candidatePaths(snap, subject, opts.isReadOnly)) {
-    let pathDecision: Decision = 'allowed';
-    for (const level of path) {
-      const d = levelDecision(snap, rulesOf(snap, level), level, action, {isReadOnly: opts.isReadOnly, withoutData: opts.withoutData, initiator: opts.initiator ?? subject});
-      if (d === 'denied') { pathDecision = 'denied'; break; }
-      if (d === 'dependsOnData') pathDecision = 'dependsOnData';
-    }
-    if (pathDecision === 'allowed') return 'allowed';
-    if (pathDecision === 'dependsOnData') dependsOnData = true;
+  const levelOpts = {isReadOnly: opts.isReadOnly, withoutData: opts.withoutData, initiator: opts.initiator ?? subject};
+  const reach: string[] = [subject];
+  const seen = new Set(reach);
+  const groups = new Map<string, string[]>();
+  for (let i = 0; i < reach.length; i++) {
+    const n = reach[i];
+    const g = activeMemberships(snap, n, opts.isReadOnly);
+    groups.set(n, g);
+    const parent = snap.nodes.get(n)?.parentId;
+    for (const next of [...(parent ? [parent] : []), ...g]) if (!seen.has(next)) { seen.add(next); reach.push(next); }
   }
-  return dependsOnData ? 'dependsOnData' : 'denied';
+  const level = new Map(reach.map(n => [n, levelDecision(snap, rulesOf(snap, n), n, action, levelOpts)]));
+  const f = new Map<string, Decision>(reach.map(n => [n, 'denied']));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const n of reach) {
+      const parent = snap.nodes.get(n)?.parentId;
+      let value = parent ? worse(level.get(n)!, f.get(parent)!) : level.get(n)!;
+      for (const g of groups.get(n)!) value = better(value, f.get(g)!);
+      if (value !== f.get(n)) { f.set(n, value); changed = true; }
+    }
+  }
+  return f.get(subject)!;
 }

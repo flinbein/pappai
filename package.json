@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node src/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.ts",
+    "test": "node --enable-experimental-regexp-engine-on-excessive-backtracks --test tests/*.test.ts",
     "test:linux": "docker build -t pappai-test -f Dockerfile.test . && docker run --rm --cap-add SYS_ADMIN --security-opt seccomp=unconfined pappai-test"
   },
   "dependencies": {

@@ -95,6 +95,8 @@ export const SYSTEM_METHODS: Record<string, Method> = {
       const before = conn.ctx.tree.snapshot();
       const removed = conn.ctx.tree.remove(node);
       for (const r of removed) conn.ctx.bus.emit(r, '$.node.deleted', {}, before);
+      const gone = new Set(removed);
+      for (const g of new Set(removed.flatMap(r => before.groupsOf.get(r) ?? []))) if (!gone.has(g)) conn.ctx.bus.emit(g, '$.members.changed', {});
       return {};
     })},
   '$.node.move': {readOnly: false, types: ALL, schema: obj(), handler: viaNew},

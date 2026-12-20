@@ -22,10 +22,20 @@ export type LevelOptions = {initiator?: string; withoutData?: boolean; isReadOnl
 const FIELDS = new Set(['node', 'methods', 'events', 'discover', 'checkPermissions', 'lease', 'network', 'http', 'membership', 'deny', 'readOnly']);
 const BOOLEAN_FIELDS = ['discover', 'checkPermissions', 'network', 'http', 'membership', 'deny', 'readOnly'] as const;
 // Unknown keywords are rejected; the stricter style checks are relaxed for hand-written permission schemas.
-const ajv = new Ajv({strict: true, strictRequired: false, strictTypes: false, strictTuples: false, allErrors: false});
+// Each rule's schemas are compiled in isolation: no shared $id registry and no $ref. Patterns are compiled without the
+// u flag so that V8's linear fallback engine (enabled by --enable-experimental-regexp-engine-on-excessive-backtracks
+// at startup) stops catastrophic backtracking.
+const ajv = new Ajv({strict: true, strictRequired: false, strictTypes: false, strictTuples: false, allErrors: false, addUsedSchema: false, unicodeRegExp: false});
 const compiled = new Map<string, ValidateFunction>();
 
+function hasReference(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasReference);
+  if (typeof value !== 'object' || value === null) return false;
+  return Object.entries(value).some(([k, v]) => k === '$id' || k === '$ref' || k === '$dynamicRef' || k === '$anchor' || hasReference(v));
+}
+
 function compile(schema: unknown): ValidateFunction {
+  if (hasReference(schema)) throw new Error('Schemas in permission rules cannot use $id, $ref or anchors');
   const key = JSON.stringify(schema);
   let fn = compiled.get(key);
   if (!fn) {
@@ -41,7 +51,7 @@ function validPattern(p: string): boolean {
   return p.split('.').every((part, i, parts) => /^[\w$-]+$/.test(part) || part === '*' || (part === '**' && i === parts.length - 1));
 }
 
-function validateNames(value: unknown, path: string) {
+export function validateNames(value: unknown, path: string) {
   if (value === true || value === false) return;
   if (typeof value === 'string') { if (!validPattern(value)) throw invalid(`Invalid name pattern: ${value}`, path); return; }
   if (Array.isArray(value)) {

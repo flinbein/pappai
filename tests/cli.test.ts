@@ -63,3 +63,10 @@ test('--as, help and checkPermissions', {skip}, () => withSocket(async path => {
   const check = await cli(['--socket', path, '--as', team, 'checkPermissions', '{"action":{"type":"network"}}']);
   assert.deepEqual(JSON.parse(check.stdout), {allowed: false});
 }));
+
+test('a failed --as does not run the command as owner', {skip}, () => withSocket(async path => {
+  const r = await cli(['--socket', path, '--as', 'typo', 'call', '~/+', '$.new.team', '{"name":"Ghost"}']);
+  assert.equal(r.status, 1);
+  const nodes = JSON.parse((await cli(['--socket', path, 'discover'])).stdout).nodes;
+  assert.ok(!nodes.some((n: any) => n.name === 'Ghost'));
+}));

@@ -73,3 +73,16 @@ test('as switches the administrator identity once', async () => {
   assert.equal((await owner.req('as', {node: '~'})).error.code, 'pappai.permission_denied');
   assert.equal((await open(ana).req('as', {node: '~'})).error.code, 'pappai.permission_denied');
 });
+
+test('discover does not reveal descriptions of nodes the subject cannot discover', async () => {
+  const {ctx, open} = world();
+  const t = ctx.tree;
+  const hidden = t.create('~', 'team', {name: 'Hidden', description: 'secret plans'}).id;
+  const child = t.create(hidden, 'app', {name: 'child'}).id;
+  const viewer = t.create('~', 'app', {name: 'viewer', permissions: [{node: child, discover: true}]}).id;
+  const nodes = (await open(viewer).req('discover', {description: true})).result.nodes;
+  const h = nodes.find((n: any) => n.id === hidden);
+  assert.ok(h, 'ancestors stay visible');
+  assert.ok(!('description' in h) || h.description === undefined);
+  assert.equal(nodes.find((n: any) => n.id === child).description, null);
+});

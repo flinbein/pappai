@@ -27,13 +27,17 @@ const discover: Op = (params, conn) => {
   if (!snap.nodes.has(root)) throw new PappaiError('pappai.not_found', `No node ${root}`);
   const inTree: string[] = [root];
   for (let i = 0; i < inTree.length; i++) inTree.push(...(snap.children.get(inTree[i]) ?? []));
+  // Discoverable nodes are shown with their ancestors; descriptions only of the discoverable ones.
   const visible = new Set<string>();
+  const discoverable = new Set<string>();
   for (const id of inTree) {
     if (!isOwnerAction(conn) && authorize(snap, conn.identity.nodeId, {type: 'discover', node: id}, {isReadOnly}) !== 'allowed') continue;
+    discoverable.add(id);
     for (let p: string | null = id; p && !visible.has(p); p = snap.nodes.get(p)?.parentId ?? null) visible.add(p);
   }
   const nodes = [...snap.nodes.values()].filter(n => visible.has(n.id)).map(n => ({
-    id: n.id, parentId: n.parentId, type: n.type, name: n.name, icon: n.icon, ...(description ? {description: n.description} : {}),
+    id: n.id, parentId: n.parentId, type: n.type, name: n.name, icon: n.icon,
+    ...(description && discoverable.has(n.id) ? {description: n.description} : {}),
   }));
   return {nodes};
 };

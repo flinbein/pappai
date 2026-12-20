@@ -9,4 +9,4 @@ RUN install -m 0755 src/pappai /usr/local/bin/pappai
 COPY examples ./examples
 RUN mkdir -p /var/lib/pappai/tmp /workspace
 EXPOSE 8080
-CMD ["node", "src/server.ts"]
+CMD ["node", "--enable-experimental-regexp-engine-on-excessive-backtracks", "src/server.ts"]

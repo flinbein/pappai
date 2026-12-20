@@ -111,7 +111,12 @@ export class Tree {
     if (id === '~') throw invalid('The workspace cannot be deleted');
     return this.#tx(() => {
       this.#require(id);
-      const ids = this.#subtree(this.snapshot(), id);
+      const snap = this.snapshot();
+      const ids = this.#subtree(snap, id);
+      const gone = new Set(ids);
+      const groups = new Set(ids.flatMap(x => snap.groupsOf.get(x) ?? []).filter(g => !gone.has(g)));
+      const bump = this.db.prepare('UPDATE nodes SET members_version = members_version + 1 WHERE id = ?');
+      for (const g of groups) bump.run(g);
       const del = this.db.prepare('DELETE FROM nodes WHERE id = ?');
       for (const x of [...ids].reverse()) del.run(x);
       return ids;
