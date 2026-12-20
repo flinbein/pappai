@@ -11,7 +11,7 @@ export async function openProcessSocket(ctx: Context, identity: Identity, dir: s
   mkdirSync(dir, {recursive: true, mode: 0o700});
   const path = join(dir, `${randomUUID()}.sock`);
   const server = createServer();
-  serveConnections(server, ctx, {nodeId: identity.nodeId, owner: false}, extraOps ? new Map([...builtinOps, ...extraOps]) : builtinOps);
+  serveConnections(server, ctx, {...identity, owner: false}, extraOps ? new Map([...builtinOps, ...extraOps]) : builtinOps);
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(path, () => resolve()); });
   chmodSync(path, 0o666);
   return {path, close: () => { server.close(); rmSync(path, {force: true}); }};

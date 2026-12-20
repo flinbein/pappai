@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import type { Duplex, Readable, Writable } from 'node:stream';
 import { authorize } from './authorize.ts';
 import type { Context, Identity, Op } from './connection.ts';
@@ -26,6 +27,7 @@ export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: b
   onSpawn?: (stop: () => void) => void; // lets the owner stop the process later
   inheritEnv?: false | string[];        // which node variables the process receives (default: all)
   tmpDir?: string;                      // a private /tmp for this process instead of the node's shared one
+  fileHelper?: boolean;                 // the controller's file helper: through a lease it needs no exec
 };
 export type LaunchResult = {exitCode: number | null; signal: string | null; reason?: string};
 
@@ -36,13 +38,14 @@ const denied = (message: string) => new PappaiError('pappai.permission_denied', 
 
 // Translates a forward source from the caller's view to a host path and checks that the caller may reach it.
 // The host path must contain no symbolic link, so that bubblewrap cannot be led outside what was checked.
-function hostSource(ctx: Context, identity: Identity, f: Forward, keys: ReturnType<typeof computeKeys>): string {
+function hostSource(ctx: Context, identity: Identity, f: Forward, keys: ReturnType<typeof computeKeys>, leaseTmp?: string | null): string {
   if (!isAbsolutePath(f.src) || !isAbsolutePath(f.dst)) throw new PappaiError('pappai.invalid_input', 'Forward paths must be absolute');
   if (f.dst === '/run/pappai/rpc.sock') throw new PappaiError('pappai.invalid_input', 'That destination is reserved');
   if (identity.owner) return f.src;
   let host = f.src;
   if (f.src === '/tmp' || f.src.startsWith('/tmp/')) {
-    const tmp = privateTmp(tmpRoot(ctx), identity.nodeId);
+    if (leaseTmp === null) throw denied(`No access to ${f.src}`);
+    const tmp = leaseTmp ?? privateTmp(tmpRoot(ctx), identity.nodeId);
     host = tmp + f.src.slice(4);
     checkForwardSource(host);
     if (host !== tmp && !host.startsWith(tmp + '/')) throw denied(`No access to ${f.src}`);
@@ -80,27 +83,48 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   const cancelled = () => new PappaiError('pappai.cancelled', 'The connection closed');
   if (opts.signal?.aborted) throw cancelled();
   const node = identity.nodeId;
+  // Through a lease: processes need exec (the file helper does not), the network is the lessor's unless exec drops
+  // it, and /tmp is the lessor's (files: true) or an empty one with the lessor's /tmp paths the lease names.
+  const lease = identity.lease ? ctx.leases.check(identity.lease.id) : undefined;
+  if (lease && !lease.exec && !opts.fileHelper) throw denied('The lease does not allow processes');
   const snap = ctx.tree.snapshot();
   const all = computeKeys(snap);
   const keys = all.get(node);
   if (!keys) throw new PappaiError('pappai.not_found', `No node ${node}`);
   const nodeEnv = computeEnv(snap, all, node);
-  if (nodeEnv.errors.length) throw new PappaiError('pappai.failed', `Cannot launch: broken environment variables ${nodeEnv.errors.map(e => e.name).join(', ')}`, {reason: 'env', errors: nodeEnv.errors});
-  const forward = (opts.forward ?? []).map(f => ({...f, src: hostSource(ctx, identity, f, all)}));
+  // A lease inherits the lessor's variables; one that names a key the lease does not open is left out.
+  if (lease) for (const e of nodeEnv.errors) delete nodeEnv.vars[e.name];
+  else if (nodeEnv.errors.length) throw new PappaiError('pappai.failed', `Cannot launch: broken environment variables ${nodeEnv.errors.map(e => e.name).join(', ')}`, {reason: 'env', errors: nodeEnv.errors});
+  const lessorTmp = lease ? privateTmp(tmpRoot(ctx), lease.lessor) : undefined;
+  const forward = (opts.forward ?? []).map(f => ({...f, src: hostSource(ctx, identity, f, all, lease ? (lease.tmp ? lessorTmp : null) : undefined)}));
+  const leaseForward: Forward[] = [];
+  if (lease && !lease.tmp) {
+    for (const def of Object.values(snap.nodes.get(node)!.files.keys ?? {})) {
+      if (def.origin !== undefined || !def.path.startsWith('/tmp/')) continue;
+      const host = lessorTmp + def.path.slice(4);
+      checkForwardSource(host);
+      leaseForward.push({src: host, dst: def.path, mode: def.access === 'RW' ? 'rw' : 'ro'});
+    }
+  }
   const plan = mountPlan(keys.opened);
   const received = normalizeGrants(keys.received.flatMap(r => cap(r.grants, r.mode)));
   prepareMounts(plan, dir => identity.owner || modeAt(received, dir).mode === 'RW', exclusionRecords(ctx, node));
-  const network = opts.network !== false && authorize(snap, node, {type: 'network'}, {owner: identity.owner, isReadOnly: () => false}) === 'allowed';
+  const network = opts.network !== false && (!lease || lease.exec === true) &&
+    authorize(snap, lease ? lease.lessor : node, {type: 'network'}, {owner: identity.owner, isReadOnly: () => false}) === 'allowed';
   const wanted = opts.cwd ?? nodeEnv.vars.HOME;
   const cwd = wanted && isAbsolutePath(wanted) && (wanted === '/tmp' || wanted.startsWith('/tmp/') || accessOf(keys, wanted).mode !== 'none') ? wanted : '/tmp';
   const chain = [...ctx.tree.ancestors(node).reverse(), node];
-  const tmp = privateTmp(tmpRoot(ctx), node, tmpSize(ctx, chain));
+  const ownTmp = lease ? (lease.tmp ? lessorTmp! : (mkdirSync(join(tmpRoot(ctx), '.runs'), {recursive: true, mode: 0o700}), mkdtempSync(join(tmpRoot(ctx), '.runs', 'lease-')))) : privateTmp(tmpRoot(ctx), node, tmpSize(ctx, chain));
+  const tmp = ownTmp;
+  const exitFns: (() => void)[] = [];
+  const handle = {onExit: (fn: () => void) => { exitFns.push(fn); }};
+  let unregister: (() => void) | undefined;
   let rpc: Awaited<ReturnType<typeof openProcessSocket>> | undefined;
   let leaf: string | undefined;
   let killTimer: NodeJS.Timeout | undefined;
   let stop: (() => void) | undefined;
   try {
-    rpc = opts.rpc ? await openProcessSocket(ctx, identity, socketDir(ctx), opts.callOps) : undefined;
+    rpc = opts.rpc ? await openProcessSocket(ctx, {...identity, owner: false, process: handle}, socketDir(ctx), opts.callOps) : undefined;
     if (ctx.cgroups) {
       for (let i = 1; i <= chain.length; i++) {
         const own = ctx.tree.limits(chain[i - 1]).limits;
@@ -111,7 +135,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     if (opts.signal?.aborted) throw cancelled();
     const inherited = opts.inheritEnv === false ? {} : Array.isArray(opts.inheritEnv)
       ? Object.fromEntries(Object.entries(nodeEnv.vars).filter(([k]) => (opts.inheritEnv as string[]).includes(k))) : nodeEnv.vars;
-    const spec: SandboxSpec = {node, plan, tmp: opts.tmpDir ?? tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, forward: [...forward, ...(opts.trustedForward ?? [])]};
+    const spec: SandboxSpec = {node, plan, tmp: opts.tmpDir ?? tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, forward: [...forward, ...leaseForward, ...(opts.trustedForward ?? [])]};
     const bwrap = ['bwrap', ...bwrapArgs(spec), '--', ...argv];
     const command = leaf ? ['sh', '-c', 'echo $$ > "$1/cgroup.procs" || exit 125; shift; exec "$@"', 'sh', leaf, ...bwrap] : bwrap;
     let child;
@@ -131,6 +155,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     if (opts.signal?.aborted) stop();
     if (opts.channel && child.stdio[3]) opts.channel(child.stdio[3] as Duplex);
     opts.onSpawn?.(stop);
+    if (lease) unregister = ctx.leases.register(lease.id, 'process', stop);
     return await new Promise<LaunchResult>((resolve, reject) => {
       child.once('error', e => reject(new PappaiError('pappai.failed', `Cannot start the sandbox: ${e.message}`, {reason: 'sandbox'})));
       child.once('close', (exitCode, signal) => {
@@ -143,6 +168,9 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     clearTimeout(killTimer);
     if (stop) opts.signal?.removeEventListener('abort', stop);
     rpc?.close();
+    unregister?.();
     if (leaf) ctx.cgroups?.removeRun(leaf);
+    if (lease && !lease.tmp) rmSync(ownTmp, {recursive: true, force: true});
+    for (const fn of exitFns) { try { fn(); } catch (e) { console.error('[pappai] exit handler failed:', e); } }
   }
 }

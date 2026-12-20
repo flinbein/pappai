@@ -26,7 +26,7 @@ function runHelper(conn: Connection, request: object): Promise<any> {
   stdin.end(input);
   const text = collect(stdout);
   return launch(conn.ctx, conn.identity, ['python3', '-I', '/run/pappai-files-helper.py'], {
-    stdio: {stdin, stdout}, network: false, trustedForward: [{src: HELPER, dst: '/run/pappai-files-helper.py', mode: 'ro'}],
+    stdio: {stdin, stdout}, network: false, fileHelper: true, trustedForward: [{src: HELPER, dst: '/run/pappai-files-helper.py', mode: 'ro'}],
   }).then(() => text).then(parse);
 }
 
