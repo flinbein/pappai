@@ -152,6 +152,7 @@ const call: Op = async (params, conn) => {
     if (typeof lend === 'string') {
       const row = conn.ctx.leases.get(lend);
       if (!row || row.lessor !== lessor || !row.holders.some(h => h.node === node)) throw new PappaiError('pappai.permission_denied', 'Not your lease for this app');
+      conn.ctx.leases.check(lend);
       callLease = lend;
     } else {
       const spec = object(lend);
@@ -165,10 +166,16 @@ const call: Op = async (params, conn) => {
   const abort = new AbortController();
   conn.onCancel(requestId, () => abort.abort(new PappaiError('pappai.cancelled', 'The call was cancelled')));
   conn.onClose(() => abort.abort(new PappaiError('pappai.cancelled', 'The connection closed')));
+  // Revoking a lease given to the call cancels it; revoking or narrowing the lease the request goes through (or the
+  // lease given to it) closes its streams.
+  const unregister: (() => void)[] = [];
+  if (callLease) unregister.push(conn.ctx.leases.register(callLease, 'call', () => abort.abort(new PappaiError('pappai.lease_revoked', 'The lease was revoked'))));
   try {
   const sockets = streams.length
     ? await conn.ctx.streams.expect(streamKey as string, streamOwners(conn), streams as string[], conn.ctx.streamTimeoutMs ?? 10_000)
     : new Map();
+  const through = conn.identity.lease?.id ?? callLease;
+  if (through) for (const s of sockets.values()) unregister.push(conn.ctx.leases.register(through, 'stream', () => s.destroy()));
   try {
     const lease = conn.identity.lease;
     const control = terminalControl();
@@ -184,6 +191,7 @@ const call: Op = async (params, conn) => {
   }
   } finally {
     resizers(conn).delete(requestId);
+    for (const u of unregister) u();
     if (ephemeral) conn.ctx.leases.revoke(ephemeral, 'callEnded');
   }
 };
@@ -221,6 +229,8 @@ const run: Op = async (params, conn) => {
   if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');
   const abort = new AbortController();
   conn.onClose(() => abort.abort());
+  const lease = conn.identity.lease?.id;
+  const unregister = lease ? [...sockets.values()].map(s => conn.ctx.leases.register(lease, 'stream', () => s.destroy())) : [];
   const control = terminalControl();
   if (size) resizers(conn).set(requestId, control.resize);
   try {
@@ -239,6 +249,7 @@ const run: Op = async (params, conn) => {
     return result;
   } finally {
     resizers(conn).delete(requestId);
+    for (const u of unregister) u();
     for (const s of sockets.values()) s.destroy();
   }
 };

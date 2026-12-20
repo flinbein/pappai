@@ -122,11 +122,13 @@ const migrations: string[] = [
   // An APP's public host is named by its ID; there is no name to store.
   `DROP INDEX nodes_http_name;
   ALTER TABLE nodes DROP COLUMN http;`,
-  // The last sign-in of an account; failed code attempts per address over a rolling hour.
+  // The last sign-in of an account; failed code attempts per address over a rolling hour; the host /tmp of the
+  // lessor's process that created a lease (a call's private /tmp).
   `ALTER TABLE accounts ADD COLUMN last_sign_in_at INTEGER;
   CREATE TABLE code_failures (email TEXT NOT NULL, purpose TEXT NOT NULL, at INTEGER NOT NULL);
   CREATE INDEX code_failures_email ON code_failures(email, purpose);
-  CREATE INDEX code_requests_email ON code_requests(email);`,
+  CREATE INDEX code_requests_email ON code_requests(email);
+  ALTER TABLE leases ADD COLUMN tmp_dir TEXT;`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

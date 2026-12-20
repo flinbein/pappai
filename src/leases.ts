@@ -12,8 +12,13 @@ export type Exec = true | {network: false};
 export type Delegate = boolean | number | Selector;
 export type Holder = {node: string; depth: number};
 export type LeaseRow = {id: string; lessor: string; holders: Holder[]; exec: Exec | null; delegate: Delegate; expires: number | null;
-  bind: 'process' | 'app' | null; createdBy: string; clientHost: string | null; suspended: boolean; tmp: boolean; ephemeral: boolean; setup: boolean};
-type Kind = 'connection' | 'process';
+  bind: 'process' | 'app' | null; createdBy: string; clientHost: string | null; suspended: boolean; tmp: boolean; ephemeral: boolean; setup: boolean;
+  tmpDir: string | null};   // the host /tmp of the lessor's process that created the lease, if it had its own
+// What works through a lease: connections through it, its processes, streams of requests through it, and calls
+// that were given it by ID.
+type Kind = 'connection' | 'process' | 'stream' | 'call';
+const NARROWED: Kind[] = ['process', 'stream'];
+const SUSPENDED: Kind[] = ['connection', 'process', 'stream'];
 
 const invalid = (message: string, path?: string) => new PappaiError('pappai.invalid_input', message, path ? {path} : undefined);
 const denied = (message: string) => new PappaiError('pappai.permission_denied', message);
@@ -59,6 +64,19 @@ export class LeasesRuntime {
     // Leases bound to a call or a process cannot outlive the controller that tracked them.
     for (const r of ctx.db.prepare("SELECT node_id, ephemeral FROM leases WHERE ephemeral = 1 OR bind = 'process'").all() as {node_id: string; ephemeral: number}[])
       this.revoke(r.node_id, r.ephemeral ? 'callEnded' : 'processExited');
+    // An APP caught stopping by a restart has stopped: its bind: "app" leases go. Every other lessor that is down now
+    // is remembered as down, so that its next event is not taken for a stop.
+    for (const r of ctx.db.prepare("SELECT l.node_id, l.bind, n.parent_id AS lessor FROM leases l JOIN nodes n ON n.id = l.node_id").all() as {node_id: string; bind: string | null; lessor: string}[]) {
+      if (r.bind === 'app' && this.ctx.tree.app(r.lessor).status === 'stopping') this.revoke(r.node_id, 'lessorStopped');
+      else if (this.#isDown(r.lessor)) this.#lessorsDown.add(r.lessor);
+    }
+  }
+
+  // A lessor lends nothing while it is down: an APP that is not running, a USER of a deleted account.
+  #isDown(lessor: string): boolean {
+    const type = this.ctx.tree.get(lessor)?.type;
+    const status = type ? this.ctx.tree.app(lessor).status : null;
+    return type === 'app' ? status !== 'running' : type === 'user' && status === 'error';
   }
 
   close(): void { clearInterval(this.#timer); }
@@ -67,7 +85,7 @@ export class LeasesRuntime {
     const r = this.ctx.db.prepare('SELECT l.*, n.parent_id FROM leases l JOIN nodes n ON n.id = l.node_id WHERE l.node_id = ?').get(id) as any;
     if (!r) return undefined;
     return {id, lessor: r.parent_id, holders: JSON.parse(r.holders), exec: JSON.parse(r.exec), delegate: JSON.parse(r.delegate), expires: r.expires,
-      bind: r.bind, createdBy: r.created_by, clientHost: r.client_host, suspended: !!r.suspended, tmp: !!r.tmp, ephemeral: !!r.ephemeral, setup: !!r.setup};
+      bind: r.bind, createdBy: r.created_by, clientHost: r.client_host, suspended: !!r.suspended, tmp: !!r.tmp, ephemeral: !!r.ephemeral, setup: !!r.setup, tmpDir: r.tmp_dir ?? null};
   }
 
   ofLessor(lessor: string): LeaseRow[] {
@@ -85,6 +103,11 @@ export class LeasesRuntime {
   check(id: string): LeaseRow {
     const row = this.get(id);
     if (!row) throw new PappaiError('pappai.lease_revoked', 'The lease was revoked');
+    // The expiry timer runs every 250 ms; an expired lease is refused at once, not when the timer comes.
+    if (row.expires !== null && row.expires <= Date.now()) {
+      this.revoke(id, 'expired');
+      throw new PappaiError('pappai.lease_revoked', 'The lease expired');
+    }
     if (row.suspended) throw new PappaiError('pappai.lease_suspended', 'The lease is suspended');
     const lessor = this.ctx.tree.get(row.lessor);
     // A setup lease works while its APP is unconfigured or stopped: configuring it is the point.
@@ -94,7 +117,8 @@ export class LeasesRuntime {
     return row;
   }
 
-  // Connections and processes working through a lease, closed when it is suspended, revoked or narrowed.
+  // What works through a lease: closed when it is revoked (everything), suspended (all but calls given it by ID) or
+  // narrowed (processes and streams).
   register(id: string, kind: Kind, close: () => void): () => void {
     let set = this.#open.get(id);
     if (!set) this.#open.set(id, set = new Set());
@@ -103,7 +127,7 @@ export class LeasesRuntime {
     return () => { set!.delete(entry); };
   }
 
-  #closeAll(id: string, kinds: Kind[] = ['connection', 'process']) {
+  #closeAll(id: string, kinds: Kind[] = ['connection', 'process', 'stream', 'call']) {
     for (const e of [...this.#open.get(id) ?? []]) if (kinds.includes(e.kind)) { this.#open.get(id)!.delete(e); try { e.close(); } catch { /* already closed */ } }
   }
 
@@ -138,10 +162,14 @@ export class LeasesRuntime {
       if (!conn.identity.owner && !opts.noPermit && h !== lessor && authorize(snap, lessor, {type: 'lease', node: h, data: input}, {isReadOnly: noReadOnly}) !== 'allowed')
         throw denied(`The lessor may not lend to ${h}`);
     }
+    // A lease made by one of the lessor's processes lends that process's /tmp (a call's private /tmp with its tempFiles),
+    // not the lessor's shared one.
+    const tmpDir = !conn.identity.lease && conn.identity.nodeId === lessor ? conn.identity.process?.tmp ?? null : null;
+    if (this.#isDown(lessor)) this.#lessorsDown.add(lessor);
     const node = this.ctx.tree.create(lessor, 'lease', {name: input.name, icon: input.icon, description: input.description, permissions: rpc, files});
-    this.ctx.db.prepare('INSERT INTO leases (node_id, holders, exec, delegate, expires, bind, created_by, tmp, ephemeral) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    this.ctx.db.prepare('INSERT INTO leases (node_id, holders, exec, delegate, expires, bind, created_by, tmp, ephemeral, tmp_dir) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(node.id, JSON.stringify(to.map(n => ({node: n, depth: 0}))), JSON.stringify(exec), JSON.stringify(delegate), expires, bind,
-        conn.identity.owner ? '~' : conn.identity.nodeId, tmp ? 1 : 0, opts.ephemeral ? 1 : 0);
+        conn.identity.owner ? '~' : conn.identity.nodeId, tmp ? 1 : 0, opts.ephemeral ? 1 : 0, tmpDir);
     if (bind === 'process') conn.identity.process!.onExit(() => this.revoke(node.id, 'processExited'));
     if (!opts.ephemeral) this.ctx.bus.emit(node.id, '$.node.created', {parentId: lessor});
     this.#notify(this.get(node.id)!, 'pappai.lease.added', {});
@@ -174,7 +202,8 @@ export class LeasesRuntime {
       const d = row.delegate;
       const allowed = !!adder && (d === true || (typeof d === 'number' ? adder.depth < d : d !== false && selects(snap, d as Selector, row.lessor, node)));
       if (!allowed) throw denied('The lease does not let you add holders');
-      if (authorize(snap, conn.identity.nodeId, {type: 'lease', node}, {isReadOnly: noReadOnly}) !== 'allowed') throw denied(`You may not lend to ${node}`);
+      // The lend permit sees the lease object, so that a JSON Schema permit can match it.
+      if (authorize(snap, conn.identity.nodeId, {type: 'lease', node, data: this.#object(row)}, {isReadOnly: noReadOnly}) !== 'allowed') throw denied(`You may not lend to ${node}`);
       depth = adder!.depth + 1;
     }
     if (row.holders.some(h => h.node === node)) return {};
@@ -183,6 +212,15 @@ export class LeasesRuntime {
     this.ctx.bus.emit(id, '$.lease.changed', {});
     this.ctx.bus.direct(node, id, 'pappai.lease.added', {lease: id});
     return {};
+  }
+
+  // The lease in the shape of $.new.lease input, for lend permits given as JSON Schema.
+  #object(row: LeaseRow) {
+    const node = this.ctx.tree.get(row.id)!;
+    const files = this.ctx.tree.files(row.id).files;
+    const rules = this.ctx.tree.permissions(row.id).permissions;
+    return {name: node.name, to: row.holders.map(h => h.node), rpc: rules === null ? true : rules, files: row.tmp ? true : files,
+      exec: row.exec ?? false, delegate: row.delegate, expires: row.expires === null ? null : new Date(row.expires).toISOString(), ...(row.bind ? {bind: row.bind} : {})};
   }
 
   // $.lease.set: exec, delegate, expires. Narrowing exec closes the lease's processes.
@@ -194,7 +232,7 @@ export class LeasesRuntime {
     const delegate = 'delegate' in input ? validateDelegate(input.delegate) : row.delegate;
     const expires = 'expires' in input ? parseExpires(input.expires) : row.expires;
     this.ctx.db.prepare('UPDATE leases SET exec = ?, delegate = ?, expires = ? WHERE node_id = ?').run(JSON.stringify(exec), JSON.stringify(delegate), expires, id);
-    if (execRank(exec) < execRank(row.exec)) this.#closeAll(id, ['process']);
+    if (execRank(exec) < execRank(row.exec)) this.#closeAll(id, NARROWED);
     this.ctx.bus.emit(id, '$.lease.changed', {});
     return {};
   }
@@ -211,7 +249,7 @@ export class LeasesRuntime {
   // $.files.set on a lease replaces what it lends; true lends every key and the whole /tmp again.
   filesChanged(id: string, wholeTmp: boolean) {
     this.ctx.db.prepare('UPDATE leases SET tmp = ? WHERE node_id = ?').run(wholeTmp ? 1 : 0, id);
-    this.#closeAll(id, ['process']);
+    this.#closeAll(id, NARROWED);
   }
 
   status(id: string) {
@@ -223,7 +261,7 @@ export class LeasesRuntime {
     const row = this.get(id)!;
     if (row.suspended) return {status: 'stopped'};
     this.ctx.db.prepare('UPDATE leases SET suspended = 1 WHERE node_id = ?').run(id);
-    this.#closeAll(id);
+    this.#closeAll(id, SUSPENDED);
     this.#notify(row, 'pappai.lease.suspended', {reason: 'suspended'});
     this.ctx.bus.emit(id, '$.lifecycle.changed', {status: 'stopped'});
     return {status: 'stopped'};
@@ -240,7 +278,8 @@ export class LeasesRuntime {
 
   #lessorChanged(lessor: string, status: string) {
     const leases = this.ofLessor(lessor);
-    if (!leases.length && status !== 'running') { this.#lessorsDown.add(lessor); return; }
+    // Only lessors with leases are remembered; one whose last lease went is forgotten (see #forget).
+    if (!leases.length) { this.#lessorsDown.delete(lessor); return; }
     if (status === 'running') {
       if (!this.#lessorsDown.delete(lessor)) return;
       for (const row of leases) if (!row.suspended) this.#notify(row, 'pappai.lease.resumed', {});
@@ -250,7 +289,7 @@ export class LeasesRuntime {
     this.#lessorsDown.add(lessor);
     for (const row of leases) {
       if (row.bind === 'app') { this.revoke(row.id, 'lessorStopped'); continue; }
-      this.#closeAll(row.id);
+      this.#closeAll(row.id, SUSPENDED);
       if (!row.suspended) this.#notify(row, 'pappai.lease.suspended', {reason: 'lessorStopped'});
     }
   }
@@ -271,7 +310,12 @@ export class LeasesRuntime {
       this.#closeAll(row.id);
       this.#open.delete(row.id);
       this.#notify(row, 'pappai.lease.revoked', row.id === deletedRoot ? {reason: 'revoked', ...(by ? {by} : {})} : {reason: 'lessorDeleted'});
+      this.#forget(row.lessor);
     }
+  }
+
+  #forget(lessor: string) {
+    if (!this.ofLessor(lessor).length) this.#lessorsDown.delete(lessor);
   }
 
   revoke(id: string, reason: string) {
@@ -283,5 +327,9 @@ export class LeasesRuntime {
     this.#closeAll(id);
     this.#open.delete(id);
     this.#notify(row, 'pappai.lease.revoked', {reason});
+    this.#forget(row.lessor);
   }
+
+  // For tests: how many lessors are remembered as down.
+  get lessorsDown(): number { return this.#lessorsDown.size; }
 }

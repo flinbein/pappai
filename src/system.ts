@@ -193,7 +193,9 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     handler: (conn, node) => conn.ctx.leases.view(conn.ctx.leases.get(node)!)},
   '$.lease.set': {readOnly: false, types: ['lease'], schema: obj({exec: {}, delegate: {}, expires: {type: ['string', 'null']}}),
     access: (conn, node, input) => party(conn, node, ['lessor']) ? 'allow'
-      : party(conn, node, ['holder']) ? (conn.ctx.leases.holderMaySet(node, input) ? 'allow' : 'deny') : undefined,
+      : party(conn, node, ['holder']) ? (conn.ctx.leases.holderMaySet(node, input) ? 'allow' : 'deny')
+      // delegate is set by the lessor only (spec 7.1): administrators' permits do not reach it; an owner may.
+      : 'delegate' in input && !conn.identity.owner ? 'deny' : undefined,
     handler: (conn, node, input) => conn.ctx.leases.set(node, input)},
   '$.lease.holders.add': {readOnly: false, types: ['lease'], schema: obj({node: id}, ['node']),
     access: (conn, node) => conn.identity.lease ? 'deny' : party(conn, node, ['holder']) ? 'allow' : undefined,
