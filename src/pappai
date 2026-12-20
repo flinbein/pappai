@@ -1,0 +1,103 @@
+#!/usr/bin/python3 -I
+"""pappai command: a client of the pappai protocol over a unix socket."""
+import json
+import os
+import socket
+import sys
+
+USAGE = """Usage: pappai [--socket PATH] COMMAND
+  pappai me
+  pappai discover
+  pappai call NODE METHOD [JSON|@FILE]"""
+
+SOCKETS = ('/run/pappai/rpc.sock', '/run/pappai-admin/rpc.sock')
+
+
+def usage(message=None):
+    if message:
+        sys.stderr.write(f'error: {message}\n')
+    sys.stderr.write(USAGE + '\n')
+    sys.exit(2)
+
+
+def parse_json(text):
+    if text.startswith('@'):
+        try:
+            with open(text[1:], encoding='utf-8') as f:
+                text = f.read()
+        except OSError as e:
+            usage(f'cannot read {text[1:]}: {e.strerror}')
+    try:
+        return json.loads(text)
+    except ValueError:
+        usage('input is not valid JSON')
+
+
+def build_request(args):
+    if not args:
+        usage()
+    op, *rest = args
+    if op in ('-h', '--help'):
+        print(USAGE)
+        sys.exit(0)
+    if op in ('me', 'discover'):
+        if rest:
+            usage(f'{op} takes no arguments')
+        return op, {}
+    if op == 'call':
+        if len(rest) not in (2, 3):
+            usage('call requires NODE METHOD [JSON]')
+        params = {'node': rest[0], 'method': rest[1], 'input': parse_json(rest[2]) if len(rest) == 3 else {}}
+        return 'call', params
+    usage(f'unknown command: {op}')
+
+
+def choose_socket(explicit):
+    if explicit:
+        return explicit
+    for path in SOCKETS:
+        if os.path.exists(path):
+            return path
+    return SOCKETS[0]
+
+
+def main(argv):
+    explicit = None
+    while argv and argv[0].startswith('--'):
+        if argv[0] == '--socket' and len(argv) > 1:
+            explicit, argv = argv[1], argv[2:]
+        elif argv[0] in ('-h', '--help'):
+            break
+        else:
+            usage(f'unknown option: {argv[0]}')
+    method, params = build_request(argv)
+    path = choose_socket(explicit)
+    try:
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn.connect(path)
+    except OSError:
+        sys.stderr.write('error: no connection to pappai\n')
+        return 1
+    with conn:
+        conn.sendall((json.dumps({'id': 1, 'method': method, 'params': params}) + '\n').encode())
+        buf = b''
+        while True:
+            chunk = conn.recv(65536)
+            if not chunk:
+                sys.stderr.write('error: the connection closed before a reply\n')
+                return 1
+            buf += chunk
+            while b'\n' in buf:
+                line, buf = buf.split(b'\n', 1)
+                message = json.loads(line)
+                if message.get('id') != 1:
+                    continue
+                if 'error' in message:
+                    sys.stderr.write(json.dumps(message['error'], ensure_ascii=False) + '\n')
+                    return 1
+                sys.stdout.write(json.dumps(message.get('result'), ensure_ascii=False) + '\n')
+                return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

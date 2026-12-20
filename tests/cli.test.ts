@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { listenAdminSocket } from '../src/admin-socket.ts';
+import { openDatabase } from '../src/db.ts';
+
+const skip = process.platform === 'win32';
+
+async function withSocket(fn: (path: string, dir: string) => Promise<void> | void) {
+  const dir = mkdtempSync(join(tmpdir(), 'pappai-cli-'));
+  const path = join(dir, 'admin', 'rpc.sock');
+  const server = await listenAdminSocket(path, {db: openDatabase(join(dir, 'pappai.sqlite'))});
+  try { await fn(path, dir); } finally { server.close(); }
+}
+
+const cli = (args: string[]) => new Promise<{status: number | null; stdout: string; stderr: string}>(resolve => {
+  // spawnSync would block the event loop that serves the socket, so run it asynchronously.
+  import('node:child_process').then(({execFile}) => execFile('python3', ['src/pappai', ...args], (err, stdout, stderr) =>
+    resolve({status: err ? (err as any).code : 0, stdout, stderr})));
+});
+
+test('me prints the identity', {skip}, () => withSocket(async path => {
+  const r = await cli(['--socket', path, 'me']);
+  assert.equal(r.status, 0);
+  assert.deepEqual(JSON.parse(r.stdout), {id: '~', type: 'workspace', name: 'Workspace'});
+  assert.equal(r.stdout.trim().split('\n').length, 1);
+}));
+
+test('call with input from a file', {skip}, () => withSocket(async (path, dir) => {
+  const file = join(dir, 'in.json');
+  writeFileSync(file, '{}');
+  const r = await cli(['--socket', path, 'call', '~', '$.node.get', '@' + file]);
+  assert.equal(r.status, 0);
+  assert.equal(JSON.parse(r.stdout).parentId, null);
+}));
+
+test('an error reply exits 1 with the error object on stderr', {skip}, () => withSocket(async path => {
+  const r = await cli(['--socket', path, 'call', 'nope', '$.node.get']);
+  assert.equal(r.status, 1);
+  assert.equal(JSON.parse(r.stderr).code, 'pappai.not_found');
+}));
+
+test('bad arguments exit 2', {skip}, () => withSocket(async path => {
+  assert.equal((await cli(['--socket', path, 'call', '~'])).status, 2);
+  assert.equal((await cli(['--socket', path, 'call', '~', '$.node.get', '{bad'])).status, 2);
+}));
+
+test('no connection exits 1', {skip}, async () => {
+  const r = spawnSync('python3', ['src/pappai', '--socket', '/nonexistent/rpc.sock', 'me'], {encoding: 'utf8'});
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /no connection to pappai/);
+});
