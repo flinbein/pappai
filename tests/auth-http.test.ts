@@ -38,6 +38,7 @@ test('a code registers a passkey and opens a session; sign out; sign in with the
   assert.match(reg.setCookie!, /SameSite=Strict/i);
   const s = await w.c.req('GET', '/api/auth/session');
   assert.deepEqual({id: s.body.account.id, users: s.body.account.users}, {id: w.account.id, users: [w.user]});
+  assert.deepEqual(s.body.leases, [], 'the session lists the leases its USERs hold');
   assert.equal((await w.c.req('POST', '/api/auth/logout', {})).status, 200);
   assert.equal((await w.c.req('GET', '/api/auth/session')).status, 401);
   const mailsBefore = w.mails.length;

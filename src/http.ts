@@ -1,5 +1,6 @@
 // The HTTP server: sign-in routes under /api/auth. Every state-changing request must come from the configured origin.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { heldLeases } from './account-ops.ts';
 import { accountView, getAccount } from './accounts.ts';
 import {
   authenticationOptions, createSession, elevate, endSession, registerPasskey, registrationOptions, requestCode, resolveWebIdentity, sessionCookieName, sessionOf, SESSION_TTL, verifyCode, verifyPasskey,
@@ -99,7 +100,7 @@ export const AUTH_ROUTES: Record<string, Route> = {
   'POST /api/auth/passkey/login': async (ctx, req, res, body) => openSession(ctx, req, res, await verifyPasskey(ctx, body.challengeId, body.response)),
   'GET /api/auth/session': (ctx, req, res) => {
     const s = signedIn(ctx, req);
-    send(res, 200, {account: accountView(ctx, getAccount(ctx, s.account)!)});
+    send(res, 200, {account: accountView(ctx, getAccount(ctx, s.account)!), leases: heldLeases(ctx, s.account)});
   },
   // Owner elevation for one tab: a fresh passkey confirmation gives a token the tab sends as X-Pappai-Elevation.
   'POST /api/auth/elevate/options': async (ctx, req, res) => {

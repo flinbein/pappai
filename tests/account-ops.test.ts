@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { heldLeases } from '../src/account-ops.ts';
 import { createAccount } from '../src/accounts.ts';
 import { createSession, sha256 } from '../src/auth.ts';
 import { Connection } from '../src/connection.ts';
@@ -85,4 +86,6 @@ test('account.leases lists the leases held by the account\'s USERs, inactive one
   assert.equal((byId.get(fromApp) as any).reason, 'lessorStopped');
   assert.equal(byId.has(forBob), false, 'a lease Ana lends to someone else is not hers to use');
   assert.equal((await w.web()('account.leases')).error.code, 'pappai.permission_denied');
+  // The session route lists the same leases, for a tab acting through a lease or without an identity.
+  assert.deepEqual(heldLeases(w.ctx, w.ana.id), leases);
 });

@@ -3,8 +3,31 @@
 import { accountView, normalizeEmail, requireAccount, setEmail } from './accounts.ts';
 import { authenticationOptions, registerPasskey, registrationOptions, requestCode, unauthorized, verifyCode, verifyPasskey } from './auth.ts';
 import type { Connection, Op } from './connection.ts';
+import type { Context } from './context.ts';
 import { mailer } from './mail.ts';
 import { PappaiError } from './protocol.ts';
+
+// The leases the account's USERs hold, inactive ones with a reason: account.leases and GET /api/auth/session (a tab that
+// acts through a lease, or has lost its identity, still lists them in its switcher).
+export function heldLeases(ctx: Context, account: string) {
+  const users = new Set((ctx.db.prepare("SELECT id FROM nodes WHERE type = 'user' AND account = ?").all(account) as {id: string}[]).map(r => r.id));
+  const rows = ctx.db.prepare("SELECT n.id FROM nodes n JOIN leases l ON l.node_id = n.id WHERE n.type = 'lease' ORDER BY n.created_at").all() as {id: string}[];
+  const leases = [];
+  for (const {id} of rows) {
+    const row = ctx.leases.get(id);
+    const holder = row?.holders.find(h => users.has(h.node))?.node;
+    if (!row || !holder || row.setup || row.ephemeral) continue;
+    const lease = ctx.tree.get(id)!, lessor = ctx.tree.get(row.lessor);
+    let reason: string | undefined;
+    try { ctx.leases.check(id); } catch {
+      // An expired lease is revoked by the check and is gone.
+      if (!ctx.leases.get(id)) continue;
+      reason = row.suspended ? 'suspended' : lessor?.type === 'app' ? 'lessorStopped' : 'lessorUnavailable';
+    }
+    leases.push({id, name: lease.name, lessor: row.lessor, lessorName: lessor?.name ?? null, holder, active: !reason, ...(reason ? {reason} : {})});
+  }
+  return leases;
+}
 
 const object = (params: unknown): Record<string, any> => {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) throw new PappaiError('pappai.invalid_input', 'Parameters must be an object');
@@ -71,28 +94,9 @@ export const ACCOUNT_OPS: [string, Op][] = [
     const account = accountOf(conn);
     return requestCode(conn.ctx, normalizeEmail(object(p).email), {purpose: 'email', account});
   }],
-  // The leases one of the account's USERs holds, for the identity switcher: inactive ones with a reason. Listed whatever
-  // the tab's identity can see, because each USER may use its own leases.
-  ['account.leases', (_p, conn) => {
-    const account = accountOf(conn);
-    const users = new Set((conn.ctx.db.prepare("SELECT id FROM nodes WHERE type = 'user' AND account = ?").all(account) as {id: string}[]).map(r => r.id));
-    const rows = conn.ctx.db.prepare("SELECT n.id FROM nodes n JOIN leases l ON l.node_id = n.id WHERE n.type = 'lease' ORDER BY n.created_at").all() as {id: string}[];
-    const leases = [];
-    for (const {id} of rows) {
-      const row = conn.ctx.leases.get(id);
-      const holder = row?.holders.find(h => users.has(h.node))?.node;
-      if (!row || !holder || row.setup || row.ephemeral) continue;
-      const lease = conn.ctx.tree.get(id)!, lessor = conn.ctx.tree.get(row.lessor);
-      let reason: string | undefined;
-      try { conn.ctx.leases.check(id); } catch {
-        // An expired lease is revoked by the check and is gone.
-        if (!conn.ctx.leases.get(id)) continue;
-        reason = row.suspended ? 'suspended' : lessor?.type === 'app' ? 'lessorStopped' : 'lessorUnavailable';
-      }
-      leases.push({id, name: lease.name, lessor: row.lessor, lessorName: lessor?.name ?? null, holder, active: !reason, ...(reason ? {reason} : {})});
-    }
-    return {leases};
-  }],
+  // The leases one of the account's USERs holds, for the identity switcher. Listed whatever the tab's identity can
+  // see, because each USER may use its own leases.
+  ['account.leases', (_p, conn) => ({leases: heldLeases(conn.ctx, accountOf(conn))})],
   ['account.email.confirm', async (p, conn) => {
     const account = accountOf(conn);
     const {email, code} = object(p);
