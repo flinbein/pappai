@@ -144,7 +144,8 @@ export function createSession(ctx: Context, account: string, agent?: string): st
 }
 
 // The session of a cookie header, extending its idle time.
-export function sessionOf(ctx: Context, cookieHeader: string | undefined): {hash: string; account: string} | undefined {
+// touch: false checks without counting as activity (background checks must not keep a session alive).
+export function sessionOf(ctx: Context, cookieHeader: string | undefined, touch = true): {hash: string; account: string} | undefined {
   const t = /(?:^|;\s*)pappai_session=([^;]+)/.exec(cookieHeader ?? '')?.[1];
   if (!t) return undefined;
   const hash = sha256(t);
@@ -154,7 +155,7 @@ export function sessionOf(ctx: Context, cookieHeader: string | undefined): {hash
     if (row) ctx.db.prepare('DELETE FROM sessions WHERE hash = ?').run(hash);
     return undefined;
   }
-  ctx.db.prepare('UPDATE sessions SET idle_until = ? WHERE hash = ?').run(Math.min(row.expires, now + SESSION_IDLE), hash);
+  if (touch) ctx.db.prepare('UPDATE sessions SET idle_until = ? WHERE hash = ?').run(Math.min(row.expires, now + SESSION_IDLE), hash);
   return {hash, account: row.account_id};
 }
 
@@ -173,19 +174,20 @@ export function elevate(ctx: Context, sessionHash: string): {elevation: string; 
   return {elevation: t, idleUntil};
 }
 
-function elevated(ctx: Context, sessionHash: string, elevation: string | undefined): boolean {
+function elevated(ctx: Context, sessionHash: string, elevation: string | undefined, touch = true): boolean {
   if (!elevation) return false;
   const hash = sha256(elevation);
   const row = ctx.db.prepare('SELECT idle_until FROM elevations WHERE hash = ? AND session_hash = ?').get(hash, sessionHash) as {idle_until: number} | undefined;
   if (!row || row.idle_until < Date.now()) { ctx.db.prepare('DELETE FROM elevations WHERE hash = ?').run(hash); return false; }
-  ctx.db.prepare('UPDATE elevations SET idle_until = ? WHERE hash = ?').run(Date.now() + ELEVATION_IDLE, hash);
+  if (touch) ctx.db.prepare('UPDATE elevations SET idle_until = ? WHERE hash = ?').run(Date.now() + ELEVATION_IDLE, hash);
   return true;
 }
 
 // The identity of a web connection or request: checked on every connection and every request.
 // `as` is one of the account's USER nodes, a LEASE held by one of them, or (for an elevated owner) `~`.
-export function resolveWebIdentity(ctx: Context, req: {cookie?: string; as?: string | null; elevation?: string}): import('./connection.ts').Identity {
-  const session = sessionOf(ctx, req.cookie);
+export function resolveWebIdentity(ctx: Context, req: {cookie?: string; as?: string | null; elevation?: string}, opts: {touch?: boolean} = {}): import('./connection.ts').Identity {
+  const touch = opts.touch !== false;
+  const session = sessionOf(ctx, req.cookie, touch);
   if (!session) throw new PappaiError('pappai.invalid_request', 'Not signed in');
   const denied = () => new PappaiError('pappai.permission_denied', 'This identity is not available to your account');
   const as = req.as ?? '';
@@ -193,7 +195,7 @@ export function resolveWebIdentity(ctx: Context, req: {cookie?: string; as?: str
   const account = getAccount(ctx, session.account);
   if (!account) throw new PappaiError('pappai.invalid_request', 'Not signed in');
   if (as === '~') {
-    if (!account.owner || !elevated(ctx, session.hash, req.elevation)) throw denied();
+    if (!account.owner || !elevated(ctx, session.hash, req.elevation, touch)) throw denied();
     return {nodeId: '~', owner: true, ...base};
   }
   const node = ctx.tree.get(as);

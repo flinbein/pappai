@@ -38,11 +38,12 @@ export function attachWebSockets(server: Server, ctx: Context, routes: Record<st
 }
 
 // Re-resolves the identity of the request; false when it is no longer available.
-function stillValid(ctx: Context, req: IncomingMessage, identity: Identity): boolean {
+// touch: false for the background timer, so that an idle tab's elevation and session still lapse.
+function stillValid(ctx: Context, req: IncomingMessage, identity: Identity, touch = true): boolean {
   const url = new URL(req.url ?? '/', 'http://x');
   try {
     const now = resolveWebIdentity(ctx, {cookie: req.headers.cookie, as: url.searchParams.get('as'),
-      elevation: (req.headers['x-pappai-elevation'] as string | undefined) ?? url.searchParams.get('elevation') ?? undefined});
+      elevation: (req.headers['x-pappai-elevation'] as string | undefined) ?? url.searchParams.get('elevation') ?? undefined}, {touch});
     return now.nodeId === identity.nodeId && now.owner === identity.owner;
   } catch { return false; }
 }
@@ -51,7 +52,7 @@ export function serveWeb(ctx: Context, req: IncomingMessage, ws: WebSocket, iden
   let conn: Connection | undefined;
   // The identity is re-checked on a timer too, so a socket that only listens (or carries a stream) closes after logout.
   const timer = setInterval(() => {
-    if (stillValid(ctx, req, identity)) return;
+    if (stillValid(ctx, req, identity, false)) return;
     ws.close(1008, 'Identity no longer valid');
     conn?.close();
   }, ctx.webCheckMs ?? 5000);
@@ -95,7 +96,7 @@ export function serveTerminal(ctx: Context, req: IncomingMessage, ws: WebSocket,
   const abort = new AbortController();
   // A terminal ends when its identity is no longer valid: logout, an account in error, a lapsed elevation.
   const timer = setInterval(() => {
-    if (stillValid(ctx, req, identity)) return;
+    if (stillValid(ctx, req, identity, false)) return;
     abort.abort();
     finish({error: {code: 'pappai.permission_denied', message: 'The session or identity is no longer valid'}});
   }, ctx.webCheckMs ?? 5000);
