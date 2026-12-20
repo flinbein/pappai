@@ -48,6 +48,13 @@ const migrations: string[] = [
   ALTER TABLE nodes ADD COLUMN manifest TEXT;
   ALTER TABLE nodes ADD COLUMN manifest_version INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE nodes ADD COLUMN contract TEXT NOT NULL DEFAULT '{}';`,
+  `CREATE TABLE secrets (
+    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (node_id, key)
+  );`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

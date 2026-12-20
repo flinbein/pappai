@@ -7,6 +7,7 @@ import { PappaiError } from './protocol.ts';
 import { computeEnv, validateEnv } from './env.ts';
 import { validateFiles } from './files-format.ts';
 import { contractOf, validateManifest } from './manifest.ts';
+import { listSecrets, setSecret } from './secrets.ts';
 import { filesState } from './files-state.ts';
 import { computeKeys } from './keys.ts';
 import { validateRules } from './rules.ts';
@@ -167,6 +168,13 @@ export const SYSTEM_METHODS: Record<string, Method> = {
       conn.ctx.bus.emit(node, '$.app.contract.changed', {});
       conn.ctx.apps?.reconfigured(node);
       return {version: v};
+    }},
+  '$.secrets.list': {readOnly: true, types: ['app'], schema: obj(), handler: (conn, node) => ({secrets: listSecrets(conn.ctx.db, node)})},
+  '$.secrets.set': {readOnly: false, types: ['app'], schema: obj({key: {type: 'string'}, value: {type: ['string', 'null']}}, ['key', 'value']),
+    handler: (conn, node, {key, value}) => {
+      setSecret(conn.ctx.db, node, key, value);
+      conn.ctx.bus.emit(node, '$.secrets.changed', {key});
+      return {restartRequired: conn.ctx.apps?.usesSecret?.(node, key) ?? false};
     }},
   '$.env.get': {readOnly: true, types: FILE_NODES, schema: obj(), handler: (conn, node) => conn.ctx.tree.env(node)},
   '$.env.set': {readOnly: false, types: FILE_NODES, schema: obj({env: {}, baseVersion: version}, ['env']),
