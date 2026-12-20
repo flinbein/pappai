@@ -309,7 +309,7 @@ async function setup() {
   const configFile = path.join(TMP, 'pappai.json');
   writeFileSync(configFile, JSON.stringify(config, null, 2));
   docker('run', '-d', '--name', RUN, '-p', `127.0.0.1:${port}:8080`, '--add-host', 'host.docker.internal:host-gateway',
-    '--cap-add', 'SYS_ADMIN', '--security-opt', 'seccomp=unconfined', '--security-opt', 'apparmor=unconfined', '--cgroupns=private',
+    '--cap-add', 'SYS_ADMIN', '--security-opt', 'seccomp=unconfined', '--security-opt', 'apparmor=unconfined', '--security-opt', 'systempaths=unconfined', '--cgroupns=private',
     '-v', `${configFile}:/run/secrets/pappai:ro`, '-v', `${path.resolve(dist)}:/opt/pappai-web:ro`, RUN);
   await until(async () => (await fetch(`${ORIGIN}/api/auth/session`, {signal: AbortSignal.timeout(2000)})).status === 401,
     'the controller answers', 60_000).catch(e => { throw new Error(`${e.message}\n${docker('logs', '--tail', '40', RUN)}`); });

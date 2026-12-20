@@ -11,6 +11,8 @@ services:
       - seccomp=unconfined
       # bubblewrap mounts inside the container; Docker's default AppArmor profile forbids mount.
       - apparmor=unconfined
+      # Docker's masks over /proc make the kernel refuse the /proc each sandbox mounts.
+      - systempaths=unconfined
     # The controller moves its own processes into a cgroup it manages; it needs a private cgroup namespace.
     cgroup: private
     volumes:

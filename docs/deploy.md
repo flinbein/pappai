@@ -13,6 +13,7 @@ The controller runs in one container. It reads one configuration file, stores it
 | `cap_add: [SYS_ADMIN]` | bubblewrap creates namespaces and mounts as root, and the controller remounts `/sys/fs/cgroup` read-write to manage limits. The container does not need `--privileged` |
 | `security_opt: [seccomp=unconfined]` | Docker's default seccomp profile refuses system calls bubblewrap needs. Sandboxes get their own seccomp filter that blocks new user namespaces |
 | `security_opt: [apparmor=unconfined]` | On hosts with AppArmor (Ubuntu, Debian), Docker's default profile denies `mount`, so sandboxes cannot start |
+| `security_opt: [systempaths=unconfined]` | Docker masks parts of `/proc` with read-only mounts; the kernel then refuses the fresh `/proc` each sandbox mounts (`bwrap: Can't mount proc on /proc: Operation not permitted`). Docker Desktop may not need it |
 | `cgroup: private` | A host with cgroup v2, and a private cgroup namespace (Docker's default on cgroup v2). At start the controller moves every process of the cgroup root it sees into `pappai-init`, which must be the container's own root, never the host's |
 
 Without cgroup v2 access the controller starts with a warning and resource limits disabled. Sandboxes keep uid 0 inside their own user namespace with every capability dropped.
@@ -72,7 +73,7 @@ services:
     ports: ["127.0.0.1:3000:8080"]
     secrets: [pappai]
     cap_add: [SYS_ADMIN]
-    security_opt: [seccomp=unconfined, apparmor=unconfined]
+    security_opt: [seccomp=unconfined, apparmor=unconfined, systempaths=unconfined]
     cgroup: private
     volumes:
       - platform:/var/lib/pappai
