@@ -152,10 +152,10 @@ function decide(snap: Snapshot, node: string, r: Receipt): {mode: Mode | null; r
   return {mode: null, rule: null};
 }
 
-export function accessOf(keys: NodeKeys, path: string): {mode: Mode | 'none'; sources: {origin: string; key: string; via?: string}[]; masked: boolean} {
+export function accessOf(keys: NodeKeys, path: string): {mode: Mode | 'none'; sources: {origin: string; key: string; root: string}[]; masked: boolean} {
   const flat = keys.opened.flatMap(o => o.grants.map(g => ({g, o})));
   const {mode, grants} = modeAt(flat.map(f => f.g), path);
-  const sources = [...new Map(grants.map(i => flat[i].o).map(o => [idOf(o), {origin: o.origin, key: o.key}])).values()];
+  const sources = [...new Map(grants.map(i => flat[i].o).map(o => [idOf(o), {origin: o.origin, key: o.key, root: o.root}])).values()];
   const masked = mode === 'none' && flat.some(({g}) => covers(g.path, path) && g.exclude.some(x => covers(x, path)));
   return {mode, sources, masked};
 }

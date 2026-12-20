@@ -109,7 +109,8 @@ export class LeasesRuntime {
   }
 
   // $.new.lease on LESSOR/+.
-  create(conn: Connection, lessor: string, input: any, opts: {ephemeral?: boolean} = {}): {id: string} {
+  // opts.ephemeral: a lease for the duration of one call, hidden from the tree; with files only it needs no lend permit.
+  create(conn: Connection, lessor: string, input: any, opts: {ephemeral?: boolean; noPermit?: boolean} = {}): {id: string} {
     const lessorNode = this.ctx.tree.get(lessor)!;
     const rpc: Rules = input.rpc === undefined ? [] : input.rpc === true ? null : validateRules(input.rpc);
     const tmp = input.files === true;
@@ -127,7 +128,7 @@ export class LeasesRuntime {
       const n = snap.nodes.get(h);
       if (!n) throw new PappaiError('pappai.not_found', `No node ${h}`);
       if (n.type !== 'app' && n.type !== 'user') throw invalid('Holders are apps and users', '/to');
-      if (!conn.identity.owner && authorize(snap, lessor, {type: 'lease', node: h, data: input}, {isReadOnly: noReadOnly}) !== 'allowed')
+      if (!conn.identity.owner && !opts.noPermit && authorize(snap, lessor, {type: 'lease', node: h, data: input}, {isReadOnly: noReadOnly}) !== 'allowed')
         throw denied(`The lessor may not lend to ${h}`);
     }
     const node = this.ctx.tree.create(lessor, 'lease', {name: input.name, icon: input.icon, description: input.description, permissions: rpc, files});

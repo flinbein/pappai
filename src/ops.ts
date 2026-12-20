@@ -125,7 +125,7 @@ const as: Op = (params, conn) => {
 };
 
 const call: Op = async (params, conn) => {
-  const {node, method, input, streamKey, streams = []} = object(params);
+  const {node, method, input, streamKey, streams = [], lease: lend} = object(params);
   if (typeof node !== 'string' || typeof method !== 'string') throw new PappaiError('pappai.invalid_input', 'call requires string node and method');
   if (method.startsWith('$.')) return callSystem(conn, node, method, input ?? {});
   const target = conn.ctx.tree.get(node);
@@ -134,22 +134,47 @@ const call: Op = async (params, conn) => {
   if (authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method, data}, {owner: conn.identity.owner, isReadOnly}) !== 'allowed')
     throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
   if (!Array.isArray(streams) || !streams.every(c => c === 'stdin' || c === 'stdout')) throw new PappaiError('pappai.invalid_input', 'streams lists stdin and stdout');
+  // A lease for this call: an existing lease of the caller lent to the target, or an ephemeral one that lives with
+  // the call. Files alone need only the right to call; rpc needs the lend permit.
+  let callLease: string | null = null;
+  let ephemeral: string | undefined;
+  if (lend !== undefined) {
+    if (conn.identity.lease) throw new PappaiError('pappai.permission_denied', 'A connection through a lease cannot lend');
+    const lessor = conn.identity.nodeId;
+    const kind = conn.ctx.tree.get(lessor)?.type;
+    if (kind !== 'app' && kind !== 'user') throw new PappaiError('pappai.invalid_input', 'Only an app or a user can lend for a call');
+    if (typeof lend === 'string') {
+      const row = conn.ctx.leases.get(lend);
+      if (!row || row.lessor !== lessor || !row.holders.some(h => h.node === node)) throw new PappaiError('pappai.permission_denied', 'Not your lease for this app');
+      callLease = lend;
+    } else {
+      const spec = object(lend);
+      for (const k of Object.keys(spec)) if (!['rpc', 'files', 'exec'].includes(k)) throw new PappaiError('pappai.invalid_input', `Unknown lease field: ${k}`);
+      const withRpc = spec.rpc !== undefined && !(Array.isArray(spec.rpc) && spec.rpc.length === 0);
+      ephemeral = conn.ctx.leases.create(conn, lessor, {name: `call ${method}`, to: [node], ...spec}, {ephemeral: true, noPermit: !withRpc}).id;
+      callLease = ephemeral;
+    }
+  }
   const requestId = conn.currentRequestId;
   const abort = new AbortController();
   conn.onCancel(requestId, () => abort.abort(new PappaiError('pappai.cancelled', 'The call was cancelled')));
   conn.onClose(() => abort.abort(new PappaiError('pappai.cancelled', 'The connection closed')));
+  try {
   const sockets = streams.length
     ? await conn.ctx.streams.expect(streamKey as string, conn.identity.nodeId, streams as string[], conn.ctx.streamTimeoutMs ?? 10_000)
     : new Map();
   try {
     const lease = conn.identity.lease;
-    const result = await conn.ctx.apps.call(node, method, data, {from: lease ? lease.lessor : conn.identity.nodeId, lease: lease?.id ?? null, holder: lease?.holder ?? null, signal: abort.signal,
+    const result = await conn.ctx.apps.call(node, method, data, {from: lease ? lease.lessor : conn.identity.nodeId, lease: lease?.id ?? callLease, holder: lease?.holder ?? null, signal: abort.signal,
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout')}});
     const out = sockets.get('stdout');
     if (out) await new Promise(r => { out.end(); out.once('close', r); setTimeout(r, 2000); });
     return result;
   } finally {
     for (const s of sockets.values()) s.destroy();
+  }
+  } finally {
+    if (ephemeral) conn.ctx.leases.revoke(ephemeral, 'callEnded');
   }
 };
 

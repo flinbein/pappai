@@ -13,7 +13,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai discover [--description]
   pappai help NODE
   pappai checkPermissions JSON|@FILE
-  pappai call NODE METHOD [JSON|@FILE] [--stdin|--no-stdin] [--stdout|--no-stdout] [--result FILE]
+  pappai call NODE METHOD [JSON|@FILE] [--read PATH]... [--write PATH]... [--lease JSON|ID] [--stdin|--no-stdin] [--stdout|--no-stdout] [--result FILE]
   pappai subscribe [NODE [PATTERN]]
   pappai publish EVENT [JSON] [--to SELECTOR]
   pappai secret list | secret set KEY [VALUE|-] [--delete]   (inside a handler process)
@@ -121,6 +121,11 @@ def build_request(args):
                 flags[a[5:]] = False
             elif a == '--result':
                 flags['result'] = next(it, None) or usage('--result requires FILE')
+            elif a in ('--read', '--write'):
+                path = next(it, None) or usage(f'{a} requires PATH')
+                flags.setdefault('lend', []).append((os.path.abspath(path), 'R' if a == '--read' else 'RW'))
+            elif a == '--lease':
+                flags['lease'] = next(it, None) or usage('--lease requires JSON or ID')
             else:
                 positional.append(a)
         if len(positional) not in (2, 3):
@@ -201,12 +206,14 @@ def build_run(rest):
     return params
 
 
-def pump(source, sink, close_sink=None):
+def pump(source, sink, close_sink=None, counter=None):
     try:
         while True:
             data = source.read(65536) if hasattr(source, 'read') else source.recv(65536)
             if not data:
                 break
+            if counter is not None:
+                counter[0] += len(data)
             if hasattr(sink, 'sendall'):
                 sink.sendall(data)
             else:
@@ -258,6 +265,40 @@ def run_process(path, identity, params):
     return 128 + signals.get(result.get('signal'), 1)
 
 
+def lend_for_call(conn, reader, flags):
+    """The lease of a call: --lease JSON or ID, plus --read/--write paths as keys of an ephemeral lease."""
+    raw = flags.get('lease')
+    lease = None
+    if raw is not None:
+        try:
+            lease = json.loads(raw)
+        except ValueError:
+            lease = raw
+    lends = flags.get('lend', [])
+    if not lends:
+        return lease
+    if isinstance(lease, str):
+        usage('--read and --write cannot be combined with a lease ID')
+    lease = dict(lease or {})
+    files = lease.setdefault('files', {'open': []})
+    keys = files.setdefault('keys', {})
+    for i, (path, access) in enumerate(lends):
+        name = f'cli{i}'
+        if path.startswith('/tmp/'):
+            keys[name] = {'path': path, 'access': access}
+            continue
+        send(conn, {'id': 3 + i, 'method': 'files.access', 'params': {'path': path}})
+        reply = reader.wait(3 + i)
+        if reply is None or 'error' in reply:
+            return reply or {'error': {'code': 'pappai.failed', 'message': 'No reply'}}
+        sources = reply['result'].get('sources') or []
+        if not sources:
+            return {'error': {'code': 'pappai.permission_denied', 'message': f'No access to {path}'}}
+        src = sources[0]
+        rel = '' if path == src['root'] else (path[len(src['root']):] if src['root'] != '/' else path)
+        keys[name] = {'origin': src['origin'], 'key': src['key'], 'path': rel, 'access': access}
+    return lease
+
 def call_with_streams(path, identity, params, flags):
     """Calls a method, connecting the streams it declares (required always, optional when redirected)."""
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -268,6 +309,11 @@ def call_with_streams(path, identity, params, flags):
         reply = reader.wait(0)
         if reply is None or 'error' in reply:
             return report(reply)
+    lease = lend_for_call(conn, reader, flags)
+    if isinstance(lease, dict) and 'error' in lease:
+        return report(lease)
+    if lease is not None:
+        params = dict(params, lease=lease)
     send(conn, {'id': 2, 'method': 'help', 'params': {'node': params['node']}})
     info = reader.wait(2)
     declared = {}
@@ -291,6 +337,7 @@ def call_with_streams(path, identity, params, flags):
     key = uuid.uuid4().hex + uuid.uuid4().hex
     send(conn, {'id': 1, 'method': 'call', 'params': dict(params, streamKey=key, streams=streams)})
     threads = []
+    streamed = [0]
     for name in streams:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.connect(path)
@@ -298,14 +345,15 @@ def call_with_streams(path, identity, params, flags):
         if name == 'stdin':
             threads.append(threading.Thread(target=pump, args=(sys.stdin.buffer, s, lambda s=s: s.shutdown(socket.SHUT_WR)), daemon=True))
         else:
-            threads.append(threading.Thread(target=pump, args=(s, sys.stdout.buffer)))
+            threads.append(threading.Thread(target=pump, args=(s, sys.stdout.buffer, None, streamed)))
     for t in threads:
         t.start()
     reply = reader.wait(1)
     for t in threads:
         if not t.daemon:
             t.join(timeout=5)
-    return finish_call(reply, flags, printed='stdout' in streams)
+    # The result is printed unless the method wrote to stdout (then it goes only to --result).
+    return finish_call(reply, flags, printed=streamed[0] > 0)
 
 
 def finish_call(reply, flags, printed):

@@ -26,6 +26,8 @@ pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM 
 - `--forward` makes a unix socket, file or directory from the caller's view available at `DST`. The caller needs read access to it, or write access for `rw`. A path under `/tmp` refers to the caller's private `/tmp`. The path cannot contain a symbolic link.
 - `--env` sets an environment variable. Names starting with `PAPPAI_` are reserved.
 
+Through a [lease](leases.md), `run` needs the lease's `exec`, and the process gets the lease's keys and `/tmp`.
+
 Closing the connection stops the process: SIGTERM, then SIGKILL after 10 seconds. A process whose connection closed before it started is not started.
 
 Over the protocol, `run` takes `{argv, cwd?, env?, rpc?, forward?, streamKey, streams}`. For each channel listed in `streams` (`stdin`, `stdout`, `stderr`) the client opens another connection to the same socket and sends `{"stream": {"key": STREAM_KEY, "channel": NAME}}` as its first line, followed by raw bytes. The process starts once all listed streams are connected, or the request fails with `pappai.timeout` after 10 seconds. The reply `{exitCode, signal, reason?}` arrives when the process exits.
