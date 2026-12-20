@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import WebSocket from 'ws';
 import { createAccount } from '../src/accounts.ts';
-import { createSession, endSession, sha256 } from '../src/auth.ts';
+import { createSession, elevate, endSession, sha256 } from '../src/auth.ts';
 import { createHttpServer } from '../src/http.ts';
 import { attachWebSockets } from '../src/web-socket.ts';
 import { appWorld } from './apps-helpers.ts';
@@ -75,4 +75,17 @@ test('a socket whose first message is a stream header carries raw bytes', async 
   sockets.get('stdout')!.write('bytes');
   assert.equal(await got, 'bytes');
   c.ws.close();
+});
+
+test('an elevated owner opens the web socket with elevation= in the URL (browsers cannot set headers on upgrades)', async t => {
+  const w = await world(t);
+  w.ctx.db.prepare('UPDATE accounts SET owner = 1 WHERE id = ?').run(w.ana.id);
+  const {elevation} = elevate(w.ctx, sha256(w.token));
+  const c = w.open(`~&elevation=${encodeURIComponent(elevation)}`);
+  assert.equal(await c.opened, true, `refused with ${c.status}`);
+  assert.equal((await c.req('me')).result.id, '~');
+  c.ws.close();
+  const without = w.open('~');
+  assert.equal(await without.opened, false);
+  assert.equal(without.status, 403);
 });

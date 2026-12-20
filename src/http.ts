@@ -128,9 +128,10 @@ export const AUTH_ROUTES: Record<string, Route> = {
 
 export function webIdentity(ctx: Context, req: IncomingMessage) {
   const url = new URL(req.url ?? '/', 'http://x');
-  // The elevation token travels in the X-Pappai-Elevation header. Only downloads, which a browser starts without custom
-  // headers, may carry it as ?elevation= (a URL lands in history and logs); web socket upgrades are handled elsewhere.
-  const inQuery = req.method === 'GET' && (url.pathname.startsWith('/api/files/') || url.pathname === '/api/files-zip');
+  // The elevation token travels in the X-Pappai-Elevation header. Only requests a browser starts without custom headers
+  // may carry it as ?elevation= (a URL lands in history and logs): downloads and web socket upgrades.
+  const inQuery = req.method === 'GET' && (url.pathname.startsWith('/api/files/') || url.pathname === '/api/files-zip'
+    || (req.headers.upgrade?.toLowerCase() === 'websocket' && url.pathname.startsWith('/api/ws/')));
   const elevation = (req.headers['x-pappai-elevation'] as string | undefined) ?? (inQuery ? url.searchParams.get('elevation') ?? undefined : undefined);
   try {
     return resolveWebIdentity(ctx, {cookie: req.headers.cookie, as: url.searchParams.get('as'), elevation});
