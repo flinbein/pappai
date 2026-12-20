@@ -53,3 +53,16 @@ test('starts, answers on the administrator socket and stops on SIGTERM', {skip},
 });
 
 function dir0() { return mkdtempSync(join(tmpdir(), 'pappai-data-')); }
+
+test('a port in use is a clear error, not a stack', {skip}, async () => {
+  const busy = (await import('node:net')).createServer();
+  await new Promise<void>(r => busy.listen(0, '127.0.0.1', () => r()));
+  const port = (busy.address() as {port: number}).port;
+  const {dir, file} = configFile({origin: 'http://localhost:3000', listen: {host: '127.0.0.1', port}, paths: {data: join(dir0(), 'data'), sockets: '/tmp/s', tmp: '/tmp/t'}});
+  const r = run(['--config', file, '--admin-socket', join(dir, 'admin', 'rpc.sock')]);
+  const code = await r.exit;
+  busy.close();
+  assert.equal(code, 1);
+  assert.match(r.stderr(), new RegExp(`error: 127\.0\.0\.1:${port} is already in use`));
+  assert.ok(!r.stderr().includes('    at '));
+});

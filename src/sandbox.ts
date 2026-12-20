@@ -1,14 +1,18 @@
 // Bubblewrap sandboxes built from a node's mount plan. Every path is checked on the host before launch;
 // a failed check is a launch error, never a launch without the sandbox.
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Mount } from './mount-plan.ts';
 import { PappaiError } from './protocol.ts';
 
 export type SandboxSpec = {
-  node: string; plan: Mount[]; tmp: string; network: boolean; cwd: string; env: Record<string, string>;
-  socket?: string; forward?: {src: string; dst: string; mode: 'ro' | 'rw'}[];
+  node: string; plan: Mount[];
+  tmp: string | {size?: number};   // a host directory bound as /tmp, or a fresh tmpfs of that size
+  network: boolean; cwd: string; env: Record<string, string>;
+  // fd: the forward is bound from this descriptor of the sandbox process (see pinPath), not by its path.
+  socket?: string; forward?: {src: string; dst: string; mode: 'ro' | 'rw'; fd?: number}[];
+  masks?: {path: string; file: boolean}[];   // sandbox paths hidden after the forwards: an empty tmpfs, or /dev/null over a file
   httpDir?: string;   // a host directory mounted as /run/pappai, where an HTTP handler creates http.sock
   seccompFd?: number; // a descriptor of the child that carries userNamespaceFilter()
 };
@@ -65,6 +69,21 @@ export function checkForwardSource(path: string): void {
   if (real !== path) throw new PappaiError('pappai.permission_denied', `A forwarded path cannot contain symbolic links: ${path}`);
 }
 
+// Opens a checked host path so that bubblewrap binds the very inode that was checked: the last component is opened
+// without following a link, and the kernel's name for the descriptor must be the path itself, so no component was a
+// symbolic link at that moment. Renaming or replacing anything afterwards no longer changes what gets bound.
+export function pinPath(path: string): number {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { throw failed('unsafe_path', path); }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() && !stat.isDirectory()) throw failed('unsafe_path', path);
+    const name = process.platform === 'linux' ? readlinkSync(`/proc/self/fd/${fd}`) : realpathSync(path);
+    if (name !== path) throw failed('unsafe_path', path);
+    return fd;
+  } catch (e) { closeSync(fd); throw e; }
+}
+
 // The node's private /tmp on the host. With a size, it is a tmpfs of that size so that a node cannot fill the data volume.
 export function privateTmp(root: string, node: string, size?: number): string {
   if (!/^[A-Za-z0-9_-]+$/.test(node) && node !== '~') throw new PappaiError('pappai.invalid_input', 'Invalid node ID');
@@ -87,7 +106,9 @@ export function bwrapArgs(spec: SandboxSpec): string[] {
   const args = ['--unshare-all', '--unshare-user', '--die-with-parent', '--new-session', '--cap-drop', 'ALL'];
   if (spec.network) args.push('--share-net');
   for (const p of SYSTEM) if (existsSync(p)) args.push('--ro-bind', p, p);
-  args.push('--proc', '/proc', '--dev', '/dev', '--bind', spec.tmp, '/tmp');
+  args.push('--proc', '/proc', '--dev', '/dev');
+  if (typeof spec.tmp === 'string') args.push('--bind', spec.tmp, '/tmp');
+  else args.push(...(spec.tmp.size ? ['--size', String(spec.tmp.size)] : []), '--tmpfs', '/tmp');
   const mounted = new Set<string>();
   for (const m of spec.plan) {
     if (m.type === 'tmpfs') {
@@ -108,7 +129,11 @@ export function bwrapArgs(spec: SandboxSpec): string[] {
   }
   if (spec.httpDir) args.push('--bind', spec.httpDir, '/run/pappai');
   if (spec.socket) args.push('--bind', spec.socket, '/run/pappai/rpc.sock');
-  for (const f of spec.forward ?? []) args.push(f.mode === 'rw' ? '--bind' : '--ro-bind', f.src, f.dst);
+  for (const f of spec.forward ?? []) {
+    if (f.fd !== undefined) args.push(f.mode === 'rw' ? '--bind-fd' : '--ro-bind-fd', String(f.fd), f.dst);
+    else args.push(f.mode === 'rw' ? '--bind' : '--ro-bind', f.src, f.dst);
+  }
+  for (const m of spec.masks ?? []) args.push(...(m.file ? ['--ro-bind', '/dev/null', m.path] : ['--tmpfs', m.path]));
   // The environment is not passed as arguments (they are visible in /proc/*/cmdline): bwrap passes its own
   // environment to the sandboxed process, and the launcher gives bwrap exactly sandboxEnv(spec).
   if (spec.seccompFd !== undefined) args.push('--seccomp', String(spec.seccompFd));

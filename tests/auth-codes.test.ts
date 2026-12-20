@@ -22,12 +22,12 @@ test('the same answer for known and unknown addresses; mail only to the known on
   assert.equal(await fails(verifyCode(w.ctx, 'ana@example.test', w.codeOf())), 'pappai.permission_denied', 'a code works once');
 });
 
-test('five wrong attempts burn the code; expiry; rate limit', async t => {
+test('25 wrong attempts an hour stop verification; expiry; rate limit', async t => {
   const w = world(); t.after(() => w.stopAll());
   await requestCode(w.ctx, 'ana@example.test');
   const good = w.codeOf();
   const wrong = good === '000000' ? '111111' : '000000';
-  for (let i = 0; i < 5; i++) assert.equal(await fails(verifyCode(w.ctx, 'ana@example.test', wrong)), 'pappai.permission_denied');
+  for (let i = 0; i < 25; i++) assert.equal(await fails(verifyCode(w.ctx, 'ana@example.test', wrong)), 'pappai.permission_denied');
   assert.equal(await fails(verifyCode(w.ctx, 'ana@example.test', good)), 'pappai.permission_denied');
   await requestCode(w.ctx, 'ana@example.test');
   w.ctx.db.prepare('UPDATE email_codes SET expires = 0').run();

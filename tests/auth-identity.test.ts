@@ -65,3 +65,14 @@ test('owners elevate per tab with a passkey; the elevation ends after 15 idle mi
   const s = await w.a.c.req('POST', '/api/auth/elevate/options', {});
   assert.equal(s.status, 403, 'only owners elevate');
 });
+
+test('the elevation token rides in the URL only on downloads; elsewhere only the header counts', async t => {
+  const w = await world(); t.after(() => w.stopAll());
+  const start = await w.o.c.req('POST', '/api/auth/elevate/options', {});
+  const token = (await w.o.c.req('POST', '/api/auth/elevate', {challengeId: start.body.challengeId, response: w.o.key(start.body.options.challenge, false)})).body.elevation;
+  assert.equal((await w.o.c.req('GET', `/api/auth/identity?as=~&elevation=${token}`)).status, 403, 'not in the query of an API route');
+  assert.equal((await w.who(w.o.c, '~', token)).status, 200);
+  // A download accepts ?elevation=: a missing file is 404 (identity accepted), not 403.
+  assert.equal((await w.o.c.req('GET', `/api/files/nonexistent-${Date.now()}?as=~&elevation=${token}`)).status, 404);
+  assert.equal((await w.o.c.req('GET', `/api/files/nonexistent-${Date.now()}?as=~`)).status, 403);
+});

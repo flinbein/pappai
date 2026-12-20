@@ -15,7 +15,7 @@ import { mountPlan } from './mount-plan.ts';
 import { openProcessSocket } from './process-sockets.ts';
 import { PappaiError } from './protocol.ts';
 import { parseSize } from './cgroups.ts';
-import { bwrapArgs, checkForwardSource, prepareMounts, privateTmp, sandboxEnv, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
+import { bwrapArgs, checkForwardSource, pinPath, prepareMounts, privateTmp, sandboxEnv, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
 import type { Mount } from './mount-plan.ts';
 
 export type Forward = {src: string; dst: string; mode: 'ro' | 'rw'};
@@ -168,11 +168,19 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   // A lease inherits the lessor's variables; one that names a key the lease does not open is left out.
   if (lease) for (const e of nodeEnv.errors) delete nodeEnv.vars[e.name];
   else if (nodeEnv.errors.length) throw new PappaiError('pappai.failed', `Cannot launch: broken environment variables ${nodeEnv.errors.map(e => e.name).join(', ')}`, {reason: 'env', errors: nodeEnv.errors});
-  const lessorTmp = lease ? privateTmp(tmpRoot(ctx), lease.lessor) : undefined;
+  const chain = [...ctx.tree.ancestors(node).reverse(), node];
+  // The lessor's /tmp: the one of the lessor's process that made the lease (a call's /tmp with its tempFiles), or the
+  // lessor's shared /tmp, sized by the lessor's tmp limit.
+  let lessorTmp: string | undefined;
+  if (lease?.tmpDir) {
+    if (!existsSync(lease.tmpDir)) throw new PappaiError('pappai.failed', 'Cannot launch: the /tmp this lease lends is gone', {reason: 'tmp_gone'});
+    lessorTmp = lease.tmpDir;
+  } else if (lease) lessorTmp = privateTmp(tmpRoot(ctx), lease.lessor, tmpSize(ctx, [...ctx.tree.ancestors(lease.lessor).reverse(), lease.lessor]));
   // A TEAM has no /tmp of its own (spec 12): its processes get an empty one that goes away with them.
   const team = snap.nodes.get(node)?.type === 'team';
   const forward = (opts.forward ?? []).map(f => ({...f, src: hostSource(ctx, identity, f, all, lease ? (lease.tmp ? lessorTmp : null) : team ? null : undefined)}));
   const leaseForward: Forward[] = [];
+  const masks: {path: string; file: boolean}[] = [];
   if (lease && !lease.tmp) {
     for (const def of Object.values(snap.nodes.get(node)!.files.keys ?? {})) {
       if (def.origin !== undefined || !def.path.startsWith('/tmp/')) continue;
@@ -186,6 +194,20 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
       }
       checkForwardSource(host);
       leaseForward.push({src: host, dst: def.path, mode: def.access === 'RW' ? 'rw' : 'ro'});
+      // Exclusions of the key hide their paths: an empty tmpfs over a directory (created when missing, as the lessor
+      // may write its own /tmp), /dev/null over a file.
+      for (const x of def.exclude ?? []) {
+        const hx = host + x;
+        let st = existsSync(hx) ? lstatSync(hx) : undefined;
+        if (!st) {
+          if (!lstatSync(host).isDirectory()) continue;
+          checkForwardSource(host);
+          mkdirSync(hx, {recursive: true, mode: 0o700});
+          st = lstatSync(hx);
+        }
+        checkForwardSource(hx);
+        masks.push({path: def.path + x, file: !st.isDirectory()});
+      }
     }
   }
   const plan = mountPlan(keys.opened);
@@ -204,20 +226,22 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     if (!visible(opts.cwd)) throw denied(`No access to the working directory ${opts.cwd}`);
   }
   const cwd = opts.cwd !== undefined && visible(opts.cwd) ? opts.cwd : fallback;
-  const chain = [...ctx.tree.ancestors(node).reverse(), node];
-  const throwaway = (lease && !lease.tmp) || team;
-  const ownTmp = lease?.tmp ? lessorTmp! : throwaway ? (mkdirSync(join(tmpRoot(ctx), '.runs'), {recursive: true, mode: 0o700}), mkdtempSync(join(tmpRoot(ctx), '.runs', 'run-'))) : privateTmp(tmpRoot(ctx), node, tmpSize(ctx, chain));
-  const tmp = ownTmp;
+  // A process through a lease without the lessor's whole /tmp, and a TEAM process, get a fresh tmpfs sized by the tmp limit.
+  const tmp: SandboxSpec['tmp'] = lease?.tmp ? lessorTmp! : (lease || team) ? {size: tmpSize(ctx, chain)} : privateTmp(tmpRoot(ctx), node, tmpSize(ctx, chain));
   let points: string[] = [];
   let filterFd: number | undefined;
   const exitFns: (() => void)[] = [];
-  const handle = {onExit: (fn: () => void) => { exitFns.push(fn); }};
+  const handle = {onExit: (fn: () => void) => { exitFns.push(fn); }, tmp: opts.tmpDir ?? (typeof tmp === 'string' ? tmp : undefined)};
   opts.onHandle?.(handle);
   let unregister: (() => void) | undefined;
   let rpc: Awaited<ReturnType<typeof openProcessSocket>> | undefined;
   let leaf: string | undefined;
   let killTimer: NodeJS.Timeout | undefined;
   let stop: (() => void) | undefined;
+  const pinned: number[] = [];
+  // Registered before the first await: a revocation or narrowing from now on stops the process, or keeps it from starting.
+  let closedByLease = false;
+  if (lease) unregister = ctx.leases.register(lease.id, 'process', () => { closedByLease = true; stop?.(); });
   try {
     rpc = opts.rpc ? await openProcessSocket(ctx, {...identity, owner: false, process: handle}, socketDir(ctx), opts.callOps) : undefined;
     if (ctx.cgroups) {
@@ -228,17 +252,27 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
       leaf = ctx.cgroups.runPath(chain, randomUUID());
     }
     if (opts.signal?.aborted) throw cancelled();
+    // The lease again, as it is now: it may have been narrowed or revoked between the first check and the registration.
+    if (lease) {
+      const now = ctx.leases.check(lease.id);
+      if (closedByLease || (!now.exec && !opts.fileHelper) || (network && now.exec !== true) || (lease.tmp && !now.tmp))
+        throw new PappaiError('pappai.cancelled', 'The lease changed before the process started');
+    }
     const inherited = opts.inheritEnv === false ? {} : Array.isArray(opts.inheritEnv)
       ? Object.fromEntries(Object.entries(nodeEnv.vars).filter(([k]) => (opts.inheritEnv as string[]).includes(k))) : nodeEnv.vars;
-    const forwards = [...forward, ...leaseForward, ...(opts.trustedForward ?? [])];
+    // Checked forwards are bound from descriptors opened now (pinPath), so that nothing renamed after the checks changes
+    // what the sandbox sees. Descriptors: 3 the channel (or nothing), 4 the seccomp filter, then the pinned paths.
+    const pin = (f: Forward) => { pinned.push(pinPath(f.src)); return {...f, fd: 5 + pinned.length - 1}; };
+    const checked = [...(identity.owner ? forward : forward.map(pin)), ...leaseForward.map(pin)];
+    const forwards = [...checked, ...(opts.trustedForward ?? [])];
     filterFd = openSync(filterFile(ctx), 'r');
-    const spec: SandboxSpec = {node, plan, tmp: opts.tmpDir ?? tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, httpDir: opts.httpDir, forward: forwards, seccompFd: 4};
+    const spec: SandboxSpec = {node, plan, tmp: opts.tmpDir ?? tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, httpDir: opts.httpDir, forward: forwards, masks, seccompFd: 4};
     points = claimMountPoints(plan, forwards.map(f => f.dst));
     const bwrap = ['bwrap', ...bwrapArgs(spec), '--', ...argv];
     const command = leaf ? ['sh', '-c', 'echo $$ > "$1/cgroup.procs" || exit 125; shift; exec "$@"', 'sh', leaf, ...bwrap] : bwrap;
     let child;
     try {
-      child = spawn(command[0], command.slice(1), {env: sandboxEnv(spec), stdio: [opts.stdio.stdin ? 'pipe' : 'ignore', opts.stdio.stdout ? 'pipe' : 'ignore', opts.stdio.stderr ? 'pipe' : 'ignore', opts.channel ? 'pipe' : 'ignore', filterFd]});
+      child = spawn(command[0], command.slice(1), {env: sandboxEnv(spec), stdio: [opts.stdio.stdin ? 'pipe' : 'ignore', opts.stdio.stdout ? 'pipe' : 'ignore', opts.stdio.stderr ? 'pipe' : 'ignore', opts.channel ? 'pipe' : 'ignore', filterFd, ...pinned]});
     } catch (e: any) {
       throw new PappaiError('pappai.failed', `Cannot start the sandbox: ${e.message}`, {reason: 'sandbox'});
     }
@@ -258,7 +292,6 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     if (opts.signal?.aborted) stop();
     if (opts.channel && child.stdio[3]) opts.channel(child.stdio[3] as Duplex);
     opts.onSpawn?.(stop);
-    if (lease) unregister = ctx.leases.register(lease.id, 'process', stop);
     return await new Promise<LaunchResult>((resolve, reject) => {
       child.once('error', e => reject(new PappaiError('pappai.failed', `Cannot start the sandbox: ${e.message}`, {reason: 'sandbox'})));
       child.once('close', (exitCode, signal) => {
@@ -280,7 +313,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     }
     if (filterFd !== undefined) closeSync(filterFd);
     releaseMountPoints(points);
-    if (throwaway) rmSync(ownTmp, {recursive: true, force: true});
+    for (const fd of pinned) closeSync(fd);
     for (const fn of exitFns) { try { fn(); } catch (e) { console.error('[pappai] exit handler failed:', e); } }
   }
 }

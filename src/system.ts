@@ -10,7 +10,7 @@ import { validateFiles } from './files-format.ts';
 import { contractOf, validateManifest } from './manifest.ts';
 import { listSecrets, setSecret } from './secrets.ts';
 import { mailer } from './mail.ts';
-import { accountView, createAccount, deleteAccount, getAccount, requireAccount, revokeAccount, setEmail, setOwner } from './accounts.ts';
+import { accountView, createAccount, listAccounts, deleteAccount, getAccount, requireAccount, revokeAccount, setEmail, setOwner } from './accounts.ts';
 import { filesState } from './files-state.ts';
 import { computeKeys } from './keys.ts';
 import { validateRules } from './rules.ts';
@@ -159,8 +159,8 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.new.app': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation(), handler: create('app')},
   '$.new.user': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation({account: id}, ['account']),
     handler: (conn, parent, input) => { requireAccount(conn.ctx, input.account); return create('user')(conn, parent, input); }},
-  '$.accounts.list': {readOnly: true, types: ['workspace'], schema: obj(), access: accountsCaller,
-    handler: conn => ({accounts: (conn.ctx.db.prepare('SELECT id FROM accounts ORDER BY created_at').all() as {id: string}[]).map(r => accountView(conn.ctx, getAccount(conn.ctx, r.id)!))})},
+  '$.accounts.list': {readOnly: true, types: ['workspace'], schema: obj({email: {type: 'string', maxLength: 254}}), access: accountsCaller,
+    handler: (conn, _node, input) => ({accounts: listAccounts(conn.ctx, input?.email).map(a => accountView(conn.ctx, a))})},
   '$.accounts.get': {readOnly: true, types: ['workspace'], schema: obj({account: id}, ['account']), access: accountsCaller,
     handler: (conn, _node, {account}) => accountView(conn.ctx, requireAccount(conn.ctx, account))},
   '$.accounts.create': {readOnly: false, types: ['workspace'], schema: obj({email: {type: 'string'}, owner: {type: 'boolean'}}, ['email']),
@@ -198,7 +198,9 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     handler: (conn, node) => conn.ctx.leases.view(conn.ctx.leases.get(node)!)},
   '$.lease.set': {readOnly: false, types: ['lease'], schema: obj({exec: {}, delegate: {}, expires: {type: ['string', 'null']}}),
     access: (conn, node, input) => party(conn, node, ['lessor']) ? 'allow'
-      : party(conn, node, ['holder']) ? (conn.ctx.leases.holderMaySet(node, input) ? 'allow' : 'deny') : undefined,
+      : party(conn, node, ['holder']) ? (conn.ctx.leases.holderMaySet(node, input) ? 'allow' : 'deny')
+      // delegate is set by the lessor only (spec 7.1): administrators' permits do not reach it; an owner may.
+      : 'delegate' in input && !conn.identity.owner ? 'deny' : undefined,
     handler: (conn, node, input) => conn.ctx.leases.set(node, input)},
   '$.lease.holders.add': {readOnly: false, types: ['lease'], schema: obj({node: id}, ['node']),
     access: (conn, node) => conn.identity.lease ? 'deny' : party(conn, node, ['holder']) ? 'allow' : undefined,

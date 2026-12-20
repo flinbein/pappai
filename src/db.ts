@@ -125,6 +125,13 @@ const migrations: string[] = [
   // OAuth refresh rotation: the tokens of one grant share grant_id; a rotated refresh token stays as used until it expires.
   `ALTER TABLE oauth_tokens ADD COLUMN grant_id TEXT;
   ALTER TABLE oauth_tokens ADD COLUMN used INTEGER NOT NULL DEFAULT 0;`,
+  // The last sign-in of an account; failed code attempts per address over a rolling hour; the host /tmp of the
+  // lessor's process that created a lease (a call's private /tmp).
+  `ALTER TABLE accounts ADD COLUMN last_sign_in_at INTEGER;
+  CREATE TABLE code_failures (email TEXT NOT NULL, purpose TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE INDEX code_failures_email ON code_failures(email, purpose);
+  CREATE INDEX code_requests_email ON code_requests(email);
+  ALTER TABLE leases ADD COLUMN tmp_dir TEXT;`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
