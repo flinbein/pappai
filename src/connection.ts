@@ -86,10 +86,16 @@ export class Connection {
     return true;
   }
 
-  // Runs when the connection closes, for work bound to it (running processes, pending streams).
-  onClose(fn: () => void): void {
-    if (this.#closed) fn(); else this.#onClose.push(fn);
+  // Runs when the connection closes, for work bound to it (running processes, pending streams). Work that ends
+  // earlier calls the returned function, so a long connection does not keep its closures.
+  onClose(fn: () => void): () => void {
+    if (this.#closed) { fn(); return () => {}; }
+    this.#onClose.push(fn);
+    return () => { const i = this.#onClose.indexOf(fn); if (i >= 0) this.#onClose.splice(i, 1); };
   }
+
+  // How many closures wait for the connection to close (for tests).
+  get closeHandlers(): number { return this.#onClose.length; }
 
   #send(message: Message) {
     if (this.#closed) return;
@@ -119,7 +125,7 @@ export class Connection {
       let value;
       try { value = op(params ?? {}, this); } finally { this.#current = undefined; }
       const result = value instanceof Promise ? await value : value;
-      if (id !== undefined) this.#send({id, result: result ?? {}});
+      if (id !== undefined) this.#send({id, result: result === undefined ? {} : result});
     } catch (e) {
       if (id !== undefined) this.#send({id, error: toError(e)});
     } finally {
