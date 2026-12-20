@@ -28,6 +28,7 @@ export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: b
   inheritEnv?: false | string[];        // which node variables the process receives (default: all)
   tmpDir?: string;                      // a private /tmp for this process instead of the node's shared one
   fileHelper?: boolean;                 // the controller's file helper: through a lease it needs no exec
+  httpDir?: string;                     // see SandboxSpec.httpDir
 };
 export type LaunchResult = {exitCode: number | null; signal: string | null; reason?: string};
 
@@ -142,7 +143,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     if (opts.signal?.aborted) throw cancelled();
     const inherited = opts.inheritEnv === false ? {} : Array.isArray(opts.inheritEnv)
       ? Object.fromEntries(Object.entries(nodeEnv.vars).filter(([k]) => (opts.inheritEnv as string[]).includes(k))) : nodeEnv.vars;
-    const spec: SandboxSpec = {node, plan, tmp: opts.tmpDir ?? tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, forward: [...forward, ...leaseForward, ...(opts.trustedForward ?? [])]};
+    const spec: SandboxSpec = {node, plan, tmp: opts.tmpDir ?? tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, httpDir: opts.httpDir, forward: [...forward, ...leaseForward, ...(opts.trustedForward ?? [])]};
     const bwrap = ['bwrap', ...bwrapArgs(spec), '--', ...argv];
     const command = leaf ? ['sh', '-c', 'echo $$ > "$1/cgroup.procs" || exit 125; shift; exec "$@"', 'sh', leaf, ...bwrap] : bwrap;
     let child;

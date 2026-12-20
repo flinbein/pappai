@@ -17,6 +17,7 @@ Use this guide to configure a workspace for applications and agents. Permissions
 | Start a persistent service with a public endpoint | [Webhooks](webhook.md) |
 | Lend rights and files to another app or user (v2) | [Leases](leases.md) |
 | Sign in, choose an identity and administer accounts (v2) | [Accounts and sign-in](accounts.md) |
+| Web sockets, terminals, files over HTTP, MCP and Connect (v2) | [Transports](transports.md) |
 | Pass a file with a method call | [Delegated file access](delegated-files.md) |
 | Browse files as a USER | [File browser](user-files.md) |
 | Open a container shell as a USER | [Web terminal](web-terminal.md) |

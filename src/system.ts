@@ -256,6 +256,17 @@ export const SYSTEM_METHODS: Record<string, Method> = {
         throw new PappaiError('pappai.permission_denied', 'Setting up an app needs the right to call $.app.configure');
       return conn.ctx.leases.createSetup(conn, node);
     }},
+  '$.app.http.get': {readOnly: true, types: ['app'], schema: obj(),
+    handler: (conn, node) => ({http: JSON.parse((conn.ctx.db.prepare('SELECT http FROM nodes WHERE id = ?').get(node) as {http: string | null}).http ?? 'null')})},
+  // The public name under /apps/NAME; it is served only while the APP holds the http permit.
+  '$.app.http.set': {readOnly: false, types: ['app'], schema: obj({http: {anyOf: [{type: 'null'}, obj({name: {type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,62}$'}}, ['name'])]}}, ['http']),
+    handler: (conn, node, {http}) => {
+      const taken = http && conn.ctx.db.prepare("SELECT id FROM nodes WHERE json_extract(http, '$.name') = ? AND id != ?").get(http.name, node);
+      if (taken) throw new PappaiError('pappai.conflict', 'This name is taken');
+      conn.ctx.db.prepare('UPDATE nodes SET http = ? WHERE id = ?').run(http ? JSON.stringify(http) : null, node);
+      conn.ctx.bus.emit(node, '$.app.http.changed', {});
+      return {};
+    }},
   '$.app.manifest.get': {readOnly: true, types: ['app'], schema: obj(),
     handler: (conn, node) => { const a = conn.ctx.tree.app(node); return {manifest: a.manifest, version: a.version}; }},
   '$.app.configure': {readOnly: false, types: ['app'], schema: obj({manifest: {}, baseVersion: {type: 'integer', minimum: 0}}, ['manifest']),

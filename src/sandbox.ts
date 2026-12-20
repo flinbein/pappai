@@ -9,6 +9,7 @@ import { PappaiError } from './protocol.ts';
 export type SandboxSpec = {
   node: string; plan: Mount[]; tmp: string; network: boolean; cwd: string; env: Record<string, string>;
   socket?: string; forward?: {src: string; dst: string; mode: 'ro' | 'rw'}[];
+  httpDir?: string;   // a host directory mounted as /run/pappai, where an HTTP handler creates http.sock
 };
 
 const SYSTEM = ['/bin', '/sbin', '/lib', '/lib64', '/usr', '/etc'];
@@ -104,6 +105,7 @@ export function bwrapArgs(spec: SandboxSpec): string[] {
     } else args.push(m.mode === 'RW' ? '--bind' : '--ro-bind', m.path, m.path);
     mounted.add(m.path);
   }
+  if (spec.httpDir) args.push('--bind', spec.httpDir, '/run/pappai');
   if (spec.socket) args.push('--bind', spec.socket, '/run/pappai/rpc.sock');
   for (const f of spec.forward ?? []) args.push(f.mode === 'rw' ? '--bind' : '--ro-bind', f.src, f.dst);
   // The environment is not passed as arguments (they are visible in /proc/*/cmdline): bwrap passes its own

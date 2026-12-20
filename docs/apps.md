@@ -58,3 +58,23 @@ Substitutions work only in `run`. A string is a template: `"--name={{input.name}
 `call` runs a feature after checking the caller's `methods` permission and the input schema. A feature can declare `streams: {stdin, stdout}` as `optional` or `required`. The caller adds `streamKey` and `streams` to `call` and opens one connection per stream, as with [`run`](processes.md#pappai-run). A persistent process reaches the caller's stream by connecting to its socket with `{"stream": {"call": CALL_ID, "channel": "stdout"}}`. `pappai call` connects required streams always, and optional ones when the corresponding descriptor is redirected; `--result FILE` saves the result when stdout carries data. `cancel({id})` cancels an outstanding call with `pappai.cancelled`.
 
 An APP publishes an event of its contract with `publish({event, data, to?})`; the data must match `schema.data`, and `to` limits the receivers. `pappai publish EVENT [JSON]` and `pappai subscribe [NODE [PATTERN]]` do the same from the command line.
+
+## Terminals
+
+A feature with `streams: {terminal: "optional" | "required"}` can run on a terminal. The caller adds `terminal: {rows, cols}` and the `terminal` stream to `call`; the handler process then runs on a PTY whose bytes travel on that stream, and `call.terminal` holds the size. `resize({id, rows, cols})` with the request ID changes the size. A required terminal without one fails with `pappai.terminal_required`. A terminal call has no default time limit. `pappai call … --tty` uses the current terminal. Terminals for persistent handlers are planned and not implemented yet.
+
+## Setup sessions
+
+`pappai setup APP -- PROGRAM [ARG...]` opens a setup session (`$.app.setup`, which needs the right to call `$.app.configure`) and runs PROGRAM with `PAPPAI_SETUP` set to the ID of a setup [lease](leases.md). Through it the configurator reaches the APP's files and `/tmp`, writes secrets and submits the manifest:
+
+```sh
+pappai --as "$PAPPAI_SETUP" files write /workspace/apps/bot/config.json '{"x":1}'
+pappai --as "$PAPPAI_SETUP" secret set token "$TOKEN"
+pappai --as "$PAPPAI_SETUP" submit @manifest.json
+```
+
+The setup lease works while the APP is unconfigured or stopped. `submit` configures the APP and ends the session; a session closed without `submit` changes nothing. `pappai setup` prints `{"configured": true|false}`.
+
+## HTTP
+
+One persistent handler may declare `http: true`. It creates and listens on the unix socket `/run/pappai/http.sock`. `$.app.http.set({http: {name}})` publishes the APP at `/apps/NAME/…` while it holds the `http` permit; `$.app.http.get` shows the setting. A request wakes the handler of a running APP and waits up to 10 seconds for the socket; a stopped APP or a missing socket answers 503. Access is public: the panel's session cookie and `Authorization` are removed before the request reaches the APP.

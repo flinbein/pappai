@@ -1,0 +1,62 @@
+# Transports
+
+> This page describes pappai v2. The panel pages that use these endpoints are planned in the `pappai-web` repository.
+
+Every transport carries the same protocol: `{id, method, params}` answered with `{id, result}` or `{id, error}`. MCP clients speak JSON-RPC 2.0 to an adapter that translates it.
+
+| Transport | Who | Identity |
+| --- | --- | --- |
+| Descriptor 3 of a persistent handler | the [APP](apps.md) | the APP |
+| `/run/pappai/rpc.sock` | CLI and processes in sandboxes | the process's node or [lease](leases.md) |
+| `/run/pappai-admin/rpc.sock` | root in the container | `~` with owner rights |
+| `/api/ws/web?as=ID` | a panel tab | [the chosen identity](accounts.md#choosing-an-identity) |
+| `/api/ws/terminal?as=ID` | a terminal tab | the chosen identity |
+| `/api/files/…`, `/api/files-zip` | the browser | the chosen identity |
+| `pappai mcp`, `POST /api/mcp` | MCP clients | the socket's identity, or the lease of an OAuth token |
+
+## Web sockets
+
+A web socket needs the session cookie, `?as=ID` and the panel's `Origin`; an elevated owner adds `elevation=`. The identity is checked when the socket opens and again before every request: a session that ended, a USER in `error` or an elevation that lapsed closes the socket. Each frame is one protocol message. A socket whose first message is `{"stream": {"key", "channel"}}` carries the raw bytes of that stream instead.
+
+The terminal socket starts with a text frame `{"start": {rows, cols, argv?}}` (default `/bin/sh -l`), then carries the terminal's bytes as binary frames; `{"resize": {rows, cols}}` changes the size. The controller ends with `{"exit": {exitCode, signal}}` or `{"error": …}`. Closing the socket stops the process. Through a lease the terminal needs `exec`.
+
+## Files over HTTP
+
+- `GET /api/files/<path>?as=ID` returns a file, with `Range` support, or a directory listing as JSON.
+- `PUT /api/files/<path>?as=ID&mode=create|replace` writes the body. It goes to a temporary file first and replaces the target in one move.
+- `GET /api/files-zip?as=ID&path=…&path=…` streams a zip of files and directories.
+
+Paths with `.`, `..` or empty segments are refused, also when percent-encoded. Responses carry `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. HTTP sees exactly what a process of the identity sees: a path outside its keys answers 404.
+
+## MCP
+
+The adapter offers these tools:
+
+- `pappai_me`, `pappai_discover`, `pappai_help` and `pappai_call`;
+- `pappai_stream_open` for streaming methods;
+- `pappai_exec` for a process or a terminal in the session's sandbox;
+- `pappai_subscribe` for events;
+- `pappai_stream_read({streamId, waitMs})`, a long poll of up to 25 seconds;
+- `pappai_stream_write`, `pappai_stream_resize`, `pappai_stream_close_input` and `pappai_stream_cancel`.
+
+`pappai_exec` is marked `destructiveHint`; `pappai_discover`, `pappai_help` and `pappai_subscribe` are marked `readOnlyHint`. An error is returned as `isError: true` with the error object as text. A stream buffers up to 1000 events or 4 MiB of output and reports what it dropped as `{"dropped": N}`.
+
+`pappai mcp` serves MCP on stdio with the identity of its socket; `pappai --as LEASE mcp` works through a lease.
+
+## Connecting an MCP client
+
+`POST /api/mcp` needs an OAuth bearer token. A client finds the authorization server through `/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server`, then:
+
+1. Registers itself at `/oauth/register`.
+2. Sends the person to `/oauth/authorize` with PKCE (`S256` only).
+3. The panel's consent page (`/connect`) shows the redirect host prominently and the client's unverified name, and asks which USER to act as, which template to use and what to name the lease.
+4. The consent creates a lease under that USER, held by that USER, and records the redirect host on the lease.
+5. The client exchanges the code at `/oauth/token`.
+
+| Template | `rpc` | Files | `exec` |
+| --- | --- | --- | --- |
+| `full` | all of the USER's rights | `files: true` | yes |
+| `readOnly` | read-only methods, events, discover | every key read-only | no |
+| `isolated` | none | none | no |
+
+Deleting the lease revokes the client's tokens; `$.lifecycle.stop` on it suspends the client. Each `initialize` opens an MCP session named by `Mcp-Session-Id`.

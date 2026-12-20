@@ -5,7 +5,7 @@ import { PappaiError } from './protocol.ts';
 export type Streams = {stdin?: 'optional' | 'required'; stdout?: 'optional' | 'required'; terminal?: 'optional' | 'required'};
 export type Run = {command: string; args?: unknown[]; env?: Record<string, unknown>; cwd?: unknown; stdin?: unknown; stdout?: 'json' | 'text'; tempFiles?: Record<string, {content: unknown; mode?: string}>};
 export type Handler = {run: Run; persistent?: boolean; autorun?: boolean; subscriptions?: Record<string, {node?: unknown; events?: unknown}>;
-  onFailure?: 'error'; concurrency?: number; queue?: number; timeoutMs?: number | null; inheritEnv?: false | string[]};
+  onFailure?: 'error'; concurrency?: number; queue?: number; timeoutMs?: number | null; inheritEnv?: false | string[]; http?: boolean};
 export type Feature = {type: 'method' | 'event'; handler?: string; description: string; version?: string; readOnly?: boolean; timeoutMs?: number | null;
   streams?: Streams; schema?: {input?: object; result?: object; data?: object}};
 export type Manifest = {handlers: Record<string, Handler>; features: Record<string, Feature>};
@@ -66,10 +66,12 @@ export function validateManifest(value: unknown): Manifest {
     const at = `/handlers/${name}`;
     if (!HANDLER_NAME.test(name)) throw invalid('Invalid handler name', at);
     if (!isObject(h)) throw invalid('A handler must be an object', at);
-    fields(h, ['run', 'persistent', 'autorun', 'subscriptions', 'onFailure', 'concurrency', 'queue', 'timeoutMs', 'inheritEnv'], at);
+    fields(h, ['run', 'persistent', 'autorun', 'subscriptions', 'onFailure', 'concurrency', 'queue', 'timeoutMs', 'inheritEnv', 'http'], at);
     checkRun(h.run, `${at}/run`);
     for (const f of ['persistent', 'autorun']) if (f in h && typeof h[f] !== 'boolean') throw invalid(`${f} must be a boolean`, `${at}/${f}`);
     if (h.autorun && !h.persistent) throw invalid('autorun needs a persistent handler', `${at}/autorun`);
+    if ('http' in h && h.http !== true) throw invalid('http is true', `${at}/http`);
+    if (h.http && !h.persistent) throw invalid('http needs a persistent handler', `${at}/http`);
     if ('onFailure' in h && h.onFailure !== 'error') throw invalid('onFailure is "error"', `${at}/onFailure`);
     if ('concurrency' in h && !(Number.isInteger(h.concurrency) && h.concurrency >= 1)) throw invalid('concurrency is a positive integer', `${at}/concurrency`);
     if ('queue' in h && !(Number.isInteger(h.queue) && h.queue >= 0)) throw invalid('queue is a non-negative integer', `${at}/queue`);
@@ -83,6 +85,7 @@ export function validateManifest(value: unknown): Manifest {
       }
     }
   }
+  if (Object.values(value.handlers).filter((h: any) => h?.http).length > 1) throw invalid('Only one handler serves http', '/handlers');
   for (const [name, f] of Object.entries(value.features)) {
     const at = `/features/${name}`;
     if (!NAME.test(name)) throw invalid('Feature names use dotted parts of letters, digits, - and _; they cannot start with $', at);

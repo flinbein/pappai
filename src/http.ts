@@ -8,6 +8,7 @@ import { getNode } from './db.ts';
 import type { Context } from './context.ts';
 import { PappaiError } from './protocol.ts';
 import { fileStatus, getFile, getZip, putFile } from './http-files.ts';
+import { proxyApp } from './app-http.ts';
 import { authorizationServerMetadata, authorize, consent, mcpEndpoint, protectedResourceMetadata, register, requestInfo, tokenEndpoint } from './oauth.ts';
 
 const MAX_BODY = 64 * 1024;
@@ -115,6 +116,8 @@ export function createHttpServer(ctx: Context, routes: Record<string, Route> = R
   return createServer(async (req, res) => {
     try {
       const path = new URL(req.url ?? '/', 'http://x').pathname;
+      // Public HTTP of applications.
+      if (path.startsWith('/apps/')) { await proxyApp(ctx, req, res); return; }
       // Exact routes first, then prefix routes ("GET /api/files/*"); a raw route reads the body itself.
       const route = routes[`${req.method} ${path}`] ?? Object.entries(routes).find(([k]) => k.endsWith('/*') && `${req.method} ${path}`.startsWith(k.slice(0, -1)))?.[1];
       if (!route) throw new HttpError(404, 'Not found');

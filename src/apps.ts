@@ -341,6 +341,13 @@ export class AppsRuntime {
     const promise = new Promise<Persistent>((resolve, reject) => {
       let p: Prepared;
       try { p = this.#prepare(app, handler, {}); } catch (e) { reject(e); return; }
+      // An HTTP handler gets a fresh host directory as /run/pappai and creates http.sock there.
+      let httpDir: string | undefined;
+      if (handler.http) {
+        httpDir = this.#httpDir(app);
+        rmSync(httpDir, {recursive: true, force: true});
+        mkdirSync(httpDir, {recursive: true, mode: 0o700});
+      }
       let proc: Persistent | undefined;
       let stopping = false;
       let killer: (() => void) | undefined;
@@ -350,7 +357,7 @@ export class AppsRuntime {
         proc?.pending.clear();
       };
       launch(this.ctx, {nodeId: app, owner: false}, p.argv, {
-        cwd: p.cwd, env: p.env, rpc: true, callOps: new Map(this.selfOps(app)), inheritEnv: handler.inheritEnv, tmpDir: p.tmpDir,
+        cwd: p.cwd, env: p.env, rpc: true, callOps: new Map(this.selfOps(app)), inheritEnv: handler.inheritEnv, tmpDir: p.tmpDir, httpDir,
         stdio: {stdin: p.stdin !== undefined ? PassThrough.from([p.stdin]) as unknown as Readable : undefined},
         onSpawn: stop => { killer = stop; },
         channel: socket => {
@@ -380,6 +387,17 @@ export class AppsRuntime {
     this.#starting.set(key, promise);
     promise.finally(() => { if (this.#starting.get(key) === promise) this.#starting.delete(key); }).catch(() => {});
     return promise;
+  }
+
+  #httpDir(app: string) { return join(this.ctx.config?.paths.sockets ?? join(process.cwd(), '.pappai-sockets'), 'http', app); }
+
+  // The host path of the APP's HTTP socket, starting its HTTP handler when needed.
+  async httpSocket(app: string): Promise<string> {
+    if (this.status(app).status !== 'running') throw new PappaiError('pappai.app_stopped', 'The app is not running');
+    const entry = Object.entries(this.effective(app)?.handlers ?? {}).find(([, h]) => h.http);
+    if (!entry) throw new PappaiError('pappai.not_found', 'The app has no HTTP handler');
+    void this.#ensure(app, entry[0], entry[1]).catch(() => {});
+    return join(this.#httpDir(app), 'http.sock');
   }
 
   // Lines from the process: replies to calls go to the waiting caller; requests are operations of the app.

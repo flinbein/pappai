@@ -117,6 +117,8 @@ const migrations: string[] = [
     redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL, expires INTEGER NOT NULL);
   CREATE TABLE oauth_tokens (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, lease_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
     client_id TEXT NOT NULL, expires INTEGER NOT NULL);`,
+  `ALTER TABLE nodes ADD COLUMN http TEXT;
+  CREATE UNIQUE INDEX nodes_http_name ON nodes (json_extract(http, '$.name')) WHERE http IS NOT NULL;`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
