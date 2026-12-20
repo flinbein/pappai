@@ -1,0 +1,202 @@
+// The MCP adapter: MCP (JSON-RPC 2.0) outside, the pappai protocol inside. One session wraps one in-process
+// connection with the session's identity; the same code serves `pappai mcp` (stdio through a socket) and /api/mcp.
+import { randomUUID } from 'node:crypto';
+import { Duplex, PassThrough, Readable, Writable } from 'node:stream';
+import { StringDecoder } from 'node:string_decoder';
+import { Connection, type Identity } from './connection.ts';
+import type { Context } from './context.ts';
+import { builtinOps } from './ops.ts';
+
+const MAX_WAIT = 25_000;
+const MAX_LINES = 1000;
+const MAX_DATA = 4 * 1024 * 1024;
+type Rpc = {jsonrpc?: string; id?: string | number | null; method?: string; params?: any};
+
+class StreamState {
+  lines: unknown[] = [];
+  dropped = 0;
+  data = '';
+  closed = false;
+  result: unknown;
+  error: unknown;
+  requestId?: number;
+  input?: PassThrough;
+  #decoder = new StringDecoder('utf8');
+  #waiters: (() => void)[] = [];
+  push(line: unknown) {
+    if (this.lines.length >= MAX_LINES) this.dropped++; else this.lines.push(line);
+    this.wake();
+  }
+  write(chunk: Buffer) {
+    // Output beyond the buffer limit is dropped and counted.
+    if (this.data.length < MAX_DATA) this.data += this.#decoder.write(chunk); else this.dropped += chunk.length;
+    this.wake();
+  }
+  finish(reply: {result?: unknown; error?: unknown}) {
+    this.data += this.#decoder.end();
+    this.closed = true;
+    this.result = reply.result;
+    this.error = reply.error;
+    this.wake();
+  }
+  wake() { for (const w of this.#waiters.splice(0)) w(); }
+  ready() { return this.lines.length > 0 || this.dropped > 0 || this.data.length > 0 || this.closed; }
+  async read(waitMs: number) {
+    if (!this.ready() && waitMs > 0) {
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, Math.min(waitMs, MAX_WAIT));
+        this.#waiters.push(() => { clearTimeout(timer); resolve(); });
+      });
+    }
+    const out: Record<string, unknown> = {};
+    if (this.requestId === undefined) {
+      out.lines = this.lines.splice(0);
+      if (this.dropped) { (out.lines as unknown[]).push({dropped: this.dropped}); this.dropped = 0; }
+    } else {
+      out.data = this.data;
+      this.data = '';
+      if (this.dropped) { out.dropped = this.dropped; this.dropped = 0; }
+      out.closed = this.closed;
+      if (this.closed) Object.assign(out, this.error ? {error: this.error} : {result: this.result});
+    }
+    return out;
+  }
+}
+
+const str = {type: 'string'};
+const obj = (properties: Record<string, object>, required: string[] = []) => ({type: 'object', properties, required, additionalProperties: false});
+const size = obj({rows: {type: 'integer'}, cols: {type: 'integer'}}, ['rows', 'cols']);
+export const TOOLS = [
+  {name: 'pappai_me', description: 'The identity of this session.', inputSchema: obj({}), annotations: {readOnlyHint: true}},
+  {name: 'pappai_discover', description: 'Nodes visible to this session, under node (default ~).', inputSchema: obj({node: str, description: {type: 'boolean'}}), annotations: {readOnlyHint: true}},
+  {name: 'pappai_help', description: 'The methods and features of a node.', inputSchema: obj({node: str}, ['node']), annotations: {readOnlyHint: true}},
+  {name: 'pappai_call', description: 'Calls a method of a node and returns its result.', inputSchema: obj({node: str, method: str, input: {}}, ['node', 'method'])},
+  {name: 'pappai_stream_open', description: 'Calls a streaming method; read and write it with the pappai_stream_* tools.', inputSchema: obj({node: str, method: str, input: {}, terminal: size}, ['node', 'method'])},
+  {name: 'pappai_exec', description: 'Runs a process (or a terminal) in this session\'s sandbox; returns a streamId.', inputSchema: obj({argv: {type: 'array', items: str}, cwd: str, env: {type: 'object'}, terminal: size}, ['argv']), annotations: {destructiveHint: true}},
+  {name: 'pappai_subscribe', description: 'Subscribes to events; read them with pappai_stream_read.', inputSchema: obj({node: {}, events: {}}), annotations: {readOnlyHint: true}},
+  {name: 'pappai_stream_read', description: 'Reads what a stream produced, waiting up to waitMs (at most 25000) for something new.', inputSchema: obj({streamId: str, waitMs: {type: 'integer'}}, ['streamId']), annotations: {readOnlyHint: true}},
+  {name: 'pappai_stream_write', description: 'Writes text to a stream\'s input.', inputSchema: obj({streamId: str, data: str}, ['streamId', 'data'])},
+  {name: 'pappai_stream_resize', description: 'Changes the size of a stream\'s terminal.', inputSchema: obj({streamId: str, rows: {type: 'integer'}, cols: {type: 'integer'}}, ['streamId', 'rows', 'cols'])},
+  {name: 'pappai_stream_close_input', description: 'Closes a stream\'s input.', inputSchema: obj({streamId: str}, ['streamId'])},
+  {name: 'pappai_stream_cancel', description: 'Cancels a stream\'s call or process, or ends a subscription.', inputSchema: obj({streamId: str}, ['streamId'])},
+];
+
+export class McpSession {
+  readonly ctx: Context;
+  readonly conn: Connection;
+  #n = 0;
+  #pending = new Map<number, (m: any) => void>();
+  #streams = new Map<string, StreamState>();
+
+  constructor(ctx: Context, identity: Identity) {
+    this.ctx = ctx;
+    this.conn = new Connection(ctx, identity, line => this.#onLine(line), builtinOps);
+    ctx.bus.attach(this.conn);
+  }
+
+  close() { this.conn.close(); }
+
+  #onLine(line: string) {
+    const m = JSON.parse(line);
+    if (m.method === '$.event') {
+      for (const id of m.params.subscriptionIds ?? []) this.#streams.get(id)?.push(m.params);
+      return;
+    }
+    if (typeof m.id === 'number') { this.#pending.get(m.id)?.(m); this.#pending.delete(m.id); }
+  }
+
+  #send(method: string, params: unknown): {id: number; reply: Promise<any>} {
+    const id = ++this.#n;
+    const reply = new Promise<any>(resolve => this.#pending.set(id, resolve));
+    this.conn.receive(Buffer.from(JSON.stringify({id, method, params}) + '\n'));
+    return {id, reply};
+  }
+
+  async request(method: string, params: unknown): Promise<unknown> {
+    const m = await this.#send(method, params).reply;
+    if (m.error) throw Object.assign(new Error(m.error.message ?? m.error.code), {pappai: m.error});
+    return m.result;
+  }
+
+  // Switches the session to a lease (or, for an owner, to any node), as the `as` operation does.
+  async as(node: string) { return this.request('as', {node}) as Promise<any>; }
+
+  // Opens the streams of a call or run in-process: input from the session, output into the stream state.
+  #withStreams(method: string, params: Record<string, unknown>, channels: string[]): string {
+    const streamId = randomUUID();
+    const state = new StreamState();
+    const key = randomUUID() + randomUUID();
+    state.input = new PassThrough();
+    const sink = new Writable({write: (chunk, _e, cb) => { state.write(chunk as Buffer); cb(); }});
+    const {id, reply} = this.#send(method, {...params, streamKey: key, streams: channels});
+    state.requestId = id;
+    this.#streams.set(streamId, state);
+    const listener = {nodeId: this.conn.identity.nodeId, owner: this.conn.identity.owner};
+    for (const channel of channels) {
+      const readable = channel === 'stdin' || channel === 'terminal' ? state.input : Readable.from([]);
+      const writable = channel === 'stdin' ? new Writable({write: (_c, _e, cb) => cb()}) : sink;
+      this.ctx.streams.accept(Duplex.from({readable, writable}) as never, listener, {key, channel});
+    }
+    reply.then(m => state.finish(m));
+    return streamId;
+  }
+
+  async #tool(name: string, a: any): Promise<unknown> {
+    const stream = () => {
+      const s = this.#streams.get(String(a.streamId));
+      if (!s) throw Object.assign(new Error('No such stream'), {pappai: {code: 'pappai.not_found', message: 'No such stream'}});
+      return s;
+    };
+    switch (name) {
+      case 'pappai_me': return this.request('me', {});
+      case 'pappai_discover': return this.request('discover', {...(a.node ? {node: a.node} : {}), ...(a.description ? {description: true} : {})});
+      case 'pappai_help': return this.request('help', {node: a.node});
+      case 'pappai_call': return this.request('call', {node: a.node, method: a.method, input: a.input ?? {}});
+      case 'pappai_stream_open':
+        return {streamId: this.#withStreams('call', {node: a.node, method: a.method, input: a.input ?? {}, ...(a.terminal ? {terminal: a.terminal} : {})},
+          a.terminal ? ['terminal'] : ['stdin', 'stdout'])};
+      case 'pappai_exec':
+        return {streamId: this.#withStreams('run', {argv: a.argv, ...(a.cwd ? {cwd: a.cwd} : {}), ...(a.env ? {env: a.env} : {}), ...(a.terminal ? {terminal: a.terminal} : {})},
+          a.terminal ? ['terminal'] : ['stdin', 'stdout', 'stderr'])};
+      case 'pappai_subscribe': {
+        const streamId = randomUUID();
+        this.#streams.set(streamId, new StreamState());
+        await this.request('subscriptions.add', {subscriptions: [{id: streamId, ...(a.node !== undefined ? {node: a.node} : {}), ...(a.events !== undefined ? {events: a.events} : {})}]});
+        return {streamId};
+      }
+      case 'pappai_stream_read': return stream().read(Number.isInteger(a.waitMs) ? a.waitMs : 0);
+      case 'pappai_stream_write': stream().input?.write(String(a.data)); return {};
+      case 'pappai_stream_close_input': stream().input?.end(); return {};
+      case 'pappai_stream_resize': return this.request('resize', {id: stream().requestId, rows: a.rows, cols: a.cols});
+      case 'pappai_stream_cancel': {
+        const s = stream();
+        if (s.requestId === undefined) { await this.request('subscriptions.delete', {ids: [String(a.streamId)]}); this.#streams.delete(String(a.streamId)); return {}; }
+        return this.request('cancel', {id: s.requestId});
+      }
+    }
+    throw Object.assign(new Error('Unknown tool'), {pappai: {code: 'pappai.not_found', message: `Unknown tool ${name}`}});
+  }
+
+  // One JSON-RPC message in, its response out (undefined for notifications).
+  async handle(m: Rpc): Promise<object | undefined> {
+    const reply = (body: object) => m.id === undefined || m.id === null ? undefined : {jsonrpc: '2.0', id: m.id, ...body};
+    switch (m.method) {
+      case 'initialize':
+        return reply({result: {protocolVersion: typeof m.params?.protocolVersion === 'string' ? m.params.protocolVersion : '2025-06-18',
+          capabilities: {tools: {}}, serverInfo: {name: 'pappai', version: '2'}}});
+      case 'notifications/initialized': case 'notifications/cancelled': return undefined;
+      case 'ping': return reply({result: {}});
+      case 'tools/list': return reply({result: {tools: TOOLS}});
+      case 'tools/call': {
+        try {
+          const value = await this.#tool(String(m.params?.name), m.params?.arguments ?? {});
+          return reply({result: {content: [{type: 'text', text: JSON.stringify(value)}]}});
+        } catch (e: any) {
+          const error = e?.pappai ?? {code: 'pappai.failed', message: 'Internal error'};
+          return reply({result: {content: [{type: 'text', text: JSON.stringify(error)}], isError: true}});
+        }
+      }
+    }
+    return reply({error: {code: -32601, message: `Unknown method ${m.method}`}});
+  }
+}

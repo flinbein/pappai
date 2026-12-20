@@ -4,6 +4,29 @@ import { connect, createServer, type Server, type Socket } from 'node:net';
 import { dirname } from 'node:path';
 import { Connection, type Context, type Op } from './connection.ts';
 import { builtinOps } from './ops.ts';
+import { McpSession } from './mcp.ts';
+import { LineReader } from './protocol.ts';
+
+// A connection whose first line is {"mcp": {as?}} speaks MCP JSON-RPC lines with the socket's identity (pappai mcp).
+function serveMcp(socket: Socket, ctx: Context, identity: Connection['identity'], rest: Buffer, opts: {as?: unknown}) {
+  const session = new McpSession(ctx, identity);
+  const ready = typeof opts?.as === 'string' ? session.as(opts.as).then(() => true, () => { socket.destroy(); return false; }) : Promise.resolve(true);
+  let chain = ready;
+  const reader = new LineReader(line => {
+    let m: any;
+    try { m = JSON.parse(line); } catch { socket.write(JSON.stringify({jsonrpc: '2.0', id: null, error: {code: -32700, message: 'Parse error'}}) + '\n'); return; }
+    chain = chain.then(async ok => {
+      if (!ok) return false;
+      const reply = await session.handle(m);
+      if (reply && !socket.destroyed) socket.write(JSON.stringify(reply) + '\n');
+      return true;
+    });
+  });
+  socket.on('data', d => { try { reader.push(d); } catch { socket.destroy(); } });
+  socket.on('close', () => session.close());
+  socket.on('error', () => session.close());
+  if (rest.length) reader.push(rest);
+}
 
 // Serves protocol connections on a listening server. Reading pauses while replies wait for the client to read them.
 // A connection whose first line is a stream header becomes a byte stream for a pending request.
@@ -27,6 +50,7 @@ export function serveConnections(server: Server, ctx: Context, identity: Connect
         if (!accepted) socket.destroy();
         return;
       }
+      if (header && typeof header === 'object' && header.mcp) { serveMcp(socket, ctx, identity, head.subarray(nl + 1), header.mcp); return; }
       serveProtocol(socket, ctx, identity, head, ops);
     };
     socket.on('data', first);

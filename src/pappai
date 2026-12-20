@@ -142,6 +142,10 @@ def build_request(args):
             usage('call requires NODE METHOD [JSON]')
         params = {'node': positional[0], 'method': positional[1], 'input': parse_json(positional[2]) if len(positional) == 3 else {}}
         return 'call', dict(params, _flags=flags)
+    if op == 'mcp':
+        if rest:
+            usage('mcp takes no arguments')
+        return 'mcp', {}
     if op == 'subscribe':
         if len(rest) > 2:
             usage('subscribe takes [NODE [PATTERN]]')
@@ -219,7 +223,8 @@ def build_run(rest):
 def pump(source, sink, close_sink=None, counter=None):
     try:
         while True:
-            data = source.read(65536) if hasattr(source, 'read') else source.recv(65536)
+            # read1 returns what is available; read(n) would wait for n bytes or the end of input.
+            data = source.read1(65536) if hasattr(source, 'read1') else source.read(65536) if hasattr(source, 'read') else source.recv(65536)
             if not data:
                 break
             if counter is not None:
@@ -413,6 +418,22 @@ def finish_call(reply, flags, printed):
     return 0
 
 
+def mcp_bridge(path, identity):
+    """pappai mcp: MCP JSON-RPC lines on stdio, served by the controller with this socket's identity."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(path)
+    s.sendall((json.dumps({'mcp': {'as': identity} if identity else {}}) + '\n').encode())
+    out = threading.Thread(target=pump, args=(s, sys.stdout.buffer))
+    out.start()
+    pump(sys.stdin.buffer, s)
+    try:
+        s.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+    out.join()
+    return 0
+
+
 def subscribe(path, identity, params):
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     conn.connect(path)
@@ -511,6 +532,9 @@ def main(argv):
     if method == 'subscribe':
         conn.close()
         return subscribe(path, identity, params)
+    if method == 'mcp':
+        conn.close()
+        return mcp_bridge(path, identity)
     if method == 'setup':
         return setup_session(conn, identity, params)
     with conn:
