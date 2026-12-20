@@ -13,6 +13,7 @@ import type { Action } from './rules.ts';
 import { FILE_OPS, fileOperation } from './files-api.ts';
 import { launch, type Forward } from './process.ts';
 import { callSystem, isReadOnly, SYSTEM_METHODS } from './system.ts';
+import { ACCOUNT_OPS } from './account-ops.ts';
 
 const object = (params: unknown): Record<string, unknown> => {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) throw new PappaiError('pappai.invalid_input', 'Parameters must be an object');
@@ -250,5 +251,5 @@ const subscriptions: Record<string, Op> = {
 };
 
 export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['cancel', cancel], ['publish', publish], ['run', run],
-  ...FILE_OPS.map(op => [`files.${op}`, ((params, conn) => fileOperation(conn, op, object(params))) as Op] as [string, Op]), ...Object.entries(subscriptions)]);
+  ...FILE_OPS.map(op => [`files.${op}`, ((params, conn) => fileOperation(conn, op, object(params))) as Op] as [string, Op]), ...Object.entries(subscriptions), ...ACCOUNT_OPS]);
 
