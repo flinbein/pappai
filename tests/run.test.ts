@@ -86,3 +86,15 @@ test('abandoned run and closed connections', {skip: !linux}, async () => {
     assert.ok(!spawnSync('sh', ['-c', `ps -ef | grep ${marker} | grep -v grep`], {encoding: 'utf8'}).stdout.includes(marker));
   } finally { w.server.close(); }
 });
+
+test('processes get the node environment and start in HOME', {skip: !linux}, async () => {
+  const w = await world();
+  try {
+    const app = w.ctx.tree.create('~', 'app', {name: 'e', permissions: null, env: {vars: {GREETING: 'hi'}}, files: {open: [{action: 'open'}]}}).id;
+    const r = await w.cli(['--as', app, 'run', 'sh', '-c', 'echo "$GREETING $HOME"']);
+    assert.equal(r.stdout, 'hi /workspace\n');
+    const broken = w.ctx.tree.create('~', 'app', {name: 'f', permissions: null, env: {vars: {X: [{$: 'env.NOPE'}]}}}).id;
+    const b = await w.cli(['--as', broken, 'run', 'true']);
+    assert.equal(JSON.parse(b.stderr).data.reason, 'env');
+  } finally { w.server.close(); }
+});

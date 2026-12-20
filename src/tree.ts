@@ -2,12 +2,13 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { NodeRow, NodeType } from './db.ts';
+import type { EnvSettings } from './env.ts';
 import type { FilesSettings } from './files-format.ts';
 import { normalizeIcon } from './icons.ts';
 import { PappaiError } from './protocol.ts';
 
 export type Rules = unknown[] | null;
-export type TreeNode = NodeRow & {permissions: Rules; account: string | null; files: FilesSettings};
+export type TreeNode = NodeRow & {permissions: Rules; account: string | null; files: FilesSettings; env: EnvSettings};
 export type Snapshot = {
   nodes: Map<string, TreeNode>;
   children: Map<string, string[]>;
@@ -46,8 +47,8 @@ export class Tree {
   snapshot(): Snapshot {
     const nodes = new Map<string, TreeNode>();
     const children = new Map<string, string[]>();
-    for (const r of this.db.prepare('SELECT id, parent_id, type, name, icon, description, version, permissions, account, files FROM nodes ORDER BY created_at, rowid').all() as any[]) {
-      nodes.set(r.id, {id: r.id, parentId: r.parent_id, type: r.type, name: r.name, icon: r.icon, description: r.description, version: r.version, permissions: JSON.parse(r.permissions), account: r.account, files: JSON.parse(r.files)});
+    for (const r of this.db.prepare('SELECT id, parent_id, type, name, icon, description, version, permissions, account, files, env FROM nodes ORDER BY created_at, rowid').all() as any[]) {
+      nodes.set(r.id, {id: r.id, parentId: r.parent_id, type: r.type, name: r.name, icon: r.icon, description: r.description, version: r.version, permissions: JSON.parse(r.permissions), account: r.account, files: JSON.parse(r.files), env: JSON.parse(r.env)});
       children.set(r.id, []);
     }
     for (const n of nodes.values()) if (n.parentId) children.get(n.parentId)?.push(n.id);
@@ -77,16 +78,16 @@ export class Tree {
     return out;
   }
 
-  create(parentId: string, type: 'team' | 'user' | 'app', fields: Fields & {name: string; permissions?: Rules; account?: string; files?: FilesSettings}): NodeRow {
+  create(parentId: string, type: 'team' | 'user' | 'app', fields: Fields & {name: string; permissions?: Rules; account?: string; files?: FilesSettings; env?: EnvSettings}): NodeRow {
     const parent = this.#require(parentId);
     if (parent.type !== 'workspace' && parent.type !== 'team') throw invalid('Only the workspace and teams have children');
     checkName(fields.name);
     checkDescription(fields.description ?? null);
     const icon = normalizeIcon(fields.icon ?? null);
     const id = randomUUID();
-    this.db.prepare('INSERT INTO nodes (id, parent_id, type, name, icon, description, permissions, account, files, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    this.db.prepare('INSERT INTO nodes (id, parent_id, type, name, icon, description, permissions, account, files, env, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, parentId, type, fields.name, icon, fields.description ?? null, JSON.stringify(fields.permissions === undefined ? [] : fields.permissions),
-        fields.account ?? null, JSON.stringify(fields.files ?? {open: []}), Date.now());
+        fields.account ?? null, JSON.stringify(fields.files ?? {open: []}), JSON.stringify(fields.env ?? {inherit: true, vars: {}}), Date.now());
     return this.get(id)!;
   }
 
@@ -158,13 +159,13 @@ export class Tree {
       if (parent.type !== 'workspace' && parent.type !== 'team') throw invalid('Only the workspace and teams have children');
       if (name !== undefined) checkName(name);
       const mapping = new Map<string, string>();
-      const insert = this.db.prepare('INSERT INTO nodes (id, parent_id, type, name, icon, description, permissions, account, files, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      const insert = this.db.prepare('INSERT INTO nodes (id, parent_id, type, name, icon, description, permissions, account, files, env, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
       const copy = (src: string, dest: string, rename?: string) => {
         const n = snap.nodes.get(src)!;
         if (n.type === 'lease') return;
         const nid = randomUUID();
         mapping.set(src, nid);
-        insert.run(nid, dest, n.type, rename ?? n.name, n.icon, n.description, JSON.stringify(n.permissions), n.account, JSON.stringify(n.files), Date.now());
+        insert.run(nid, dest, n.type, rename ?? n.name, n.icon, n.description, JSON.stringify(n.permissions), n.account, JSON.stringify(n.files), JSON.stringify(n.env), Date.now());
         for (const c of snap.children.get(src) ?? []) copy(c, nid);
       };
       copy(id, parentId, name);
@@ -201,6 +202,21 @@ export class Tree {
       const {version} = this.files(id);
       if (baseVersion !== undefined && baseVersion !== version) throw conflict();
       this.db.prepare('UPDATE nodes SET files = ?, files_version = files_version + 1 WHERE id = ?').run(JSON.stringify(files), id);
+      return version + 1;
+    });
+  }
+
+  env(id: string): {env: EnvSettings; version: number} {
+    const r = this.db.prepare('SELECT env, env_version FROM nodes WHERE id = ?').get(id) as any;
+    if (!r) throw notFound(id);
+    return {env: JSON.parse(r.env), version: r.env_version};
+  }
+
+  setEnv(id: string, env: EnvSettings, baseVersion?: number): number {
+    return this.#tx(() => {
+      const {version} = this.env(id);
+      if (baseVersion !== undefined && baseVersion !== version) throw conflict();
+      this.db.prepare('UPDATE nodes SET env = ?, env_version = env_version + 1 WHERE id = ?').run(JSON.stringify(env), id);
       return version + 1;
     });
   }

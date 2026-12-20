@@ -5,6 +5,7 @@ import { validateSubscriptions } from './events.ts';
 import { PappaiError } from './protocol.ts';
 import { authorize } from './authorize.ts';
 import { isAbsolutePath } from './files-format.ts';
+import { computeEnv } from './env.ts';
 import { accessOf, computeKeys } from './keys.ts';
 import type { Action } from './rules.ts';
 import { FILE_OPS, fileOperation } from './files-api.ts';
@@ -25,7 +26,7 @@ const me: Op = (_params, conn) => {
 const isOwnerAction = (conn: Parameters<Op>[1]) => conn.identity.owner;
 
 const discover: Op = (params, conn) => {
-  const {node: root = '~', description} = object(params);
+  const {node: root = '~', description, home} = object(params);
   if (typeof root !== 'string') throw new PappaiError('pappai.invalid_input', 'node must be a string');
   const snap = conn.ctx.tree.snapshot();
   if (!snap.nodes.has(root)) throw new PappaiError('pappai.not_found', `No node ${root}`);
@@ -39,9 +40,11 @@ const discover: Op = (params, conn) => {
     discoverable.add(id);
     for (let p: string | null = id; p && !visible.has(p); p = snap.nodes.get(p)?.parentId ?? null) visible.add(p);
   }
+  const keys = home ? computeKeys(snap) : undefined;
   const nodes = [...snap.nodes.values()].filter(n => visible.has(n.id)).map(n => ({
     id: n.id, parentId: n.parentId, type: n.type, name: n.name, icon: n.icon,
     ...(description && discoverable.has(n.id) ? {description: n.description} : {}),
+    ...(keys && discoverable.has(n.id) && n.type !== 'lease' ? {home: computeEnv(snap, keys, n.id).vars.HOME ?? null} : {}),
   }));
   return {nodes};
 };

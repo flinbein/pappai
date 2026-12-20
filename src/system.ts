@@ -4,6 +4,7 @@ import { activeMemberships, authorize } from './authorize.ts';
 import type { Connection } from './connection.ts';
 import type { NodeType } from './db.ts';
 import { PappaiError } from './protocol.ts';
+import { computeEnv, validateEnv } from './env.ts';
 import { validateFiles } from './files-format.ts';
 import { filesState } from './files-state.ts';
 import { computeKeys } from './keys.ts';
@@ -19,7 +20,7 @@ const nullableString = {type: ['string', 'null']};
 const version = {type: 'integer', minimum: 1};
 const obj = (properties: Record<string, object> = {}, required: string[] = []) => ({type: 'object', additionalProperties: false, properties, required});
 const creation = (extra: Record<string, object> = {}, required: string[] = []) =>
-  obj({name: {type: 'string'}, icon: nullableString, description: nullableString, permissions: {}, files: {}, ...extra}, ['name', ...required]);
+  obj({name: {type: 'string'}, icon: nullableString, description: nullableString, permissions: {}, files: {}, env: {}, ...extra}, ['name', ...required]);
 
 const invalid = (message: string) => new PappaiError('pappai.invalid_input', message);
 const ALL: NodeType[] = ['workspace', 'team', 'user', 'app', 'lease'];
@@ -77,7 +78,8 @@ function create(type: 'team' | 'app' | 'user'): Handler {
   return (conn, parent, input) => {
     const permissions = 'permissions' in input ? validateRules(input.permissions) : undefined;
     const files = 'files' in input ? validateFiles(input.files) : undefined;
-    const node = conn.ctx.tree.create(parent, type, {...input, permissions, files});
+    const env = 'env' in input ? validateEnv(input.env) : undefined;
+    const node = conn.ctx.tree.create(parent, type, {...input, permissions, files, env});
     conn.ctx.bus.emit(node.id, '$.node.created', {parentId: parent});
     return {id: node.id};
   };
@@ -152,6 +154,21 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     })},
   '$.files.state': {readOnly: true, types: FILE_NODES, schema: obj(),
     handler: (conn, node) => { const snap = conn.ctx.tree.snapshot(); return filesState(snap, computeKeys(snap), node); }},
+  '$.env.get': {readOnly: true, types: FILE_NODES, schema: obj(), handler: (conn, node) => conn.ctx.tree.env(node)},
+  '$.env.set': {readOnly: false, types: FILE_NODES, schema: obj({env: {}, baseVersion: version}, ['env']),
+    handler: (conn, node, {env, baseVersion}) => {
+      const v = conn.ctx.tree.setEnv(node, validateEnv(env), baseVersion);
+      conn.ctx.bus.emit(node, '$.env.changed', {});
+      return {version: v};
+    }},
+  '$.env.state': {readOnly: true, types: FILE_NODES, schema: obj(),
+    handler: (conn, node) => {
+      const snap = conn.ctx.tree.snapshot();
+      const keys = computeKeys(snap);
+      const own = computeEnv(snap, keys, node);
+      const parentId = snap.nodes.get(node)!.parentId;
+      return {vars: own.vars, errors: own.errors, parent: parentId ? computeEnv(snap, keys, parentId).vars : {}};
+    }},
   '$.limits.get': {readOnly: true, types: LIMIT_NODES, schema: obj(), handler: (conn, node) => conn.ctx.tree.limits(node)},
   '$.limits.set': {readOnly: false, types: LIMIT_NODES, schema: obj({limits: LIMITS, baseVersion: version}, ['limits']),
     handler: (conn, node, {limits, baseVersion}) => {

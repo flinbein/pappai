@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { authorize } from './authorize.ts';
 import type { Context, Identity } from './connection.ts';
+import { computeEnv } from './env.ts';
 import { isAbsolutePath } from './files-format.ts';
 import { modeAt, normalizeGrants, cap } from './grants.ts';
 import { accessOf, computeKeys } from './keys.ts';
@@ -78,12 +79,15 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   const all = computeKeys(snap);
   const keys = all.get(node);
   if (!keys) throw new PappaiError('pappai.not_found', `No node ${node}`);
+  const nodeEnv = computeEnv(snap, all, node);
+  if (nodeEnv.errors.length) throw new PappaiError('pappai.failed', `Cannot launch: broken environment variables ${nodeEnv.errors.map(e => e.name).join(', ')}`, {reason: 'env', errors: nodeEnv.errors});
   const forward = (opts.forward ?? []).map(f => ({...f, src: hostSource(ctx, identity, f, all)}));
   const plan = mountPlan(keys.opened);
   const received = normalizeGrants(keys.received.flatMap(r => cap(r.grants, r.mode)));
   prepareMounts(plan, dir => identity.owner || modeAt(received, dir).mode === 'RW', exclusionRecords(ctx, node));
   const network = opts.network !== false && authorize(snap, node, {type: 'network'}, {owner: identity.owner, isReadOnly: () => false}) === 'allowed';
-  const cwd = opts.cwd && isAbsolutePath(opts.cwd) && (opts.cwd === '/tmp' || opts.cwd.startsWith('/tmp/') || accessOf(keys, opts.cwd).mode !== 'none') ? opts.cwd : '/tmp';
+  const wanted = opts.cwd ?? nodeEnv.vars.HOME;
+  const cwd = wanted && isAbsolutePath(wanted) && (wanted === '/tmp' || wanted.startsWith('/tmp/') || accessOf(keys, wanted).mode !== 'none') ? wanted : '/tmp';
   const chain = [...ctx.tree.ancestors(node).reverse(), node];
   const tmp = privateTmp(tmpRoot(ctx), node, tmpSize(ctx, chain));
   let rpc: Awaited<ReturnType<typeof openProcessSocket>> | undefined;
@@ -100,7 +104,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
       leaf = ctx.cgroups.runPath(chain, randomUUID());
     }
     if (opts.signal?.aborted) throw cancelled();
-    const spec: SandboxSpec = {node, plan, tmp, network, cwd, env, socket: rpc?.path, forward: [...forward, ...(opts.trustedForward ?? [])]};
+    const spec: SandboxSpec = {node, plan, tmp, network, cwd, env: {...nodeEnv.vars, ...env}, socket: rpc?.path, forward: [...forward, ...(opts.trustedForward ?? [])]};
     const bwrap = ['bwrap', ...bwrapArgs(spec), '--', ...argv];
     const command = leaf ? ['sh', '-c', 'echo $$ > "$1/cgroup.procs" || exit 125; shift; exec "$@"', 'sh', leaf, ...bwrap] : bwrap;
     let child;

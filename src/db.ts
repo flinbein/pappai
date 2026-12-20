@@ -40,6 +40,9 @@ const migrations: string[] = [
     ino TEXT NOT NULL,
     PRIMARY KEY (node_id, path)
   );`,
+  `ALTER TABLE nodes ADD COLUMN env TEXT NOT NULL DEFAULT '{"inherit":true,"vars":{}}';
+  ALTER TABLE nodes ADD COLUMN env_version INTEGER NOT NULL DEFAULT 1;
+  UPDATE nodes SET env = '{"vars":{"HOME":"/workspace"}}' WHERE id = '~';`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
