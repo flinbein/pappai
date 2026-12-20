@@ -55,6 +55,19 @@ const migrations: string[] = [
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (node_id, key)
   );`,
+  `CREATE TABLE leases (
+    node_id TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+    holders TEXT NOT NULL,
+    exec TEXT NOT NULL DEFAULT 'null',
+    delegate TEXT NOT NULL DEFAULT 'false',
+    expires INTEGER,
+    bind TEXT,
+    created_by TEXT NOT NULL,
+    client_host TEXT,
+    suspended INTEGER NOT NULL DEFAULT 0,
+    tmp INTEGER NOT NULL DEFAULT 0,
+    ephemeral INTEGER NOT NULL DEFAULT 0
+  );`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

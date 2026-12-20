@@ -1,5 +1,6 @@
 // Authorization along permission paths: the structural path and paths through active group memberships.
 import { levelDecision, type Action, type Decision, type Rules } from './rules.ts';
+export { level as levelOf };
 import type { Snapshot } from './tree.ts';
 
 type ReadOnly = (node: string, method: string) => boolean;
@@ -15,13 +16,22 @@ const rulesOf = (snap: Snapshot, id: string): Rules => {
   const node = snap.nodes.get(id);
   return node ? node.permissions as Rules : [];
 };
+// A lease's rules are relative to its lessor.
+const ruleOwner = (snap: Snapshot, id: string): string => snap.nodes.get(id)?.type === 'lease' ? snap.nodes.get(id)!.parentId! : id;
+
+// One level of a permission path. A lease with rpc: true (null) still does not reach the lessor's secrets.
+function level(snap: Snapshot, id: string, action: Action, opts: Parameters<typeof levelDecision>[4]): Decision {
+  const rules = rulesOf(snap, id);
+  if (rules === null && action.type === 'call' && action.method.startsWith('$.secrets.') && snap.nodes.get(id)?.type === 'lease') return 'denied';
+  return levelDecision(snap, rules, ruleOwner(snap, id), action, opts);
+}
 
 // A membership is active when the group lists the member and every level of the member's structural path accepts it.
 export function activeMemberships(snap: Snapshot, member: string, isReadOnly: ReadOnly): string[] {
   const path = structural(snap, member);
   return (snap.groupsOf.get(member) ?? []).filter(group =>
     snap.nodes.get(group)?.type === 'team' &&
-    path.every(level => levelDecision(snap, rulesOf(snap, level), level, {type: 'membership', node: group}, {isReadOnly}) === 'allowed'));
+    path.every(n => level(snap, n, {type: 'membership', node: group}, {isReadOnly}) === 'allowed'));
 }
 
 const RANK: Record<Decision, number> = {denied: 0, dependsOnData: 1, allowed: 2};
@@ -47,13 +57,13 @@ export function authorize(snap: Snapshot, subject: string, action: Action,
     const parent = snap.nodes.get(n)?.parentId;
     for (const next of [...(parent ? [parent] : []), ...g]) if (!seen.has(next)) { seen.add(next); reach.push(next); }
   }
-  const level = new Map(reach.map(n => [n, levelDecision(snap, rulesOf(snap, n), n, action, levelOpts)]));
+  const levels = new Map(reach.map(n => [n, level(snap, n, action, levelOpts)]));
   const f = new Map<string, Decision>(reach.map(n => [n, 'denied']));
   for (let changed = true; changed;) {
     changed = false;
     for (const n of reach) {
       const parent = snap.nodes.get(n)?.parentId;
-      let value = parent ? worse(level.get(n)!, f.get(parent)!) : level.get(n)!;
+      let value = parent ? worse(levels.get(n)!, f.get(parent)!) : levels.get(n)!;
       for (const g of groups.get(n)!) value = better(value, f.get(g)!);
       if (value !== f.get(n)) { f.set(n, value); changed = true; }
     }

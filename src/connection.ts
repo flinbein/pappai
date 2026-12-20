@@ -2,7 +2,12 @@
 import type { Context } from './context.ts';
 import { encode, LineReader, PappaiError, parseMessage, type Id, type Message } from './protocol.ts';
 
-export type Identity = {nodeId: string; owner: boolean};
+// Through a lease, nodeId is the LEASE node: rights are the lessor's narrowed by the lease.
+export type LeaseIdentity = {id: string; lessor: string; holder: string};
+export type ProcessHandle = {onExit(fn: () => void): void};
+export type Identity = {nodeId: string; owner: boolean; lease?: LeaseIdentity; process?: ProcessHandle};
+// Operations of an app on itself; never through a lease.
+const SELF_OPS = new Set(['fail', 'update', 'secret.set', 'secret.list']);
 export type { Context };
 export type Op = (params: unknown, conn: Connection) => unknown | Promise<unknown>;
 
@@ -34,6 +39,15 @@ export class Connection {
     if (!this.#identity.owner || this.#switched) throw new PappaiError('pappai.permission_denied', 'Only an owner connection can switch its identity, once');
     this.#identity = {nodeId, owner: false};
     this.#switched = true;
+  }
+
+  // A holder (or the owner) works through a lease from here on; the switch is final.
+  enterLease(lease: LeaseIdentity): void {
+    if (this.#identity.lease) throw new PappaiError('pappai.permission_denied', 'A connection through a lease cannot switch again');
+    this.#identity = {nodeId: lease.id, owner: false, lease, process: this.#identity.process};
+    this.#switched = true;
+    const unregister = this.ctx.leases.register(lease.id, 'connection', () => this.close());
+    this.onClose(unregister);
   }
 
   receive(chunk: Buffer): void {
@@ -95,8 +109,9 @@ export class Connection {
 
   async #dispatch(method: string, params: unknown, id: Id | undefined) {
     try {
-      const op = this.#ops.get(method);
+      const op = this.#identity.lease && SELF_OPS.has(method) ? undefined : this.#ops.get(method);
       if (!op) throw new PappaiError('pappai.not_found', `Unknown operation: ${method}`);
+      if (this.#identity.lease) this.ctx.leases.check(this.#identity.lease.id);
       this.#current = id;
       let value;
       try { value = op(params ?? {}, this); } finally { this.#current = undefined; }

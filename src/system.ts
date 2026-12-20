@@ -14,7 +14,9 @@ import { validateRules } from './rules.ts';
 import type { Snapshot } from './tree.ts';
 
 type Handler = (conn: Connection, node: string, input: any) => unknown;
-type Method = {readOnly: boolean; types: NodeType[]; plus?: boolean; schema: object; handler: Handler};
+// access decides before the permits: 'allow' and 'deny' are final, undefined falls back to the permits.
+type Access = (conn: Connection, node: string, input: any) => 'allow' | 'deny' | undefined;
+type Method = {readOnly: boolean; types: NodeType[]; plus?: boolean; schema: object; handler: Handler; access?: Access};
 
 const ajv = new Ajv({strict: true, allErrors: false});
 const id = {type: 'string', minLength: 1};
@@ -94,22 +96,36 @@ function requireRight(conn: Connection, node: string, method: string) {
 
 const viaNew = () => { throw invalid('Call $.new.move or $.new.clone on the destination'); };
 
+// The parties of a lease (its lessor and its holders) reach it from their own connections, not through a lease.
+function party(conn: Connection, node: string, roles: ('lessor' | 'holder')[]): boolean {
+  if (conn.identity.lease || conn.identity.owner) return false;
+  const row = conn.ctx.leases.get(node);
+  if (!row) return false;
+  const me = conn.identity.nodeId;
+  return (roles.includes('lessor') && row.lessor === me) || (roles.includes('holder') && row.holders.some(h => h.node === me));
+}
+const byParties = (...roles: ('lessor' | 'holder')[]): Access => (conn, node) => party(conn, node, roles) ? 'allow' : undefined;
+const LEASE_SCHEMA = obj({name: {type: 'string'}, icon: nullableString, description: nullableString, to: {type: 'array', items: id, minItems: 1},
+  rpc: {}, files: {}, exec: {}, delegate: {}, expires: {type: ['string', 'null']}, bind: {enum: ['process', 'app']}}, ['name', 'to']);
+
 export const SYSTEM_METHODS: Record<string, Method> = {
-  '$.node.get': {readOnly: true, types: ALL, schema: obj(), handler: (conn, node) => nodeView(conn, node)},
+  '$.node.get': {readOnly: true, types: ALL, schema: obj(), handler: (conn, node) => nodeView(conn, node), access: byParties('lessor', 'holder')},
   '$.node.set': {readOnly: false, types: ALL, schema: obj({name: {type: 'string'}, icon: nullableString, description: nullableString, baseVersion: version}),
     handler: (conn, node, {baseVersion, ...fields}) => {
       const updated = conn.ctx.tree.update(node, fields, baseVersion);
       conn.ctx.bus.emit(node, '$.node.changed', {fields: Object.keys(fields)});
       return {version: updated.version};
     }},
-  '$.node.delete': {readOnly: false, types: ['team', 'user', 'app', 'lease'], schema: obj(),
+  '$.node.delete': {readOnly: false, types: ['team', 'user', 'app', 'lease'], schema: obj(), access: byParties('lessor', 'holder'),
     handler: (conn, node) => change(conn, [], () => {
       const before = conn.ctx.tree.snapshot();
       // Running apps in the subtree stop before their nodes disappear.
       const subtree = [node];
       for (let i = 0; i < subtree.length; i++) subtree.push(...(before.children.get(subtree[i]) ?? []));
       for (const id of subtree) if (before.nodes.get(id)?.type === 'app') { try { conn.ctx.apps?.stop(id); } catch { /* not configured */ } }
+      const leases = conn.ctx.leases.inSubtree(subtree);
       const removed = conn.ctx.tree.remove(node);
+      conn.ctx.leases.removed(leases, node, conn.identity.owner ? '~' : conn.identity.nodeId);
       for (const r of removed) conn.ctx.bus.emit(r, '$.node.deleted', {}, before);
       const gone = new Set(removed);
       for (const g of new Set(removed.flatMap(r => before.groupsOf.get(r) ?? []))) if (!gone.has(g)) conn.ctx.bus.emit(g, '$.members.changed', {});
@@ -120,6 +136,19 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.new.team': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation(), handler: create('team')},
   '$.new.app': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation(), handler: create('app')},
   '$.new.user': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation({account: id}, ['account']), handler: create('user')},
+  '$.new.lease': {readOnly: false, types: ['app', 'user'], plus: true, schema: LEASE_SCHEMA,
+    // The lessor itself may lend; a connection through a lease never creates one.
+    access: (conn, lessor) => conn.identity.lease ? 'deny' : conn.identity.nodeId === lessor && !conn.identity.owner ? 'allow' : undefined,
+    handler: (conn, lessor, input) => conn.ctx.leases.create(conn, lessor, input)},
+  '$.lease.get': {readOnly: true, types: ['lease'], schema: obj(), access: byParties('lessor', 'holder'),
+    handler: (conn, node) => conn.ctx.leases.view(conn.ctx.leases.get(node)!)},
+  '$.lease.set': {readOnly: false, types: ['lease'], schema: obj({exec: {}, delegate: {}, expires: {type: ['string', 'null']}}),
+    access: (conn, node, input) => party(conn, node, ['lessor']) ? 'allow'
+      : party(conn, node, ['holder']) ? (conn.ctx.leases.holderMaySet(node, input) ? 'allow' : 'deny') : undefined,
+    handler: (conn, node, input) => conn.ctx.leases.set(node, input)},
+  '$.lease.holders.add': {readOnly: false, types: ['lease'], schema: obj({node: id}, ['node']),
+    access: (conn, node) => conn.identity.lease ? 'deny' : party(conn, node, ['holder']) ? 'allow' : undefined,
+    handler: (conn, node, input) => conn.ctx.leases.addHolder(conn, node, input.node)},
   '$.new.move': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: obj({node: id}, ['node']),
     handler: (conn, dest, {node}) => {
       requireRight(conn, node, '$.node.move');
@@ -138,17 +167,19 @@ export const SYSTEM_METHODS: Record<string, Method> = {
         return {id: copy.id};
       });
     }},
-  '$.permissions.get': {readOnly: true, types: SETTABLE, schema: obj(), handler: (conn, node) => conn.ctx.tree.permissions(node)},
-  '$.permissions.set': {readOnly: false, types: SETTABLE, schema: obj({permissions: {}, baseVersion: version}, ['permissions']),
+  '$.permissions.get': {readOnly: true, types: [...SETTABLE, 'lease'], schema: obj(), access: byParties('lessor'), handler: (conn, node) => conn.ctx.tree.permissions(node)},
+  '$.permissions.set': {readOnly: false, types: [...SETTABLE, 'lease'], access: byParties('lessor'), schema: obj({permissions: {}, baseVersion: version}, ['permissions']),
     handler: (conn, node, {permissions, baseVersion}) => change(conn, [node], () => {
       const v = conn.ctx.tree.setPermissions(node, validateRules(permissions), baseVersion);
       conn.ctx.bus.emit(node, '$.permissions.changed', {});
       return {version: v};
     })},
-  '$.files.get': {readOnly: true, types: FILE_NODES, schema: obj(), handler: (conn, node) => conn.ctx.tree.files(node)},
-  '$.files.set': {readOnly: false, types: FILE_NODES, schema: obj({files: {}, baseVersion: version}, ['files']),
+  '$.files.get': {readOnly: true, types: [...FILE_NODES, 'lease'], schema: obj(), access: byParties('lessor'), handler: (conn, node) => conn.ctx.tree.files(node)},
+  '$.files.set': {readOnly: false, types: [...FILE_NODES, 'lease'], schema: obj({files: {}, baseVersion: version}, ['files']), access: byParties('lessor'),
     handler: (conn, node, {files, baseVersion}) => change(conn, [node], () => {
-      const v = conn.ctx.tree.setFiles(node, validateFiles(files), baseVersion);
+      const isLease = conn.ctx.tree.get(node)!.type === 'lease';
+      const v = conn.ctx.tree.setFiles(node, validateFiles(files, {lease: isLease}), baseVersion);
+      if (isLease) conn.ctx.leases.filesChanged(node);
       // Exclusions may have changed: forget the remembered directories of this subtree.
       const subtree = [node];
       const snap = conn.ctx.tree.snapshot();
@@ -160,9 +191,12 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     })},
   '$.files.state': {readOnly: true, types: FILE_NODES, schema: obj(),
     handler: (conn, node) => { const snap = conn.ctx.tree.snapshot(); return filesState(snap, computeKeys(snap), node); }},
-  '$.lifecycle.get': {readOnly: true, types: ['app'], schema: obj(), handler: (conn, node) => requireApps(conn).status(node)},
-  '$.lifecycle.start': {readOnly: false, types: ['app'], schema: obj(), handler: (conn, node) => requireApps(conn).start(node)},
-  '$.lifecycle.stop': {readOnly: false, types: ['app'], schema: obj(), handler: (conn, node) => requireApps(conn).stop(node)},
+  '$.lifecycle.get': {readOnly: true, types: ['app', 'lease'], schema: obj(), access: byParties('lessor', 'holder'),
+    handler: (conn, node) => isLease(conn, node) ? conn.ctx.leases.status(node) : requireApps(conn).status(node)},
+  '$.lifecycle.start': {readOnly: false, types: ['app', 'lease'], schema: obj(), access: byParties('lessor'),
+    handler: (conn, node) => isLease(conn, node) ? conn.ctx.leases.resume(node) : requireApps(conn).start(node)},
+  '$.lifecycle.stop': {readOnly: false, types: ['app', 'lease'], schema: obj(), access: byParties('lessor'),
+    handler: (conn, node) => isLease(conn, node) ? conn.ctx.leases.suspend(node) : requireApps(conn).stop(node)},
   '$.app.get': {readOnly: true, types: ['app'], schema: obj(),
     handler: (conn, node) => { const a = conn.ctx.tree.app(node); return {status: a.status, reason: a.reason, manifestVersion: a.version}; }},
   '$.app.manifest.get': {readOnly: true, types: ['app'], schema: obj(),
@@ -218,6 +252,8 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     handler: (conn, node) => ({groups: activeMemberships(conn.ctx.tree.snapshot(), node, isReadOnly)})},
 };
 
+const isLease = (conn: Connection, node: string) => conn.ctx.tree.get(node)?.type === 'lease';
+
 function requireApps(conn: Connection) {
   if (!conn.ctx.apps) throw new PappaiError('pappai.failed', 'The application runtime is not available');
   return conn.ctx.apps;
@@ -253,6 +289,9 @@ export function callSystem(conn: Connection, node: string, method: string, input
   if (!target) throw new PappaiError('pappai.not_found', `No node ${node}`);
   if (!spec || !!spec.plus !== virtual || !spec.types.includes(target.type)) throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
   validateInput(method, input);
+  const access = spec.access?.(conn, base, input);
+  if (access === 'deny') throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
+  if (access === 'allow') return spec.handler(conn, base, input);
   const decision = authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method, data: input}, {owner: conn.identity.owner, isReadOnly});
   if (decision !== 'allowed') throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
   return spec.handler(conn, base, input);

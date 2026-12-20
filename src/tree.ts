@@ -78,9 +78,10 @@ export class Tree {
     return out;
   }
 
-  create(parentId: string, type: 'team' | 'user' | 'app', fields: Fields & {name: string; permissions?: Rules; account?: string; files?: FilesSettings; env?: EnvSettings}): NodeRow {
+  create(parentId: string, type: 'team' | 'user' | 'app' | 'lease', fields: Fields & {name: string; permissions?: Rules; account?: string; files?: FilesSettings; env?: EnvSettings}): NodeRow {
     const parent = this.#require(parentId);
-    if (parent.type !== 'workspace' && parent.type !== 'team') throw invalid('Only the workspace and teams have children');
+    if (type === 'lease' ? parent.type !== 'app' && parent.type !== 'user' : parent.type !== 'workspace' && parent.type !== 'team')
+      throw invalid(type === 'lease' ? 'A lease belongs to an app or a user' : 'Only the workspace and teams have children');
     checkName(fields.name);
     checkDescription(fields.description ?? null);
     const icon = normalizeIcon(fields.icon ?? null);

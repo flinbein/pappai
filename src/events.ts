@@ -33,6 +33,17 @@ export class EventBus {
   listen(fn: (from: string, name: string, data: unknown, snap: Snapshot, to?: Selector) => void): void { this.#listeners.push(fn); }
   constructor(tree: Tree) { this.#tree = tree; }
 
+  #direct: ((node: string, event: object) => void)[] = [];
+  onDirect(fn: (node: string, event: object) => void): void { this.#direct.push(fn); }
+
+  // An event for one node without a subscription (the system events of its leases): its own connections and
+  // the direct listeners (persistent handlers of an APP) receive it.
+  direct(node: string, from: string, name: string, data: unknown): void {
+    const event = {name, from, data, subscriptionIds: []};
+    for (const conn of this.#subs.keys()) if (!conn.closed && conn.identity.nodeId === node && !conn.identity.lease) conn.notify('$.event', event);
+    for (const fn of this.#direct) { try { fn(node, event); } catch (e) { console.error('[pappai] event listener failed:', e); } }
+  }
+
   attach(conn: Connection): void { if (!this.#subs.has(conn)) this.#subs.set(conn, []); }
   detach(conn: Connection): void { this.#subs.delete(conn); }
 

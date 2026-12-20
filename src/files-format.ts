@@ -34,7 +34,8 @@ function checkSelector(value: unknown, path: string) {
   if (err) throw invalid(err, path);
 }
 
-export function validateFiles(value: unknown): FilesSettings {
+// A lease may also name paths in its lessor's /tmp: keys without an origin whose path is under /tmp.
+export function validateFiles(value: unknown, opts: {lease?: boolean} = {}): FilesSettings {
   if (!isObject(value)) throw invalid('files must be an object', '');
   checkFields(value, ['open', 'keys'], '');
   if (!Array.isArray(value.open)) throw invalid('open must be an array', '/open');
@@ -65,6 +66,7 @@ export function validateFiles(value: unknown): FilesSettings {
         if (typeof def.key !== 'string' || !KEY_NAME.test(def.key)) throw invalid('A derived key needs the source key name', `${at}/key`);
         if (!isSubPath(def.path)) throw invalid('path is "" or "/a/b" relative to the source key', `${at}/path`);
       } else if (!isAbsolutePath(def.path)) throw invalid('path must be an absolute path such as /workspace/data', `${at}/path`);
+      else if (opts.lease && def.path.startsWith('/tmp/')) { /* a path in the lessor's /tmp */ }
       else if (isSystemPath(def.path)) throw invalid('A key cannot cover the root or a system path', `${at}/path`);
       if (def.access !== 'R' && def.access !== 'RW') throw invalid('access is R or RW', `${at}/access`);
       if ('exclude' in def) {

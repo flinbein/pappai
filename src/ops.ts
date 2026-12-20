@@ -5,7 +5,7 @@ import { validateSubscriptions } from './events.ts';
 import { validatorFor } from './apps.ts';
 import { PappaiError } from './protocol.ts';
 import { validateSelector } from './selectors.ts';
-import { authorize } from './authorize.ts';
+import { authorize, levelOf } from './authorize.ts';
 import { isAbsolutePath } from './files-format.ts';
 import { computeEnv } from './env.ts';
 import { accessOf, computeKeys } from './keys.ts';
@@ -19,10 +19,12 @@ const object = (params: unknown): Record<string, unknown> => {
   return params as Record<string, unknown>;
 };
 
+// Through a lease the connection acts as the lessor; me names the lessor and the lease.
 const me: Op = (_params, conn) => {
-  const node = getNode(conn.ctx.db, conn.identity.nodeId);
+  const lease = conn.identity.lease;
+  const node = getNode(conn.ctx.db, lease ? lease.lessor : conn.identity.nodeId);
   if (!node) throw new PappaiError('pappai.not_found', 'The connection identity no longer exists');
-  return {id: node.id, type: node.type, name: node.name};
+  return {id: node.id, type: node.type, name: node.name, ...(lease ? {lease: lease.id, holder: lease.holder} : {})};
 };
 
 const isOwnerAction = (conn: Parameters<Op>[1]) => conn.identity.owner;
@@ -37,8 +39,15 @@ const discover: Op = (params, conn) => {
   // Discoverable nodes are shown with their ancestors; descriptions only of the discoverable ones.
   const visible = new Set<string>();
   const discoverable = new Set<string>();
+  // A lease is visible to its lessor and holders as well as to whoever may discover it.
+  const party = (id: string) => {
+    if (conn.identity.lease || snap.nodes.get(id)?.type !== 'lease') return false;
+    const row = conn.ctx.leases.get(id);
+    return !!row && !row.ephemeral && (row.lessor === conn.identity.nodeId || row.holders.some(h => h.node === conn.identity.nodeId));
+  };
   for (const id of inTree) {
-    if (!isOwnerAction(conn) && authorize(snap, conn.identity.nodeId, {type: 'discover', node: id}, {isReadOnly}) !== 'allowed') continue;
+    if (snap.nodes.get(id)?.type === 'lease' && conn.ctx.leases.get(id)?.ephemeral) continue;
+    if (!isOwnerAction(conn) && !party(id) && authorize(snap, conn.identity.nodeId, {type: 'discover', node: id}, {isReadOnly}) !== 'allowed') continue;
     discoverable.add(id);
     for (let p: string | null = id; p && !visible.has(p); p = snap.nodes.get(p)?.parentId ?? null) visible.add(p);
   }
@@ -95,10 +104,22 @@ const checkPermissions: Op = (params, conn) => {
   return mode === 'exact' ? {allowed: decision === 'allowed'} : {decision};
 };
 
+// as: the owner switches to any node once; a holder (or the owner) switches to a lease, after which the connection
+// works through it and cannot switch again.
 const as: Op = (params, conn) => {
   const {node} = object(params);
-  if (!conn.identity.owner) throw new PappaiError('pappai.permission_denied', 'Only an owner connection can switch its identity, once');
   if (typeof node !== 'string' || !conn.ctx.tree.get(node)) throw new PappaiError('pappai.not_found', `No node ${node}`);
+  if (conn.ctx.tree.get(node)!.type === 'lease') {
+    const denied = new PappaiError('pappai.permission_denied', 'Not a holder of this lease');
+    if (conn.identity.lease) throw new PappaiError('pappai.permission_denied', 'A connection through a lease cannot switch again');
+    const row = conn.ctx.leases.get(node);
+    if (!row) throw new PappaiError('pappai.not_found', `No node ${node}`);
+    if (!conn.identity.owner && !row.holders.some(h => h.node === conn.identity.nodeId)) throw denied;
+    conn.ctx.leases.check(node);
+    conn.enterLease({id: node, lessor: row.lessor, holder: conn.identity.owner ? '~' : conn.identity.nodeId});
+    return me({}, conn);
+  }
+  if (!conn.identity.owner) throw new PappaiError('pappai.permission_denied', 'Only an owner connection can switch its identity, once');
   conn.become(node);
   return me({}, conn);
 };
@@ -121,7 +142,8 @@ const call: Op = async (params, conn) => {
     ? await conn.ctx.streams.expect(streamKey as string, conn.identity.nodeId, streams as string[], conn.ctx.streamTimeoutMs ?? 10_000)
     : new Map();
   try {
-    const result = await conn.ctx.apps.call(node, method, data, {from: conn.identity.nodeId, signal: abort.signal,
+    const lease = conn.identity.lease;
+    const result = await conn.ctx.apps.call(node, method, data, {from: lease ? lease.lessor : conn.identity.nodeId, lease: lease?.id ?? null, holder: lease?.holder ?? null, signal: abort.signal,
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout')}});
     const out = sockets.get('stdout');
     if (out) await new Promise(r => { out.end(); out.once('close', r); setTimeout(r, 2000); });
@@ -169,7 +191,13 @@ const cancel: Op = (params, conn) => {
 const publish: Op = (params, conn) => {
   const {event, data = {}, to} = object(params);
   if (typeof event !== 'string') throw new PappaiError('pappai.invalid_input', 'publish requires an event name');
-  const contract = conn.ctx.tree.snapshot().nodes.get(conn.identity.nodeId)?.contract ?? {};
+  // Through a lease the event is the lessor's, when the lease's own rules allow that event.
+  const lease = conn.identity.lease;
+  const snap = conn.ctx.tree.snapshot();
+  const source = lease ? lease.lessor : conn.identity.nodeId;
+  if (lease && levelOf(snap, lease.id, {type: 'event', node: source, event}, {isReadOnly}) !== 'allowed')
+    throw new PappaiError('pappai.permission_denied', `The lease does not allow publishing ${event}`);
+  const contract = snap.nodes.get(source)?.contract ?? {};
   const feature = contract[event] as {type?: string; schema?: {data?: object}} | undefined;
   if (!feature || feature.type !== 'event') throw new PappaiError('pappai.invalid_input', `${event} is not an event in the contract`);
   if (feature.schema?.data) {
@@ -177,7 +205,7 @@ const publish: Op = (params, conn) => {
     if (!fn(data)) throw new PappaiError('pappai.invalid_input', `The event data does not match the schema: ${fn.errors![0].message}`);
   }
   if (to !== undefined && validateSelector(to)) throw new PappaiError('pappai.invalid_input', 'to must be a selector');
-  conn.ctx.bus.emit(conn.identity.nodeId, event, data, undefined, to as never);
+  conn.ctx.bus.emit(source, event, data, undefined, to as never);
   return {};
 };
 

@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Cgroups } from './cgroups.ts';
 import type { Config } from './config.ts';
 import { EventBus } from './events.ts';
+import { LeasesRuntime } from './leases.ts';
 import { StreamHub } from './streams.ts';
 import { Tree } from './tree.ts';
 
@@ -10,11 +11,13 @@ export type Apps = {
   reconfigured(node: string): void; usesSecret?(node: string, key: string): boolean;
   start(node: string): {status: string}; stop(node: string): {status: string}; status(node: string): {status: string; reason: string | null};
   acceptCallStream?(socket: import('node:stream').Duplex, listener: {nodeId: string}, header: {call?: unknown; channel?: unknown}): boolean;
-  call(node: string, method: string, input: unknown, opts: {from: string; signal?: AbortSignal; stdio?: {stdin?: import('node:stream').Readable; stdout?: import('node:stream').Writable}}): Promise<unknown>;
+  call(node: string, method: string, input: unknown, opts: {from: string; lease?: string | null; holder?: string | null; signal?: AbortSignal; stdio?: {stdin?: import('node:stream').Readable; stdout?: import('node:stream').Writable}}): Promise<unknown>;
 };
-export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; streams: StreamHub; cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number; apps?: Apps};
+export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; streams: StreamHub; cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number; apps?: Apps; leases: LeasesRuntime};
 
 export function createContext(db: DatabaseSync, extra: {cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number} = {}): Context {
   const tree = new Tree(db);
-  return {db, tree, bus: new EventBus(tree), streams: new StreamHub(), ...extra};
+  const ctx = {db, tree, bus: new EventBus(tree), streams: new StreamHub(), ...extra} as Context;
+  ctx.leases = new LeasesRuntime(ctx);
+  return ctx;
 }
