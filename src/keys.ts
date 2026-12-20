@@ -135,7 +135,29 @@ export function computeKeys(snap: Snapshot): Map<string, NodeKeys> {
     signatures.set(node, sig);
     for (const d of dependents.get(node)!) if (!queued.has(d)) { queued.add(d); queue.push(d); }
   }
+  markCycles(snap, state);
   return state;
+}
+
+// Derived keys whose definitions form a cycle across nodes (A's key from B's, B's from A's) never receive a source;
+// they report cycle rather than source_missing. Within one node ownKeys already detects cycles.
+function markCycles(snap: Snapshot, state: Map<string, NodeKeys>) {
+  const next = (node: string, name: string): [string, string] | null => {
+    const def = snap.nodes.get(node)?.files.keys?.[name];
+    if (!def || def.origin === undefined || def.key === undefined) return null;
+    const origin = resolveOrigin(snap, node, def.origin);
+    return origin ? [origin, def.key] : null;
+  };
+  for (const [node, keys] of state) for (const name of Object.keys(keys.own)) {
+    if (keys.own[name].error !== 'source_missing') continue;
+    const seen = new Set<string>();
+    for (let at = next(node, name); at; at = next(at[0], at[1])) {
+      if (at[0] === node && at[1] === name) { keys.own[name] = {...keys.own[name], error: 'cycle'}; break; }
+      const id = `${at[0]} ${at[1]}`;
+      if (seen.has(id) || !state.get(at[0])?.own[at[1]]?.error) break;
+      seen.add(id);
+    }
+  }
 }
 
 // The first open rule matching a receipt decides how it is opened; no match means not opened.

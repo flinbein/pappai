@@ -49,3 +49,51 @@ test('warnings', () => {
   assert.equal(s.own.find(o => o.name === 'lost')!.error, 'source_missing');
   assert.equal(s.own.find(o => o.name === 'wide')!.error, 'wider_than_source');
 });
+
+test('rule_unreceived matches rule selectors instead of comparing them as text', () => {
+  const {t, ricardo, bots} = world();
+  const files = t.files(bots).files;
+  t.setFiles(bots, {...files, open: [{origin: '..', key: 'home', action: 'open'}, {origin: '~/*', key: 'ro', action: 'open-r'}, {origin: '~', key: 'home', action: 'open'}]});
+  const s = stateOf(t, bots);
+  assert.deepEqual(s.warnings.filter(w => w.code === 'rule_unreceived').map(w => w.rule), [2]);
+  void ricardo;
+});
+
+test('exclude_overridden is reported once and also for a received key opened inside the exclusion', () => {
+  const t = newTree();
+  const top = t.create('~', 'team', {name: 'TOP', files: {open: [], keys: {
+    a: {origin: '..', key: 'workspace', path: '/a', access: 'RW', exclude: ['/secret']},
+    b: {origin: '..', key: 'workspace', path: '/a/secret/inner', access: 'R'},
+    c: {origin: '..', key: 'workspace', path: '/c', access: 'RW', exclude: ['/x']},
+    d: {origin: '..', key: 'workspace', path: '/c/x', access: 'R'},
+  }}}).id;
+  const kid = t.create(top, 'team', {name: 'KID', files: {open: [{action: 'open'}]}}).id;
+  const w = stateOf(t, kid).warnings.filter(x => x.code === 'exclude_overridden').map(x => [x.key, x.path]);
+  assert.deepEqual(w.sort(), [['a', '/workspace/a/secret'], ['c', '/workspace/c/x']]);
+});
+
+test('a cycle of derived keys across nodes reports cycle', () => {
+  const t = newTree();
+  const g1 = t.create('~', 'team', {name: 'G1'}).id;
+  const g2 = t.create('~', 'team', {name: 'G2'}).id;
+  t.setPermissions(g1, null);
+  t.setPermissions(g2, null);
+  t.setMembers(g1, [g2]);
+  t.setMembers(g2, [g1]);
+  t.setFiles(g1, {open: [], keys: {x: {origin: g2, key: 'y', path: '', access: 'R'}}});
+  t.setFiles(g2, {open: [], keys: {y: {origin: g1, key: 'x', path: '', access: 'R'}}});
+  assert.equal(stateOf(t, g1).own.find(o => o.name === 'x')!.error, 'cycle');
+  assert.equal(stateOf(t, g2).own.find(o => o.name === 'y')!.error, 'cycle');
+});
+
+test('absolute keys warn wider_than_source and show no mode without paths', () => {
+  const {t, ricardo} = world();
+  const kid = t.create(ricardo, 'team', {name: 'KID', files: {open: [{action: 'open'}], keys: {
+    wide: {path: '/workspace/ro', access: 'RW'},
+    nowhere: {path: '/workspace/elsewhere', access: 'RW'},
+  }}}).id;
+  const s = stateOf(t, kid);
+  assert.equal(s.own.find(o => o.name === 'wide')!.error, 'wider_than_source');
+  const nowhere = s.own.find(o => o.name === 'nowhere')!;
+  assert.deepEqual([nowhere.mode, nowhere.paths, nowhere.error], [null, [], 'source_missing']);
+});

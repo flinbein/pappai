@@ -41,9 +41,9 @@ A key with `origin` and `key` is derived from one key: `origin` names the node t
 
 A key without `origin` is an absolute path; it cannot be `/` or cover a system path such as `/etc`, `/usr`, `/run` or `/tmp`. For each sub-path its mode is the lower of `access` and what the node received there, so it never widens access and respects the restrictions of the keys that cover it. The workspace owns the key `workspace` on `/workspace`.
 
-`exclude` lists sub-paths that the key hides. An exclusion applies to its own key only: another open key that covers the same path still grants access, and `$.files.state` warns about it.
+`exclude` lists sub-paths that the key hides. An exclusion applies to its own key only: another open key that covers the same path, or a received key opened inside the excluded path, still grants access, and `$.files.state` warns about it once (`exclude_overridden`). A key of the node's own inside an exclusion is a deliberate exception and does not warn.
 
-Changing keys affects new processes. A key whose source is no longer received grants nothing, and `$.files.state` reports `source_missing`.
+Changing keys affects new processes. A key whose source is no longer received grants nothing, and `$.files.state` reports `source_missing`; so does an absolute key whose path the node received nothing on, and an absolute key asking for more than it received reports `wider_than_source`. Derived keys that reference each other, also across nodes, report `cycle`. An open rule that names a key warns `rule_unreceived` when no received key matches its selectors.
 
 ## File operations
 
@@ -60,7 +60,7 @@ The `files.*` operations see exactly what a process of the identity would see: e
 | `files.move`, `files.copy` | `from`, `to`, `overwrite?`, `recursive?` (copy) |
 | `files.access` | `path` → `{mode, sources, masked}` |
 
-Inline content is limited to 1 MiB. Errors: `pappai.permission_denied`, `pappai.not_found`, `pappai.file_exists`, `pappai.not_empty`, `pappai.wrong_type` and `pappai.io`. A path inside an exclusion always gives `pappai.permission_denied`, whether or not it exists. The CLI offers `pappai files ls|stat|read|write|mkdir|rm|mv|cp|access`.
+Inline content is limited to 1 MiB. Errors: `pappai.permission_denied`, `pappai.not_found`, `pappai.file_exists`, `pappai.not_empty`, `pappai.wrong_type` and `pappai.io`. A path inside an exclusion always gives `pappai.permission_denied`, whether or not it exists. The CLI offers `pappai files ls|stat|read|write|mkdir|rm|mv|cp|access`; `--` ends the options, so a later path may start with `-`.
 
 ## Checking access
 

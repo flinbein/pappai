@@ -57,3 +57,9 @@ test('absolute keys cannot cover the root or system paths', () => {
     assert.equal(pathOf({open: [], keys: {a: {path, access: 'R'}}}), '/keys/a/path', path);
   validateFiles({open: [], keys: {a: {path: '/workspace', access: 'RW'}, b: {path: '/srv/data', access: 'R'}, c: {path: '/etcetera', access: 'R'}}});
 });
+
+test('a string selector "!@x" is refused', () => {
+  for (const origin of ['!@x', '!@', ['!@x', true]]) {
+    assert.throws(() => validateFiles({open: [{origin, action: 'open'}]}), (e: any) => e.code === 'pappai.invalid_input' && e.data.path === '/open/0/origin');
+  }
+});
