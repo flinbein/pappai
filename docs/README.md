@@ -1,5 +1,7 @@
 # pappai wiki
 
+> **pappai v2 is under construction on this branch.** Pages that have not been rewritten describe v1. See [the v2 developer notes](dev/v2.md).
+
 Use this guide to configure a workspace for applications and agents. Permissions control which operations each participant may perform. Methods and events let participants communicate.
 
 | Task | Guide |
