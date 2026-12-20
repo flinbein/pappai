@@ -13,7 +13,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai discover [--description]
   pappai help NODE
   pappai checkPermissions JSON|@FILE
-  pappai call NODE METHOD [JSON|@FILE] [--read PATH]... [--write PATH]... [--lease JSON|ID] [--stdin|--no-stdin] [--stdout|--no-stdout] [--result FILE]
+  pappai call NODE METHOD [JSON|@FILE] [--read PATH]... [--write PATH]... [--lease JSON|ID] [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]
   pappai subscribe [NODE [PATTERN]]
   pappai publish EVENT [JSON] [--to SELECTOR]
   pappai secret list | secret set KEY [VALUE|-] [--delete]   (inside a handler process)
@@ -115,9 +115,9 @@ def build_request(args):
         positional = []
         it = iter(rest)
         for a in it:
-            if a in ('--stdin', '--stdout'):
+            if a in ('--stdin', '--stdout', '--tty'):
                 flags[a[2:]] = True
-            elif a in ('--no-stdin', '--no-stdout'):
+            elif a in ('--no-stdin', '--no-stdout', '--no-tty'):
                 flags[a[5:]] = False
             elif a == '--result':
                 flags['result'] = next(it, None) or usage('--result requires FILE')
@@ -299,6 +299,36 @@ def lend_for_call(conn, reader, flags):
         keys[name] = {'origin': src['origin'], 'key': src['key'], 'path': rel, 'access': access}
     return lease
 
+def call_with_terminal(conn, reader, path, params, flags):
+    """Runs the method on a terminal: raw keyboard in, terminal output out, window size changes sent with resize."""
+    import signal, termios, tty as ttymod
+    size = os.get_terminal_size() if sys.stdout.isatty() else os.terminal_size((24, 80))
+    key = uuid.uuid4().hex + uuid.uuid4().hex
+    send(conn, {'id': 1, 'method': 'call', 'params': dict(params, streamKey=key, streams=['terminal'], terminal={'rows': size.lines, 'cols': size.columns})})
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(path)
+    s.sendall((json.dumps({'stream': {'key': key, 'channel': 'terminal'}}) + '\n').encode())
+    saved = termios.tcgetattr(sys.stdin.fileno()) if sys.stdin.isatty() else None
+    counter = [100]
+
+    def resized(*_):
+        now = os.get_terminal_size()
+        counter[0] += 1
+        send(conn, {'id': counter[0], 'method': 'resize', 'params': {'id': 1, 'rows': now.lines, 'cols': now.columns}})
+    try:
+        if saved:
+            ttymod.setraw(sys.stdin.fileno())
+            signal.signal(signal.SIGWINCH, resized)
+        threading.Thread(target=pump, args=(sys.stdin.buffer, s), daemon=True).start()
+        out = threading.Thread(target=pump, args=(s, sys.stdout.buffer))
+        out.start()
+        reply = reader.wait(1)
+        out.join(timeout=5)
+    finally:
+        if saved:
+            termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, saved)
+    return finish_call(reply, flags, printed=True)
+
 def call_with_streams(path, identity, params, flags):
     """Calls a method, connecting the streams it declares (required always, optional when redirected)."""
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -323,6 +353,11 @@ def call_with_streams(path, identity, params, flags):
         # Without permission to read the method's description, offer the redirected streams; the method ignores
         # streams it does not declare.
         declared = {name: 'optional' for name in ('stdin', 'stdout')}
+    tty = flags.get('tty')
+    if tty is True or (tty is None and declared.get('terminal') and sys.stdin.isatty() and sys.stdout.isatty()):
+        if not declared.get('terminal') and info and 'result' in info:
+            usage(f'{params["method"]} does not declare a terminal')
+        return call_with_terminal(conn, reader, path, params, flags)
     streams = []
     for name, redirected in (('stdin', not sys.stdin.isatty()), ('stdout', not sys.stdout.isatty())):
         level = declared.get(name)

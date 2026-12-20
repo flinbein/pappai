@@ -14,6 +14,7 @@ import { FILE_OPS, fileOperation } from './files-api.ts';
 import { launch, type Forward } from './process.ts';
 import { callSystem, isReadOnly, SYSTEM_METHODS } from './system.ts';
 import { ACCOUNT_OPS } from './account-ops.ts';
+import { PTY_FORWARD, terminalArgv, terminalControl, terminalSize } from './terminal.ts';
 
 const object = (params: unknown): Record<string, unknown> => {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) throw new PappaiError('pappai.invalid_input', 'Parameters must be an object');
@@ -126,7 +127,7 @@ const as: Op = (params, conn) => {
 };
 
 const call: Op = async (params, conn) => {
-  const {node, method, input, streamKey, streams = [], lease: lend} = object(params);
+  const {node, method, input, streamKey, streams = [], lease: lend, terminal: wanted} = object(params);
   if (typeof node !== 'string' || typeof method !== 'string') throw new PappaiError('pappai.invalid_input', 'call requires string node and method');
   if (method.startsWith('$.')) return callSystem(conn, node, method, input ?? {});
   const target = conn.ctx.tree.get(node);
@@ -134,7 +135,9 @@ const call: Op = async (params, conn) => {
   const data = input ?? {};
   if (authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method, data}, {owner: conn.identity.owner, isReadOnly}) !== 'allowed')
     throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
-  if (!Array.isArray(streams) || !streams.every(c => c === 'stdin' || c === 'stdout')) throw new PappaiError('pappai.invalid_input', 'streams lists stdin and stdout');
+  if (!Array.isArray(streams) || !streams.every(c => c === 'stdin' || c === 'stdout' || c === 'terminal')) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and terminal');
+  const size = wanted === undefined ? undefined : terminalSize(wanted);
+  if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');
   // A lease for this call: an existing lease of the caller lent to the target, or an ephemeral one that lives with
   // the call. Files alone need only the right to call; rpc needs the lend permit.
   let callLease: string | null = null;
@@ -166,7 +169,10 @@ const call: Op = async (params, conn) => {
     : new Map();
   try {
     const lease = conn.identity.lease;
-    const result = await conn.ctx.apps.call(node, method, data, {from: lease ? lease.lessor : conn.identity.nodeId, lease: lease?.id ?? callLease, holder: lease?.holder ?? null, signal: abort.signal,
+    const control = terminalControl();
+    if (size) resizers(conn).set(requestId, control.resize);
+    const result = await conn.ctx.apps.call(node, method, data, {
+      ...(size ? {terminal: {stream: sockets.get('terminal')!, size, control}} : {}),from: lease ? lease.lessor : conn.identity.nodeId, lease: lease?.id ?? callLease, holder: lease?.holder ?? null, signal: abort.signal,
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout')}});
     const out = sockets.get('stdout');
     if (out) await new Promise(r => { out.end(); out.once('close', r); setTimeout(r, 2000); });
@@ -175,19 +181,31 @@ const call: Op = async (params, conn) => {
     for (const s of sockets.values()) s.destroy();
   }
   } finally {
+    resizers(conn).delete(requestId);
     if (ephemeral) conn.ctx.leases.revoke(ephemeral, 'callEnded');
   }
+};
+
+// Terminal sizes for the outstanding requests of a connection: resize({id, rows, cols}).
+const RESIZERS = new WeakMap<object, Map<unknown, (size: {rows: number; cols: number}) => void>>();
+const resizers = (conn: object) => { let m = RESIZERS.get(conn); if (!m) RESIZERS.set(conn, m = new Map()); return m; };
+const resize: Op = (params, conn) => {
+  const {id, ...size} = object(params);
+  const fn = resizers(conn).get(id);
+  if (!fn) throw new PappaiError('pappai.not_found', 'No terminal request with that ID');
+  fn(terminalSize(size));
+  return {};
 };
 
 // Streams of a request through a lease may come from the lease's sockets or the holder's own.
 const streamOwners = (conn: Parameters<Op>[1]) => conn.identity.lease ? [conn.identity.nodeId, conn.identity.lease.holder] : [conn.identity.nodeId];
 
-const STREAM_CHANNELS = new Set(['stdin', 'stdout', 'stderr']);
+const STREAM_CHANNELS = new Set(['stdin', 'stdout', 'stderr', 'terminal']);
 
 // run: a sandboxed process with the connection's identity. Streams are separate connections with a stream header;
 // the reply comes when the process exits. Closing the connection stops the process.
 const run: Op = async (params, conn) => {
-  const {argv, cwd, env, rpc, forward, streamKey, streams = []} = object(params);
+  const {argv, cwd, env, rpc, forward, streamKey, streams = [], terminal: wanted} = object(params);
   if (!Array.isArray(streams) || !streams.every(c => typeof c === 'string' && STREAM_CHANNELS.has(c))) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and stderr');
   if (env !== undefined && (typeof env !== 'object' || env === null || Array.isArray(env))) throw new PappaiError('pappai.invalid_input', 'env must be an object');
   if (forward !== undefined && (!Array.isArray(forward) || !forward.every(f => f && typeof f.src === 'string' && typeof f.dst === 'string' && (f.mode ?? 'ro') in {ro: 1, rw: 1})))
@@ -195,9 +213,20 @@ const run: Op = async (params, conn) => {
   const sockets = streams.length
     ? await conn.ctx.streams.expect(streamKey as string, streamOwners(conn), streams as string[], conn.ctx.streamTimeoutMs ?? 10_000)
     : new Map();
+  const size = wanted === undefined ? undefined : terminalSize(wanted);
+  if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');
   const abort = new AbortController();
   conn.onClose(() => abort.abort());
+  const requestId = conn.currentRequestId;
+  const control = terminalControl();
+  if (size) resizers(conn).set(requestId, control.resize);
   try {
+    if (size) {
+      const term = sockets.get('terminal')!;
+      return await launch(conn.ctx, conn.identity, terminalArgv(argv as string[], size), {cwd: cwd as string | undefined,
+        env: {TERM: 'xterm-256color', ...(env as Record<string, string> | undefined)}, rpc: rpc === true, signal: abort.signal,
+        stdio: {stdin: term, stdout: term}, trustedForward: [PTY_FORWARD], channel: control.channel});
+    }
     const result = await launch(conn.ctx, conn.identity, argv as string[], {
       cwd: cwd as string | undefined, env: env as Record<string, string> | undefined, rpc: rpc === true,
       forward: (forward as Forward[] | undefined)?.map(f => ({src: f.src, dst: f.dst, mode: f.mode ?? 'ro'})),
@@ -206,6 +235,7 @@ const run: Op = async (params, conn) => {
     await Promise.all(['stdout', 'stderr'].map(c => sockets.get(c)).filter(Boolean).map(s => new Promise(r => { s.end(); s.once('close', r); setTimeout(r, 2000); })));
     return result;
   } finally {
+    resizers(conn).delete(requestId);
     for (const s of sockets.values()) s.destroy();
   }
 };
@@ -250,6 +280,6 @@ const subscriptions: Record<string, Op> = {
   'subscriptions.get': (_params, conn) => ({subscriptions: conn.ctx.bus.get(conn)}),
 };
 
-export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['cancel', cancel], ['publish', publish], ['run', run],
+export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['cancel', cancel], ['publish', publish], ['run', run], ['resize', resize],
   ...FILE_OPS.map(op => [`files.${op}`, ((params, conn) => fileOperation(conn, op, object(params))) as Op] as [string, Op]), ...Object.entries(subscriptions), ...ACCOUNT_OPS]);
 

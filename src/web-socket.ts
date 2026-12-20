@@ -2,13 +2,16 @@
 // message is {"stream": {...}} carries the raw bytes of a stream instead. The identity is checked on connecting and
 // again before every request; a failed check closes the socket.
 import type { IncomingMessage, Server } from 'node:http';
-import type { Duplex } from 'node:stream';
+import { Duplex, PassThrough, Writable } from 'node:stream';
 import { createWebSocketStream, WebSocketServer, type WebSocket } from 'ws';
 import { resolveWebIdentity } from './auth.ts';
 import { Connection, type Identity } from './connection.ts';
 import type { Context } from './context.ts';
 import { HttpError, originAllowed, webIdentity } from './http.ts';
 import { builtinOps } from './ops.ts';
+import { launch } from './process.ts';
+import { PappaiError } from './protocol.ts';
+import { PTY_FORWARD, terminalArgv, terminalControl, terminalSize } from './terminal.ts';
 
 type Upgrade = (ctx: Context, req: IncomingMessage, ws: WebSocket, identity: Identity) => void;
 
@@ -17,7 +20,7 @@ function reject(socket: Duplex, status: number, message: string) {
 }
 
 // Upgrades requests for the given paths after checking Origin and the identity.
-export function attachWebSockets(server: Server, ctx: Context, routes: Record<string, Upgrade> = {'/api/ws/web': serveWeb}) {
+export function attachWebSockets(server: Server, ctx: Context, routes: Record<string, Upgrade> = {'/api/ws/web': serveWeb, '/api/ws/terminal': serveTerminal}) {
   const wss = new WebSocketServer({noServer: true, maxPayload: 16 * 1024 * 1024});
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => socket.destroy());
@@ -76,4 +79,36 @@ export function serveWeb(ctx: Context, req: IncomingMessage, ws: WebSocket, iden
   });
   ws.on('close', () => conn?.close());
   ws.on('error', () => conn?.close());
+}
+
+// The web terminal /api/ws/terminal?as=ID: the first text frame is {"start": {rows, cols, argv?}}; binary frames are the
+// terminal's bytes both ways; later text frames {"resize": {rows, cols}}. The controller answers {"exit": …} or
+// {"error": …} as a text frame and closes. Closing the socket stops the process.
+export function serveTerminal(ctx: Context, _req: IncomingMessage, ws: WebSocket, identity: Identity) {
+  const abort = new AbortController();
+  const input = new PassThrough();
+  const output = new Writable({write(chunk, _e, cb) { if (ws.readyState === ws.OPEN) ws.send(chunk, {binary: true}); cb(); }});
+  const term = Duplex.from({readable: input, writable: output});
+  const control = terminalControl();
+  let started = false;
+  const finish = (frame: object) => { if (ws.readyState === ws.OPEN) { ws.send(JSON.stringify(frame)); ws.close(); } };
+  ws.on('message', (data, binary) => {
+    if (binary) { if (started) input.write(data as Buffer); return; }
+    let m: any;
+    try { m = JSON.parse(String(data)); } catch { return; }
+    try {
+      if (m.resize && started) control.resize(terminalSize(m.resize));
+      if (!m.start || started) return;
+      const size = terminalSize(m.start);
+      const argv = Array.isArray(m.start.argv) && m.start.argv.length ? m.start.argv : ['/bin/sh', '-l'];
+      started = true;
+      launch(ctx, identity, terminalArgv(argv, size), {env: {TERM: 'xterm-256color'}, rpc: true, signal: abort.signal,
+        stdio: {stdin: term, stdout: term}, trustedForward: [PTY_FORWARD], channel: control.channel})
+        .then(r => finish({exit: r}), e => finish({error: e instanceof PappaiError ? e.toJSON() : {code: 'pappai.failed', message: 'Cannot start the terminal'}}));
+    } catch (e) {
+      finish({error: e instanceof PappaiError ? e.toJSON() : {code: 'pappai.failed', message: 'Invalid terminal request'}});
+    }
+  });
+  ws.on('close', () => { abort.abort(); input.end(); });
+  ws.on('error', () => abort.abort());
 }
