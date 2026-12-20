@@ -79,3 +79,73 @@ test('the server keeps an error handler after it starts listening', {skip}, asyn
   const server = await listenAdminSocket(path, ctx);
   try { assert.ok(server.listenerCount('error') > 0); } finally { server.close(); }
 });
+
+test('an existing directory writable by others is refused, not chmodded', {skip}, async () => {
+  const {dir, ctx} = setup();
+  const { chmodSync } = await import('node:fs');
+  chmodSync(dir, 0o1777);
+  await assert.rejects(listenAdminSocket(join(dir, 'rpc.sock'), ctx), /writable by others/);
+  assert.equal(statSync(dir).mode & 0o7777, 0o1777);
+});
+
+test('an existing private directory keeps its mode; the socket itself is owner-only', {skip}, async () => {
+  const {dir, ctx} = setup();
+  const { chmodSync } = await import('node:fs');
+  chmodSync(dir, 0o755);
+  const path = join(dir, 'rpc.sock');
+  const server = await listenAdminSocket(path, ctx);
+  try {
+    assert.equal(statSync(dir).mode & 0o777, 0o755);
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    assert.equal((await request(path, {id: 1, method: 'me'})).result.id, '~');
+  } finally { server.close(); }
+});
+
+// Collects everything the server sends until it closes the connection.
+function readUntilClose(client: import('node:net').Socket): Promise<string> {
+  return new Promise(resolve => {
+    let buf = '';
+    client.on('data', d => { buf += d; });
+    client.on('error', () => {});
+    client.on('close', () => resolve(buf));
+  });
+}
+
+test('a line over 16 MiB gets an id:null error and the connection is closed', {skip}, async () => {
+  const {path, ctx} = setup();
+  const server = await listenAdminSocket(path, ctx);
+  try {
+    const { connect } = await import('node:net');
+    const client = connect(path);
+    await new Promise(r => client.once('connect', r));
+    const received = readUntilClose(client);
+    const chunk = Buffer.alloc(1024 * 1024, 'a');
+    // 17 MiB without a newline, then more data the server must ignore.
+    for (let i = 0; i < 17 && !client.destroyed; i++) client.write(chunk);
+    if (!client.destroyed) client.write('{"id":1,"method":"me"}\n');
+    const text = await Promise.race([received, new Promise<string>((_, reject) => setTimeout(() => reject(new Error('not closed')), 10_000))]);
+    const lines = text.split('\n').filter(Boolean).map(l => JSON.parse(l));
+    assert.deepEqual(lines, [{id: null, error: {code: 'pappai.invalid_request', message: 'Line too long'}}]);
+  } finally { server.close(); }
+});
+
+test('a client disconnect closes its connection and runs the work bound to it', {skip}, async () => {
+  const {dir, ctx} = setup();
+  const { connect, createServer } = await import('node:net');
+  const { serveConnections } = await import('../src/admin-socket.ts');
+  let closed!: () => void;
+  const done = new Promise<void>(r => { closed = r; });
+  const ops = new Map<string, import('../src/connection.ts').Op>([['hold', (_p, conn) => { conn.onClose(closed); return new Promise(() => {}); }]]);
+  const server = createServer();
+  const path = join(dir, 'hold.sock');
+  await new Promise<void>(r => server.listen(path, r));
+  serveConnections(server, ctx, {nodeId: '~', owner: true}, ops);
+  try {
+    const client = connect(path);
+    await new Promise(r => client.once('connect', r));
+    client.write('{"id":1,"method":"hold"}\n');
+    await new Promise(r => setTimeout(r, 100));
+    client.destroy();
+    await Promise.race([done, new Promise((_, reject) => setTimeout(() => reject(new Error('connection not closed')), 5000))]);
+  } finally { server.close(); }
+});

@@ -20,7 +20,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai setup APP -- PROGRAM [ARG...]   (PROGRAM gets PAPPAI_SETUP; it uses pappai --as "$PAPPAI_SETUP" files|secret|submit)
   pappai submit MANIFEST_JSON|@FILE
   pappai return JSON | throw ERROR_JSON | fail REASON | update JSON   (inside a handler process)
-  pappai files ls|stat|read|write|mkdir|rm|mv|cp|access PATH...
+  pappai files ls|stat|read|write|mkdir|rm|mv|cp|access [OPTION...] [--] PATH...
   pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]"""
 
 SOCKETS = ('/run/pappai/rpc.sock', '/run/pappai-admin/rpc.sock')
@@ -166,8 +166,11 @@ def build_files(rest):
         usage('files requires a command')
     cmd = FILE_ALIASES.get(rest[0], rest[0])
     args = rest[1:]
-    flags = {a for a in args if a.startswith('-') and a != '-'}
-    paths = [os.path.abspath(a) for a in args if not (a.startswith('-') and a != '-')]
+    # '--' ends the options: later arguments are paths even when they start with '-'.
+    end = args.index('--') if '--' in args else len(args)
+    is_flag = lambda a: a.startswith('-') and a != '-'
+    flags = {a for a in args[:end] if is_flag(a)}
+    paths = [os.path.abspath(a) for a in args[:end] if not is_flag(a)] + [os.path.abspath(a) for a in args[end + 1:]]
     if cmd in ('list', 'stat', 'read', 'access', 'mkdir', 'remove', 'write') and len(paths) != 1:
         usage(f'files {cmd} requires PATH')
     if cmd in ('move', 'copy') and len(paths) != 2:
@@ -415,6 +418,9 @@ def finish_call(reply, flags, printed):
             f.write(result)
     elif not printed:
         sys.stdout.write(result)
+    elif reply.get('result') not in (None, {}):
+        # stdout carried the method's output: a non-empty result goes to stderr instead of being lost.
+        sys.stderr.write(result)
     return 0
 
 
@@ -506,9 +512,11 @@ def main(argv):
     explicit = None
     identity = None
     while argv and argv[0].startswith('--'):
-        if argv[0] == '--socket' and len(argv) > 1:
+        if argv[0] in ('--socket', '--as') and len(argv) < 2:
+            usage(f'option {argv[0]} requires a value')
+        if argv[0] == '--socket':
             explicit, argv = argv[1], argv[2:]
-        elif argv[0] == '--as' and len(argv) > 1:
+        elif argv[0] == '--as':
             identity, argv = argv[1], argv[2:]
         elif argv[0] in ('-h', '--help'):
             break
@@ -565,7 +573,12 @@ def main(argv):
 
 
 def send(conn, message):
-    conn.sendall((json.dumps(message) + '\n').encode())
+    try:
+        conn.sendall((json.dumps(message) + '\n').encode())
+    except OSError:
+        # The controller closed the connection (for example after a line over its limit); its error reply,
+        # if any, is still readable.
+        pass
 
 
 class Replies:
@@ -580,9 +593,13 @@ class Replies:
             while b'\n' in self.buf:
                 line, self.buf = self.buf.split(b'\n', 1)
                 message = json.loads(line)
-                if message.get('id') == wanted:
+                # An error with id null answers a line the controller could not read (too long, not JSON).
+                if message.get('id') == wanted or ('id' in message and message['id'] is None and 'error' in message):
                     return message
-            chunk = self.conn.recv(65536)
+            try:
+                chunk = self.conn.recv(65536)
+            except OSError:
+                return None
             if not chunk:
                 return None
             self.buf += chunk

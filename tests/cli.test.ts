@@ -84,3 +84,29 @@ test('files commands on the administrator socket', {skip}, () => withSocket(asyn
   assert.equal(JSON.parse((await cli(['--socket', path, 'files', 'stat', file])).stdout).size, 5);
   assert.ok(JSON.parse((await cli(['--socket', path, 'files', 'ls', dir])).stdout).entries.some((e: any) => e.name === 'note.txt'));
 }));
+
+test('a global option without a value says so', {skip}, async () => {
+  for (const opt of ['--socket', '--as']) {
+    const r = spawnSync('python3', ['src/pappai', opt], {encoding: 'utf8'});
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, new RegExp(`option ${opt} requires a value`));
+  }
+});
+
+test('an input over the line limit shows the controller error', {skip}, () => withSocket(async (path, dir) => {
+  const file = join(dir, 'big.json');
+  writeFileSync(file, JSON.stringify({x: 'a'.repeat(17 * 1024 * 1024)}));
+  const r = await cli(['--socket', path, 'call', '~', '$.node.get', '@' + file]);
+  assert.equal(r.status, 1);
+  assert.deepEqual(JSON.parse(r.stderr), {code: 'pappai.invalid_request', message: 'Line too long'});
+}));
+
+test('files commands take paths starting with - after --', {skip}, () => withSocket(async (path, dir) => {
+  const r = await new Promise<{status: number | null; stderr: string}>(resolve => {
+    import('node:child_process').then(({execFile}) => execFile('python3', [join(process.cwd(), 'src/pappai'), '--socket', path, 'files', 'mkdir', '-p', '--', '-odd/x'], {cwd: dir},
+      (err, _out, stderr) => resolve({status: err ? (err as any).code : 0, stderr})));
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const st = await cli(['--socket', path, 'files', 'stat', '--', join(dir, '-odd', 'x')]);
+  assert.equal(JSON.parse(st.stdout).type, 'directory');
+}));

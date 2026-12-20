@@ -1,5 +1,5 @@
 // The administrator socket: a unix socket in a root-only directory, acting as the workspace with owner rights.
-import { chmodSync, mkdirSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { dirname } from 'node:path';
 import { Connection, type Context, type Op } from './connection.ts';
@@ -36,7 +36,9 @@ export function serveConnections(server: Server, ctx: Context, identity: Connect
     const first = (chunk: Buffer) => {
       head = Buffer.concat([head, chunk]);
       const nl = head.indexOf(10);
-      if (nl < 0) { if (head.length > 4096) socket.destroy(); return; }
+      // A first line over 4 KiB is no stream or MCP header: serve it as protocol, whose own limit answers a line
+      // over 16 MiB with an error instead of a silent disconnect.
+      if (nl < 0) { if (head.length > 4096) { socket.off('data', first); serveProtocol(socket, ctx, identity, head, ops); } return; }
       socket.off('data', first);
       let header: any;
       try { header = JSON.parse(head.subarray(0, nl).toString('utf8')); } catch { header = null; }
@@ -67,9 +69,17 @@ function serveProtocol(socket: Socket, ctx: Context, identity: Connection['ident
     }
   }, ops);
   ctx.bus.attach(conn);
+  // A connection closed by the controller (a line over the limit) ends its side after the error reply and keeps
+  // reading and discarding what the client still sends: destroying it with unread input would reset the
+  // connection and lose the reply. A client that does not hang up within 5 seconds is disconnected.
+  let ending = false;
   const onData = (chunk: Buffer) => {
     conn.receive(chunk);
-    if (conn.closed) socket.destroySoon();
+    if (!conn.closed || ending) return;
+    ending = true;
+    socket.end();
+    if (socket.isPaused()) socket.resume();
+    setTimeout(() => socket.destroy(), 5000).unref();
   };
   socket.on('data', onData);
   socket.on('close', () => conn.close());
@@ -88,8 +98,14 @@ function isListening(path: string): Promise<boolean> {
 
 export async function listenAdminSocket(path: string, ctx: Context): Promise<Server> {
   const dir = dirname(path);
-  mkdirSync(dir, {recursive: true, mode: 0o700});
-  chmodSync(dir, 0o700);
+  // Only a directory the controller creates is made private; an existing one (such as /tmp with --admin-socket)
+  // keeps its mode, and is refused when someone else owns it or others may write to it.
+  if (mkdirSync(dir, {recursive: true, mode: 0o700}) !== undefined) chmodSync(dir, 0o700);
+  else {
+    const st = statSync(dir);
+    if (process.getuid && st.uid !== process.getuid()) throw new Error(`The socket directory ${dir} belongs to another user`);
+    if (st.mode & 0o022) throw new Error(`The socket directory ${dir} is writable by others; use a private directory`);
+  }
   if (await isListening(path)) throw new Error(`Another controller is already listening on ${path}`);
   rmSync(path, {force: true});
   const server = createServer();
@@ -97,6 +113,7 @@ export async function listenAdminSocket(path: string, ctx: Context): Promise<Ser
     server.once('error', reject);
     server.listen(path, () => {
       server.off('error', reject);
+      try { chmodSync(path, 0o600); } catch (e) { server.close(); reject(e); return; }
       resolve();
     });
   });

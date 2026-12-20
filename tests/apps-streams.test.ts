@@ -90,5 +90,11 @@ test('pappai call connects declared streams; publish and subscribe', {skip: !lin
   const dumped = await run(['call', id, 'x.dump'], 'cli');
   assert.equal(dumped.stdout, 'bytes:cli');
   assert.equal(dumped.code, 0);
+  assert.equal(dumped.stderr, '');
+  // stdout carries the method's output, so a non-empty result goes to stderr instead of being dropped.
+  const live = await run(['call', id, 'x.live']);
+  assert.equal(live.stdout, 'PERSISTENT-{"stdout": true}');
+  assert.deepEqual(JSON.parse(live.stderr), {done: true});
+  assert.equal(live.code, 0);
   void w;
 });

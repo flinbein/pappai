@@ -16,12 +16,16 @@ export const DEFAULT_CONFIG_PATH = '/run/secrets/pappai';
 export class ConfigError extends Error {}
 
 const size = {type: 'string', pattern: '^[0-9]+(KiB|MiB|GiB|TiB)$'};
+// The panel origin: https:// and a host name (labels of letters, digits and inner hyphens) or http://localhost, an
+// optional port and an optional trailing slash; no user, path, query or fragment. loadConfig normalizes it.
+const LABEL = '[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
+const ORIGIN = `^(https://${LABEL}(\\.${LABEL})*|http://localhost)(:[0-9]{1,5})?/?$`;
 const schema = {
   type: 'object',
   additionalProperties: false,
   required: ['origin'],
   properties: {
-    origin: {type: 'string', pattern: '^(https://[^/]+|http://localhost(:[0-9]+)?)/?$'},
+    origin: {type: 'string', pattern: ORIGIN},
     listen: {
       type: 'object', additionalProperties: false, default: {},
       properties: {host: {type: 'string', minLength: 1, default: '0.0.0.0'}, port: {type: 'integer', minimum: 1, maximum: 65535, default: 8080}},
@@ -70,6 +74,11 @@ export function loadConfig(path: string): {config: Config; warnings: string[]} {
     const where = e.keyword === 'additionalProperties' ? `${e.instancePath}/${(e.params as any).additionalProperty}` : e.instancePath || '/';
     throw new ConfigError(`Invalid configuration in ${path}: ${where} ${e.message}`);
   }
+  // Lower-case host, no trailing slash, no default port: the form browsers send in Origin.
+  let url: URL | undefined;
+  try { url = new URL(value.origin); } catch { /* port out of range */ }
+  if (!url || Number(url.port || 0) > 65535) throw new ConfigError(`Invalid configuration in ${path}: /origin is not a valid origin`);
+  value.origin = url.origin;
   const warnings = value.smtp ? [] : ['SMTP is not configured. Email sign-in codes are unavailable.'];
   return {config: value, warnings};
 }

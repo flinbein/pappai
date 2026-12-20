@@ -49,3 +49,13 @@ test('apps.host is a host template with {id} in its first label', () => {
     assert.throws(() => host(bad), /\/apps\/host/, bad);
   }
 });
+
+test('origin is only a scheme and a valid host with an optional port, normalized', () => {
+  const origin = (o: string) => loadConfig(write({origin: o})).config.origin;
+  for (const bad of ['https://a b', 'https://user@host', 'https://host?q=1', 'https://host#x', 'https://host/path', 'https://-host', 'https://host..x', 'https://host:99999', 'https://', 'http://example.com'])
+    assert.throws(() => origin(bad), /\/origin/, bad);
+  assert.equal(origin('https://Pappai.Example/'), 'https://pappai.example');
+  assert.equal(origin('https://pappai.example:443'), 'https://pappai.example');
+  assert.equal(origin('https://pappai.example:8443'), 'https://pappai.example:8443');
+  assert.equal(origin('http://localhost:3000/'), 'http://localhost:3000');
+});
