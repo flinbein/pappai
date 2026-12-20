@@ -1,0 +1,69 @@
+// Service configuration: one JSON file mounted read-only from outside the container. pappai never changes it.
+import { readFileSync } from 'node:fs';
+import { Ajv } from 'ajv';
+
+export type Config = {
+  origin: string;
+  listen: {host: string; port: number};
+  paths: {data: string; sockets: string; tmp: string; web?: string};
+  smtp?: {host: string; port?: number; tls?: 'tls' | 'starttls'; user: string; password: string; from: string};
+  limits?: {memory?: string; cpu?: number; processes?: number; tmp?: string};
+};
+
+export const DEFAULT_CONFIG_PATH = '/run/secrets/pappai';
+
+export class ConfigError extends Error {}
+
+const size = {type: 'string', pattern: '^[0-9]+(KiB|MiB|GiB|TiB)$'};
+const schema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['origin'],
+  properties: {
+    origin: {type: 'string', pattern: '^(https://[^/]+|http://localhost(:[0-9]+)?)/?$'},
+    listen: {
+      type: 'object', additionalProperties: false, default: {},
+      properties: {host: {type: 'string', minLength: 1, default: '0.0.0.0'}, port: {type: 'integer', minimum: 1, maximum: 65535, default: 8080}},
+    },
+    paths: {
+      type: 'object', additionalProperties: false, default: {},
+      properties: {
+        data: {type: 'string', pattern: '^/', default: '/var/lib/pappai'},
+        sockets: {type: 'string', pattern: '^/', default: '/run/pappai-sockets'},
+        tmp: {type: 'string', pattern: '^/', default: '/var/lib/pappai/tmp'},
+        web: {type: 'string', pattern: '^/'},
+      },
+    },
+    smtp: {
+      type: 'object', additionalProperties: false, required: ['host', 'user', 'password', 'from'],
+      properties: {
+        host: {type: 'string', minLength: 1}, port: {type: 'integer', minimum: 1, maximum: 65535},
+        tls: {enum: ['tls', 'starttls']}, user: {type: 'string'}, password: {type: 'string'}, from: {type: 'string', minLength: 3},
+      },
+    },
+    limits: {
+      type: 'object', additionalProperties: false,
+      properties: {memory: size, cpu: {type: 'number', exclusiveMinimum: 0}, processes: {type: 'integer', minimum: 1}, tmp: size},
+    },
+  },
+};
+
+const validate = new Ajv({strict: true, useDefaults: true, allErrors: false}).compile<Config>(schema);
+
+export function loadConfig(path: string): {config: Config; warnings: string[]} {
+  let text: string;
+  try { text = readFileSync(path, 'utf8'); } catch (e: any) {
+    throw new ConfigError(`Cannot read the configuration file ${path}: ${e.code ?? e.message}`);
+  }
+  let value: unknown;
+  try { value = JSON.parse(text); } catch {
+    throw new ConfigError(`The configuration file ${path} is not valid JSON`);
+  }
+  if (!validate(value)) {
+    const e = validate.errors![0];
+    const where = e.keyword === 'additionalProperties' ? `${e.instancePath}/${(e.params as any).additionalProperty}` : e.instancePath || '/';
+    throw new ConfigError(`Invalid configuration in ${path}: ${where} ${e.message}`);
+  }
+  const warnings = value.smtp ? [] : ['SMTP is not configured. Email sign-in codes are unavailable.'];
+  return {config: value, warnings};
+}

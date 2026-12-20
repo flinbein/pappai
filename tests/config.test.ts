@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { loadConfig } from '../src/config.ts';
+
+const dir = mkdtempSync(join(tmpdir(), 'pappai-config-'));
+let n = 0;
+const writeRaw = (text: string) => { const file = join(dir, `c${n++}.json`); writeFileSync(file, text); return file; };
+const write = (value: unknown) => writeRaw(JSON.stringify(value));
+
+test('minimal config gets defaults and an smtp warning', () => {
+  const {config, warnings} = loadConfig(write({origin: 'https://pappai.example'}));
+  assert.deepEqual(config.listen, {host: '0.0.0.0', port: 8080});
+  assert.equal(config.paths.data, '/var/lib/pappai');
+  assert.equal(config.paths.sockets, '/run/pappai-sockets');
+  assert.equal(config.paths.tmp, '/var/lib/pappai/tmp');
+  assert.deepEqual(warnings, ['SMTP is not configured. Email sign-in codes are unavailable.']);
+});
+
+test('full config has no warnings', () => {
+  const {config, warnings} = loadConfig(write({
+    origin: 'http://localhost:3000', listen: {host: '127.0.0.1', port: 3000},
+    smtp: {host: 'smtp.example', tls: 'starttls', user: 'u', password: 'p', from: 'pappai@example'},
+    limits: {memory: '1GiB', cpu: 1.5, processes: 256, tmp: '512MiB'},
+  }));
+  assert.equal(config.smtp?.tls, 'starttls');
+  assert.deepEqual(warnings, []);
+});
+
+test('unknown or invalid field names the field', () => {
+  assert.throws(() => loadConfig(write({origin: 'https://x', listen: {port: 'a'}})), /\/listen\/port/);
+  assert.throws(() => loadConfig(write({origin: 'https://x', extra: 1})), /extra/);
+  assert.throws(() => loadConfig(write({origin: 'ftp://x'})), /\/origin/);
+  assert.throws(() => loadConfig(write({origin: 'https://x', limits: {memory: 'lots'}})), /\/limits\/memory/);
+});
+
+test('missing file', () => assert.throws(() => loadConfig('/nonexistent/pappai'), /\/nonexistent\/pappai/));
+
+test('invalid json', () => assert.throws(() => loadConfig(writeRaw('{')), /JSON/));
