@@ -111,7 +111,8 @@ const call: Op = (params, conn) => {
   if (authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method, data}, {owner: conn.identity.owner, isReadOnly}) !== 'allowed')
     throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
   const abort = new AbortController();
-  conn.onClose(() => abort.abort());
+  conn.onCancel(conn.currentRequestId, () => abort.abort(new PappaiError('pappai.cancelled', 'The call was cancelled')));
+  conn.onClose(() => abort.abort(new PappaiError('pappai.cancelled', 'The connection closed')));
   return conn.ctx.apps.call(node, method, data, {from: conn.identity.nodeId, signal: abort.signal});
 };
 
@@ -143,6 +144,12 @@ const run: Op = async (params, conn) => {
   }
 };
 
+const cancel: Op = (params, conn) => {
+  const {id} = object(params);
+  if ((typeof id !== 'string' && typeof id !== 'number') || !conn.cancel(id)) throw new PappaiError('pappai.not_found', 'No outstanding request with that ID');
+  return {};
+};
+
 const subscriptions: Record<string, Op> = {
   'subscriptions.add': (params, conn) => { conn.ctx.bus.add(conn, validateSubscriptions(object(params).subscriptions)); return {}; },
   'subscriptions.set': (params, conn) => { conn.ctx.bus.set(conn, validateSubscriptions(object(params).subscriptions)); return {}; },
@@ -155,5 +162,5 @@ const subscriptions: Record<string, Op> = {
   'subscriptions.get': (_params, conn) => ({subscriptions: conn.ctx.bus.get(conn)}),
 };
 
-export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['run', run],
+export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['cancel', cancel], ['run', run],
   ...FILE_OPS.map(op => [`files.${op}`, ((params, conn) => fileOperation(conn, op, object(params))) as Op] as [string, Op]), ...Object.entries(subscriptions)]);

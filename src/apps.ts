@@ -36,10 +36,13 @@ function methodError(err: unknown): PappaiError {
 }
 
 type Running = {abort: AbortController};
+type Slot = {active: number; waiting: {start: () => void; drop: (e: PappaiError) => void}[]};
+const DEFAULT_TIMEOUT = 300_000;
 
 export class AppsRuntime {
   readonly ctx: Context;
   #calls = new Map<string, Set<Running>>();
+  #slots = new Map<string, Slot>();
 
   constructor(ctx: Context) { this.ctx = ctx; }
 
@@ -70,8 +73,10 @@ export class AppsRuntime {
     if (current === 'unconfigured') throw new PappaiError('pappai.invalid_input', 'The app is not configured');
     if (current === 'stopped' && status === 'stopped') return {status};
     this.#set(app, 'stopping', status === 'error' ? 'error' : null);
-    for (const r of this.#calls.get(app) ?? []) r.abort.abort();
+    const stopped = new PappaiError('pappai.app_stopped', 'The app stopped');
+    for (const r of this.#calls.get(app) ?? []) r.abort.abort(stopped);
     this.#calls.delete(app);
+    for (const [key, slot] of this.#slots) if (key.startsWith(app + '\u0000')) { for (const w of slot.waiting.splice(0)) w.drop(stopped); this.#slots.delete(key); }
     this.#set(app, status, reason);
     return {status};
   }
@@ -89,18 +94,49 @@ export class AppsRuntime {
     if (!manifest || !feature || feature.type !== 'method') throw new PappaiError('pappai.not_found', `Unknown method ${method}`);
     if (a.status !== 'running') throw new PappaiError('pappai.app_stopped', 'The app is not running');
     check(feature.schema?.input, input, 'pappai.invalid_input', 'input');
-    const handler = manifest.handlers[feature.handler!];
+    const handlerName = feature.handler!;
+    const handler = manifest.handlers[handlerName];
     const call: CallInfo = {id: randomUUID(), method, from: opts.from, lease: null, holder: null, streams: {}};
     const running: Running = {abort: new AbortController()};
-    opts.signal?.addEventListener('abort', () => running.abort.abort(), {once: true});
+    const abort = (reason: PappaiError) => { if (!running.abort.signal.aborted) running.abort.abort(reason); };
+    opts.signal?.addEventListener('abort', () => abort(opts.signal!.reason instanceof PappaiError ? opts.signal!.reason : new PappaiError('pappai.cancelled', 'The call was cancelled')), {once: true});
+    const timeoutMs = feature.timeoutMs !== undefined ? feature.timeoutMs : handler.timeoutMs !== undefined ? handler.timeoutMs : (feature.streams?.terminal === 'required' ? null : DEFAULT_TIMEOUT);
+    const timer = timeoutMs ? setTimeout(() => abort(new PappaiError('pappai.timeout', 'The call took too long')), timeoutMs) : undefined;
     let set = this.#calls.get(app);
     if (!set) this.#calls.set(app, set = new Set());
     set.add(running);
+    const slotKey = `${app}\u0000${handlerName}`;
+    let slot = this.#slots.get(slotKey);
+    if (!slot) this.#slots.set(slotKey, slot = {active: 0, waiting: []});
+    const concurrency = handler.concurrency ?? (handler.persistent ? 16 : 4);
+    const queueMax = handler.queue ?? 100;
     try {
-      const result = await this.#runOnce(app, handler, {input, call}, running.abort.signal, opts.stdio);
-      check(feature.schema?.result, result, 'pappai.invalid_result', 'result');
-      return result;
+      if (slot.active >= concurrency) {
+        if (slot.waiting.length >= queueMax) throw new PappaiError('pappai.queue_full', 'The handler queue is full');
+        await new Promise<void>((resolve, reject) => {
+          const entry = {start: resolve, drop: reject};
+          slot!.waiting.push(entry);
+          running.abort.signal.addEventListener('abort', () => {
+            const i = slot!.waiting.indexOf(entry);
+            if (i >= 0) { slot!.waiting.splice(i, 1); reject(running.abort.signal.reason); }
+          }, {once: true});
+        });
+      }
+      slot.active++;
+      try {
+        const result = await this.#runOnce(app, handler, {input, call}, running.abort.signal, opts.stdio);
+        check(feature.schema?.result, result, 'pappai.invalid_result', 'result');
+        return result;
+      } catch (e) {
+        if (handler.onFailure === 'error' && e instanceof PappaiError && e.code === 'pappai.failed' && !running.abort.signal.aborted)
+          setImmediate(() => { if (this.status(app).status === 'running') this.stop(app, 'error', `handler ${handlerName}: ${e.message}`); });
+        throw e;
+      } finally {
+        slot.active--;
+        slot.waiting.shift()?.start();
+      }
     } finally {
+      clearTimeout(timer);
       set.delete(running);
     }
   }
@@ -138,7 +174,7 @@ export class AppsRuntime {
       const r = await launch(this.ctx, {nodeId: app, owner: false}, argv, {
         cwd, env, rpc: true, callOps: ops, signal, stdio: {stdin, stdout: run.stdout || stdio?.stdout ? stdout : undefined},
       });
-      if (signal.aborted) throw new PappaiError('pappai.app_stopped', 'The call was stopped');
+      if (signal.aborted) throw signal.reason instanceof PappaiError ? signal.reason : new PappaiError('pappai.cancelled', 'The call was cancelled');
       if (explicit?.error) throw explicit.error;
       if (explicit) return explicit.result;
       if (r.reason === 'memory') throw new PappaiError('pappai.failed', 'The handler ran out of memory', {signal: 'SIGKILL', reason: 'memory'});
