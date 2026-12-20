@@ -62,3 +62,27 @@ test('changing one\'s email: a code to the new address, a notice to the old one'
   assert.equal((await me('account.get')).result.email, 'ana2@example.test');
   assert.equal(w.mails.at(-1)!.to, 'ana@example.test', 'the old address is told');
 });
+
+test('account.leases lists the leases held by the account\'s USERs, inactive ones with a reason', async t => {
+  const w = world(); t.after(() => w.stopAll());
+  const lender = w.ctx.tree.create('~', 'user', {name: 'Bob', account: w.bob.id}).id;
+  const app = w.ctx.tree.create('~', 'app', {name: 'Stopped app'}).id;
+  const mk = async (lessor: string, name: string) => {
+    const r = await w.owner.call(`${lessor}/+`, '$.new.lease', {name, to: [w.user]});
+    if (r.error) throw new Error(JSON.stringify(r.error));
+    return r.result.id as string;
+  };
+  const active = await mk(lender, 'Shell from Bob');
+  const paused = await mk(lender, 'Paused');
+  const fromApp = await mk(app, 'From a stopped app');
+  assert.ok(!(await w.owner.call(paused, '$.lifecycle.stop')).error);
+  const forBob = (await w.owner.call(`${w.user}/+`, '$.new.lease', {name: 'Held by Bob', to: [lender]})).result.id;
+  const leases = (await w.web(w.ana.id)('account.leases')).result.leases;
+  const byId = new Map(leases.map((l: any) => [l.id, l]));
+  assert.deepEqual(byId.get(active), {id: active, name: 'Shell from Bob', lessor: lender, lessorName: 'Bob', holder: w.user, active: true});
+  assert.equal((byId.get(paused) as any).active, false);
+  assert.equal((byId.get(paused) as any).reason, 'suspended');
+  assert.equal((byId.get(fromApp) as any).reason, 'lessorStopped');
+  assert.equal(byId.has(forBob), false, 'a lease Ana lends to someone else is not hers to use');
+  assert.equal((await w.web()('account.leases')).error.code, 'pappai.permission_denied');
+});

@@ -36,6 +36,7 @@ A signed-in web connection manages its account without permits:
 | `account.passkeys.list`, `rename({id, name})`, `delete({id})` | Own passkeys |
 | `account.passkeys.add({challengeId?, response?, code?})`, `register({challengeId, response, name?})` | Add a passkey from a signed-in session, after a fresh proof (below) |
 | `account.sessions.list`, `end({id})` | Own sessions; `current` marks this one |
+| `account.leases` | Leases held by the account's USERs: `{id, name, lessor, lessorName, holder, active, reason?}`; `reason` is `suspended`, `lessorStopped` or `lessorUnavailable` |
 | `account.email.change({email})`, `confirm({email, code})` | A code goes to the new address; after confirmation the old address is told |
 
 **Adding a passkey** needs a fresh proof, so that a stolen session cannot plant its own passkey. `account.passkeys.add` without a proof answers what to bring: `{confirm: "passkey", challengeId, options}` when the account has a passkey (confirm it with `account.passkeys.add({challengeId, response})`), or `{confirm: "email"}` when it has none, after sending a code to the account's address (confirm with `account.passkeys.add({code})`). With the proof it returns the registration options for `account.passkeys.register`. Sign-in by email code is already such a proof.
