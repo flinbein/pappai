@@ -21,7 +21,8 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai submit MANIFEST_JSON|@FILE
   pappai return JSON | throw ERROR_JSON | fail REASON | update JSON   (inside a handler process)
   pappai files ls|stat|read|write|mkdir|rm|mv|cp|access [OPTION...] [--] PATH...
-  pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]"""
+  pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]
+  pappai mcp   (an MCP server on stdin and stdout, acting as this socket's identity)"""
 
 SOCKETS = ('/run/pappai/rpc.sock', '/run/pappai-admin/rpc.sock')
 

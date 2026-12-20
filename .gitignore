@@ -18,7 +18,7 @@ node_modules/
 *.local.*
 *.log
 __pycache__/
-web-releases/
+/web/
 .idea/
 .playwright-mcp/
 /pappai.json

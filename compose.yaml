@@ -9,9 +9,16 @@ services:
       - SYS_ADMIN
     security_opt:
       - seccomp=unconfined
+      # bubblewrap mounts inside the container; Docker's default AppArmor profile forbids mount.
+      - apparmor=unconfined
+    # The controller moves its own processes into a cgroup it manages; it needs a private cgroup namespace.
+    cgroup: private
     volumes:
       - platform:/var/lib/pappai
       - workspace:/workspace
+      # The panel: npm install @flinbein/pappai-web in ./web on the host and set paths.web to
+      # /opt/pappai-web/node_modules/@flinbein/pappai-web/dist (docs/deploy.md).
+      - ./web:/opt/pappai-web:ro
 secrets:
   pappai:
     file: ./pappai.json

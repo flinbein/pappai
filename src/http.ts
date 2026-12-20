@@ -13,7 +13,7 @@ import { DEFAULT_WEB_ROOT, serveWeb } from './web-static.ts';
 import { authorizationServerMetadata, authorize, consent, mcpEndpoint, protectedResourceMetadata, register, requestInfo, tokenEndpoint } from './oauth.ts';
 
 const MAX_BODY = 64 * 1024;
-// Server limits (docs/dev/v2.md, "HTTP limits"): headers within 30 s, a body that pauses longer than the idle limit is
+// Server limits (docs/dev/web.md, "HTTP limits"): headers within 30 s, a body that pauses longer than the idle limit is
 // cut with 408, idle keep-alive connections close after 5 s, and at most MAX_CONNECTIONS sockets are open at once.
 const HEADERS_TIMEOUT = 30_000;
 const KEEP_ALIVE_TIMEOUT = 5_000;
