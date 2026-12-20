@@ -4,5 +4,6 @@ WORKDIR /opt/pappai
 COPY package*.json ./
 RUN npm ci --ignore-scripts
 COPY . .
+RUN install -m 0755 src/pappai /usr/local/bin/pappai && mkdir -p /workspace
 ENV PAPPAI_TEST_BWRAP=1 PAPPAI_TEST_CGROUP=1
 CMD ["npm", "test"]

@@ -3,11 +3,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Cgroups } from './cgroups.ts';
 import type { Config } from './config.ts';
 import { EventBus } from './events.ts';
+import { StreamHub } from './streams.ts';
 import { Tree } from './tree.ts';
 
-export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; cgroups?: Cgroups | null; config?: Config};
+export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; streams: StreamHub; cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number};
 
-export function createContext(db: DatabaseSync, extra: {cgroups?: Cgroups | null; config?: Config} = {}): Context {
+export function createContext(db: DatabaseSync, extra: {cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number} = {}): Context {
   const tree = new Tree(db);
-  return {db, tree, bus: new EventBus(tree), ...extra};
+  return {db, tree, bus: new EventBus(tree), streams: new StreamHub(), ...extra};
 }

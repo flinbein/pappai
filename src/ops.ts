@@ -7,6 +7,7 @@ import { authorize } from './authorize.ts';
 import { isAbsolutePath } from './files-format.ts';
 import { accessOf, computeKeys } from './keys.ts';
 import type { Action } from './rules.ts';
+import { launch, type Forward } from './process.ts';
 import { callSystem, isReadOnly, SYSTEM_METHODS } from './system.ts';
 
 const object = (params: unknown): Record<string, unknown> => {
@@ -102,6 +103,34 @@ const call: Op = (params, conn) => {
   throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
 };
 
+const STREAM_CHANNELS = new Set(['stdin', 'stdout', 'stderr']);
+
+// run: a sandboxed process with the connection's identity. Streams are separate connections with a stream header;
+// the reply comes when the process exits. Closing the connection stops the process.
+const run: Op = async (params, conn) => {
+  const {argv, cwd, env, rpc, forward, streamKey, streams = []} = object(params);
+  if (!Array.isArray(streams) || !streams.every(c => typeof c === 'string' && STREAM_CHANNELS.has(c))) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and stderr');
+  if (env !== undefined && (typeof env !== 'object' || env === null || Array.isArray(env))) throw new PappaiError('pappai.invalid_input', 'env must be an object');
+  if (forward !== undefined && (!Array.isArray(forward) || !forward.every(f => f && typeof f.src === 'string' && typeof f.dst === 'string' && (f.mode ?? 'ro') in {ro: 1, rw: 1})))
+    throw new PappaiError('pappai.invalid_input', 'forward lists {src, dst, mode}');
+  const sockets = streams.length
+    ? await conn.ctx.streams.expect(streamKey as string, conn.identity.nodeId, streams as string[], conn.ctx.streamTimeoutMs ?? 10_000)
+    : new Map();
+  const abort = new AbortController();
+  conn.onClose(() => abort.abort());
+  try {
+    const result = await launch(conn.ctx, conn.identity, argv as string[], {
+      cwd: cwd as string | undefined, env: env as Record<string, string> | undefined, rpc: rpc === true,
+      forward: (forward as Forward[] | undefined)?.map(f => ({src: f.src, dst: f.dst, mode: f.mode ?? 'ro'})),
+      stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout'), stderr: sockets.get('stderr')}, signal: abort.signal,
+    });
+    await Promise.all(['stdout', 'stderr'].map(c => sockets.get(c)).filter(Boolean).map(s => new Promise(r => { s.end(); s.once('close', r); setTimeout(r, 2000); })));
+    return result;
+  } finally {
+    for (const s of sockets.values()) s.destroy();
+  }
+};
+
 const subscriptions: Record<string, Op> = {
   'subscriptions.add': (params, conn) => { conn.ctx.bus.add(conn, validateSubscriptions(object(params).subscriptions)); return {}; },
   'subscriptions.set': (params, conn) => { conn.ctx.bus.set(conn, validateSubscriptions(object(params).subscriptions)); return {}; },
@@ -114,4 +143,4 @@ const subscriptions: Record<string, Op> = {
   'subscriptions.get': (_params, conn) => ({subscriptions: conn.ctx.bus.get(conn)}),
 };
 
-export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ...Object.entries(subscriptions)]);
+export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['run', run], ...Object.entries(subscriptions)]);

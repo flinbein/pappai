@@ -1,28 +1,53 @@
 // The administrator socket: a unix socket in a root-only directory, acting as the workspace with owner rights.
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
-import { connect, createServer, type Server } from 'node:net';
+import { connect, createServer, type Server, type Socket } from 'node:net';
 import { dirname } from 'node:path';
 import { Connection, type Context } from './connection.ts';
 import { builtinOps } from './ops.ts';
 
 // Serves protocol connections on a listening server. Reading pauses while replies wait for the client to read them.
+// A connection whose first line is a stream header becomes a byte stream for a pending request.
 export function serveConnections(server: Server, ctx: Context, identity: Connection['identity']) {
   server.on('connection', socket => {
-    const conn = new Connection(ctx, identity, line => {
-      if (!socket.write(line) && !socket.isPaused()) {
+    let head = Buffer.alloc(0);
+    const first = (chunk: Buffer) => {
+      head = Buffer.concat([head, chunk]);
+      const nl = head.indexOf(10);
+      if (nl < 0) { if (head.length > 4096) socket.destroy(); return; }
+      socket.off('data', first);
+      let header: any;
+      try { header = JSON.parse(head.subarray(0, nl).toString('utf8')); } catch { header = null; }
+      if (header && typeof header === 'object' && header.stream) {
         socket.pause();
-        socket.once('drain', () => socket.resume());
+        const rest = head.subarray(nl + 1);
+        if (rest.length) socket.unshift(rest);
+        if (!ctx.streams.accept(socket, identity, header.stream)) socket.destroy();
+        return;
       }
-    }, builtinOps);
-    ctx.bus.attach(conn);
-    socket.on('data', chunk => {
-      conn.receive(chunk);
-      if (conn.closed) socket.destroySoon();
-    });
-    socket.on('close', () => conn.close());
-    socket.on('error', () => conn.close());
+      serveProtocol(socket, ctx, identity, head);
+    };
+    socket.on('data', first);
+    socket.on('error', () => socket.destroy());
   });
   server.on('error', e => console.error('[pappai] socket server error:', e));
+}
+
+function serveProtocol(socket: Socket, ctx: Context, identity: Connection['identity'], initial: Buffer) {
+  const conn = new Connection(ctx, identity, line => {
+    if (!socket.write(line) && !socket.isPaused()) {
+      socket.pause();
+      socket.once('drain', () => socket.resume());
+    }
+  }, builtinOps);
+  ctx.bus.attach(conn);
+  const onData = (chunk: Buffer) => {
+    conn.receive(chunk);
+    if (conn.closed) socket.destroySoon();
+  };
+  socket.on('data', onData);
+  socket.on('close', () => conn.close());
+  socket.on('error', () => conn.close());
+  onData(initial);
 }
 
 // Resolves to true when a server already accepts connections on the path.

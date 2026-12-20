@@ -14,6 +14,7 @@ export class Connection {
   #ops: Map<string, Op>;
   #reader: LineReader;
   #closed = false;
+  #onClose: (() => void)[] = [];
 
   constructor(ctx: Context, identity: Identity, write: (line: string) => void, ops: Map<string, Op> = new Map()) {
     this.ctx = ctx;
@@ -51,6 +52,12 @@ export class Connection {
     if (this.#closed) return;
     this.#closed = true;
     this.ctx.bus?.detach(this);
+    for (const fn of this.#onClose.splice(0)) fn();
+  }
+
+  // Runs when the connection closes, for work bound to it (running processes, pending streams).
+  onClose(fn: () => void): void {
+    if (this.#closed) fn(); else this.#onClose.push(fn);
   }
 
   #send(message: Message) {

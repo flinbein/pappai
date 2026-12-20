@@ -4,13 +4,16 @@ import json
 import os
 import socket
 import sys
+import threading
+import uuid
 
 USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai me
   pappai discover [--description]
   pappai help NODE
   pappai checkPermissions JSON|@FILE
-  pappai call NODE METHOD [JSON|@FILE]"""
+  pappai call NODE METHOD [JSON|@FILE]
+  pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]"""
 
 SOCKETS = ('/run/pappai/rpc.sock', '/run/pappai-admin/rpc.sock')
 
@@ -61,12 +64,99 @@ def build_request(args):
         if not isinstance(params, dict):
             usage('checkPermissions input must be an object')
         return op, params
+    if op == 'run':
+        return 'run', build_run(rest)
     if op == 'call':
         if len(rest) not in (2, 3):
             usage('call requires NODE METHOD [JSON]')
         params = {'node': rest[0], 'method': rest[1], 'input': parse_json(rest[2]) if len(rest) == 3 else {}}
         return 'call', params
     usage(f'unknown command: {op}')
+
+
+def build_run(rest):
+    params = {'argv': [], 'env': {}, 'forward': [], 'rpc': False}
+    while rest and rest[0].startswith('--'):
+        opt = rest.pop(0)
+        if opt == '--':
+            break
+        if opt == '--rpc':
+            params['rpc'] = True
+        elif opt == '--env' and rest:
+            name, sep, value = rest.pop(0).partition('=')
+            if not sep or not name:
+                usage('--env takes NAME=VALUE')
+            params['env'][name] = value
+        elif opt == '--forward' and rest:
+            parts = rest.pop(0).split(':')
+            if len(parts) not in (2, 3) or (len(parts) == 3 and parts[2] not in ('ro', 'rw')):
+                usage('--forward takes SRC:DST[:ro|rw]')
+            src = os.path.abspath(parts[0])
+            params['forward'].append({'src': src, 'dst': parts[1], 'mode': parts[2] if len(parts) == 3 else 'ro'})
+        else:
+            usage(f'unknown run option: {opt}')
+    if not rest:
+        usage('run requires PROGRAM')
+    params['argv'] = rest
+    params['cwd'] = os.getcwd()
+    return params
+
+
+def pump(source, sink, close_sink=None):
+    try:
+        while True:
+            data = source.read(65536) if hasattr(source, 'read') else source.recv(65536)
+            if not data:
+                break
+            if hasattr(sink, 'sendall'):
+                sink.sendall(data)
+            else:
+                sink.write(data)
+                sink.flush()
+    except OSError:
+        pass
+    finally:
+        if close_sink:
+            close_sink()
+
+
+def run_process(path, identity, params):
+    key = uuid.uuid4().hex + uuid.uuid4().hex
+    params = dict(params, streamKey=key, streams=['stdin', 'stdout', 'stderr'])
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    conn.connect(path)
+    reader = Replies(conn)
+    if identity is not None:
+        send(conn, {'id': 0, 'method': 'as', 'params': {'node': identity}})
+        reply = reader.wait(0)
+        if reply is None or 'error' in reply:
+            return report(reply)
+    send(conn, {'id': 1, 'method': 'run', 'params': params})
+    channels = {}
+    for name in ('stdin', 'stdout', 'stderr'):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(path)
+        s.sendall((json.dumps({'stream': {'key': key, 'channel': name}}) + '\n').encode())
+        channels[name] = s
+    threads = [
+        threading.Thread(target=pump, args=(sys.stdin.buffer, channels['stdin'], lambda: channels['stdin'].shutdown(socket.SHUT_WR)), daemon=True),
+        threading.Thread(target=pump, args=(channels['stdout'], sys.stdout.buffer)),
+        threading.Thread(target=pump, args=(channels['stderr'], sys.stderr.buffer)),
+    ]
+    for t in threads:
+        t.start()
+    reply = reader.wait(1)
+    for t in threads[1:]:
+        t.join(timeout=5)
+    if reply is None or 'error' in reply:
+        return report(reply)
+    result = reply['result']
+    if result.get('reason') == 'memory':
+        sys.stderr.write('error: the process ran out of memory\n')
+    if result.get('exitCode') is not None:
+        return result['exitCode']
+    signals = {'SIGHUP': 1, 'SIGINT': 2, 'SIGKILL': 9, 'SIGTERM': 15}
+    return 128 + signals.get(result.get('signal'), 1)
 
 
 def choose_socket(explicit):
@@ -98,6 +188,9 @@ def main(argv):
     except OSError:
         sys.stderr.write('error: no connection to pappai\n')
         return 1
+    if method == 'run':
+        conn.close()
+        return run_process(path, identity, params)
     with conn:
         reader = Replies(conn)
         if identity is not None:
