@@ -12,7 +12,7 @@ export type Exec = true | {network: false};
 export type Delegate = boolean | number | Selector;
 export type Holder = {node: string; depth: number};
 export type LeaseRow = {id: string; lessor: string; holders: Holder[]; exec: Exec | null; delegate: Delegate; expires: number | null;
-  bind: 'process' | 'app' | null; createdBy: string; clientHost: string | null; suspended: boolean; tmp: boolean; ephemeral: boolean};
+  bind: 'process' | 'app' | null; createdBy: string; clientHost: string | null; suspended: boolean; tmp: boolean; ephemeral: boolean; setup: boolean};
 type Kind = 'connection' | 'process';
 
 const invalid = (message: string, path?: string) => new PappaiError('pappai.invalid_input', message, path ? {path} : undefined);
@@ -67,7 +67,7 @@ export class LeasesRuntime {
     const r = this.ctx.db.prepare('SELECT l.*, n.parent_id FROM leases l JOIN nodes n ON n.id = l.node_id WHERE l.node_id = ?').get(id) as any;
     if (!r) return undefined;
     return {id, lessor: r.parent_id, holders: JSON.parse(r.holders), exec: JSON.parse(r.exec), delegate: JSON.parse(r.delegate), expires: r.expires,
-      bind: r.bind, createdBy: r.created_by, clientHost: r.client_host, suspended: !!r.suspended, tmp: !!r.tmp, ephemeral: !!r.ephemeral};
+      bind: r.bind, createdBy: r.created_by, clientHost: r.client_host, suspended: !!r.suspended, tmp: !!r.tmp, ephemeral: !!r.ephemeral, setup: !!r.setup};
   }
 
   ofLessor(lessor: string): LeaseRow[] {
@@ -87,7 +87,8 @@ export class LeasesRuntime {
     if (!row) throw new PappaiError('pappai.lease_revoked', 'The lease was revoked');
     if (row.suspended) throw new PappaiError('pappai.lease_suspended', 'The lease is suspended');
     const lessor = this.ctx.tree.get(row.lessor);
-    if (lessor?.type === 'app' && this.ctx.tree.app(row.lessor).status !== 'running') throw new PappaiError('pappai.lease_suspended', 'The lessor is not running');
+    // A setup lease works while its APP is unconfigured or stopped: configuring it is the point.
+    if (lessor?.type === 'app' && !row.setup && this.ctx.tree.app(row.lessor).status !== 'running') throw new PappaiError('pappai.lease_suspended', 'The lessor is not running');
     // A USER of a deleted account stays in error and lends nothing.
     if (lessor?.type === 'user' && this.ctx.tree.app(row.lessor).status === 'error') throw new PappaiError('pappai.lease_suspended', 'The lessor is unavailable');
     return row;
@@ -144,6 +145,19 @@ export class LeasesRuntime {
     if (!opts.ephemeral) this.ctx.bus.emit(node.id, '$.node.created', {parentId: lessor});
     this.#notify(this.get(node.id)!, 'pappai.lease.added', {});
     return {id: node.id};
+  }
+
+  // $.app.setup: a lease of the APP's files and /tmp for its configurator, with secret writes and submit. It lives as
+  // long as the connection that opened the session, or until submit.
+  createSetup(conn: Connection, app: string): {lease: string} {
+    const caller = conn.identity.owner ? null : conn.identity.nodeId;
+    const kind = caller ? this.ctx.tree.get(caller)?.type : undefined;
+    const node = this.ctx.tree.create(app, 'lease', {name: 'setup', permissions: [], files: {open: [{action: 'open'}]}});
+    this.ctx.db.prepare('INSERT INTO leases (node_id, holders, exec, delegate, created_by, tmp, setup) VALUES (?, ?, ?, ?, ?, 1, 1)')
+      .run(node.id, JSON.stringify(caller && (kind === 'app' || kind === 'user') ? [{node: caller, depth: 0}] : []), 'null', 'false', caller ?? '~');
+    this.ctx.bus.emit(node.id, '$.node.created', {parentId: app});
+    conn.onClose(() => this.revoke(node.id, 'sessionEnded'));
+    return {lease: node.id};
   }
 
   // $.lease.holders.add: a holder, from its own connection, within delegate and its own lend permit.

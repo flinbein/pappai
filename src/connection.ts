@@ -110,7 +110,9 @@ export class Connection {
 
   async #dispatch(method: string, params: unknown, id: Id | undefined) {
     try {
-      const op = this.#identity.lease && SELF_OPS.has(method) ? undefined : this.#ops.get(method);
+      // Through a lease an APP's own operations are refused, except the secret writes of a setup lease.
+      const setupSecret = method.startsWith('secret.') && !!this.#identity.lease && !!this.ctx.leases.get(this.#identity.lease.id)?.setup;
+      const op = this.#identity.lease && SELF_OPS.has(method) && !setupSecret ? undefined : this.#ops.get(method);
       if (!op) throw new PappaiError('pappai.not_found', `Unknown operation: ${method}`);
       if (this.#identity.lease) this.ctx.leases.check(this.#identity.lease.id);
       this.#current = id;

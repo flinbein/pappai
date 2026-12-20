@@ -16,7 +16,9 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai call NODE METHOD [JSON|@FILE] [--read PATH]... [--write PATH]... [--lease JSON|ID] [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]
   pappai subscribe [NODE [PATTERN]]
   pappai publish EVENT [JSON] [--to SELECTOR]
-  pappai secret list | secret set KEY [VALUE|-] [--delete]   (inside a handler process)
+  pappai secret list | secret set KEY [VALUE|-] [--delete]   (inside a handler process or a setup session)
+  pappai setup APP -- PROGRAM [ARG...]   (PROGRAM gets PAPPAI_SETUP; it uses pappai --as "$PAPPAI_SETUP" files|secret|submit)
+  pappai submit MANIFEST_JSON|@FILE
   pappai return JSON | throw ERROR_JSON | fail REASON | update JSON   (inside a handler process)
   pappai files ls|stat|read|write|mkdir|rm|mv|cp|access PATH...
   pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]"""
@@ -81,6 +83,14 @@ def build_request(args):
         if len(rest) != 1:
             usage('fail requires REASON')
         return 'fail', {'reason': rest[0]}
+    if op == 'setup':
+        if len(rest) < 3 or rest[1] != '--':
+            usage('setup APP -- PROGRAM [ARG...]')
+        return 'setup', {'node': rest[0], 'argv': rest[2:]}
+    if op == 'submit':
+        if len(rest) != 1:
+            usage('submit MANIFEST_JSON|@FILE')
+        return 'submit', {'manifest': parse_json(rest[0])}
     if op == 'secret':
         if rest[:1] == ['list'] and len(rest) == 1:
             return 'secret.list', {}
@@ -441,6 +451,36 @@ def choose_socket(explicit):
     return SOCKETS[0]
 
 
+def setup_session(conn, identity, params):
+    """Opens a setup session for the APP, runs PROGRAM with PAPPAI_SETUP and reports whether it submitted a manifest.
+    The session ends with this connection."""
+    import subprocess
+    with conn:
+        reader = Replies(conn)
+        if identity is not None:
+            send(conn, {'id': 0, 'method': 'as', 'params': {'node': identity}})
+            reply = reader.wait(0)
+            if reply is None or 'error' in reply:
+                return report(reply)
+        send(conn, {'id': 1, 'method': 'call', 'params': {'node': params['node'], 'method': '$.app.get', 'input': {}}})
+        before = reader.wait(1)
+        send(conn, {'id': 2, 'method': 'call', 'params': {'node': params['node'], 'method': '$.app.setup', 'input': {}}})
+        reply = reader.wait(2)
+        if reply is None or 'error' in reply:
+            return report(reply)
+        env = dict(os.environ, PAPPAI_SETUP=reply['result']['lease'])
+        try:
+            status = subprocess.call(params['argv'], env=env)
+        except OSError as e:
+            sys.stderr.write(json.dumps({'code': 'pappai.failed', 'message': f'Cannot run {params["argv"][0]}: {e.strerror}'}) + '\n')
+            return 1
+        send(conn, {'id': 3, 'method': 'call', 'params': {'node': params['node'], 'method': '$.app.get', 'input': {}}})
+        after = reader.wait(3)
+        version = lambda r: (r or {}).get('result', {}).get('manifestVersion')
+        sys.stdout.write(json.dumps({'configured': version(after) != version(before)}) + '\n')
+        return 0 if status == 0 else 1
+
+
 def main(argv):
     explicit = None
     identity = None
@@ -471,6 +511,8 @@ def main(argv):
     if method == 'subscribe':
         conn.close()
         return subscribe(path, identity, params)
+    if method == 'setup':
+        return setup_session(conn, identity, params)
     with conn:
         reader = Replies(conn)
         if identity is not None:

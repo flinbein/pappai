@@ -248,6 +248,14 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     handler: (conn, node) => isLease(conn, node) ? conn.ctx.leases.suspend(node) : requireApps(conn).stop(node)},
   '$.app.get': {readOnly: true, types: ['app'], schema: obj(),
     handler: (conn, node) => { const a = conn.ctx.tree.app(node); return {status: a.status, reason: a.reason, manifestVersion: a.version}; }},
+  // A setup session needs the right to configure the APP (equivalent to sudo on it).
+  '$.app.setup': {readOnly: false, types: ['app'], schema: obj(),
+    handler: (conn, node) => {
+      if (conn.identity.lease) throw new PappaiError('pappai.permission_denied', 'A connection through a lease cannot open a setup session');
+      if (!conn.identity.owner && authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method: '$.app.configure'}, {isReadOnly}) !== 'allowed')
+        throw new PappaiError('pappai.permission_denied', 'Setting up an app needs the right to call $.app.configure');
+      return conn.ctx.leases.createSetup(conn, node);
+    }},
   '$.app.manifest.get': {readOnly: true, types: ['app'], schema: obj(),
     handler: (conn, node) => { const a = conn.ctx.tree.app(node); return {manifest: a.manifest, version: a.version}; }},
   '$.app.configure': {readOnly: false, types: ['app'], schema: obj({manifest: {}, baseVersion: {type: 'integer', minimum: 0}}, ['manifest']),

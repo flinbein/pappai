@@ -14,6 +14,8 @@ import { FILE_OPS, fileOperation } from './files-api.ts';
 import { launch, type Forward } from './process.ts';
 import { callSystem, isReadOnly, SYSTEM_METHODS } from './system.ts';
 import { ACCOUNT_OPS } from './account-ops.ts';
+import { contractOf, validateManifest } from './manifest.ts';
+import { listSecrets, setSecret } from './secrets.ts';
 import { PTY_FORWARD, terminalArgv, terminalControl, terminalSize } from './terminal.ts';
 
 const object = (params: unknown): Record<string, unknown> => {
@@ -240,6 +242,35 @@ const run: Op = async (params, conn) => {
   }
 };
 
+// Operations of a setup session, through its lease: secrets of the APP and submit({manifest}), which configures the
+// APP and ends the session. On an APP's own sockets the APP's own secret operations take their place.
+function setupLease(conn: Parameters<Op>[1]) {
+  const row = conn.identity.lease ? conn.ctx.leases.get(conn.identity.lease.id) : undefined;
+  if (!row?.setup) throw new PappaiError('pappai.permission_denied', 'Only an APP or its setup session manages its secrets');
+  conn.ctx.leases.check(row.id);
+  return row;
+}
+const setupOps: [string, Op][] = [
+  ['secret.set', (params, conn) => {
+    const row = setupLease(conn);
+    const {key, value} = object(params);
+    setSecret(conn.ctx.db, row.lessor, key as string, value as string | null);
+    conn.ctx.bus.emit(row.lessor, '$.secrets.changed', {key});
+    return {};
+  }],
+  ['secret.list', (_params, conn) => ({secrets: listSecrets(conn.ctx.db, setupLease(conn).lessor)})],
+  ['submit', (params, conn) => {
+    const row = setupLease(conn);
+    const m = validateManifest(object(params).manifest);
+    const v = conn.ctx.tree.setManifest(row.lessor, m, contractOf(m));
+    conn.ctx.bus.emit(row.lessor, '$.app.manifest.changed', {version: v});
+    conn.ctx.bus.emit(row.lessor, '$.app.contract.changed', {});
+    conn.ctx.apps?.reconfigured(row.lessor);
+    setImmediate(() => conn.ctx.leases.revoke(row.id, 'submitted'));
+    return {version: v};
+  }],
+];
+
 const cancel: Op = (params, conn) => {
   const {id} = object(params);
   if ((typeof id !== 'string' && typeof id !== 'number') || !conn.cancel(id)) throw new PappaiError('pappai.not_found', 'No outstanding request with that ID');
@@ -281,5 +312,5 @@ const subscriptions: Record<string, Op> = {
 };
 
 export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['cancel', cancel], ['publish', publish], ['run', run], ['resize', resize],
-  ...FILE_OPS.map(op => [`files.${op}`, ((params, conn) => fileOperation(conn, op, object(params))) as Op] as [string, Op]), ...Object.entries(subscriptions), ...ACCOUNT_OPS]);
+  ...FILE_OPS.map(op => [`files.${op}`, ((params, conn) => fileOperation(conn, op, object(params))) as Op] as [string, Op]), ...Object.entries(subscriptions), ...ACCOUNT_OPS, ...setupOps]);
 
