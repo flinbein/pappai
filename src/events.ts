@@ -4,7 +4,7 @@ import type { Connection } from './connection.ts';
 import { PappaiError } from './protocol.ts';
 import { matchesName, type NameSelector } from './rules.ts';
 import { selects, validateSelector, type Selector } from './selectors.ts';
-import type { Tree } from './tree.ts';
+import type { Snapshot, Tree } from './tree.ts';
 
 export type Subscription = {id: string; node?: Selector; events?: NameSelector};
 
@@ -44,9 +44,10 @@ export class EventBus {
     this.#subs.set(conn, this.get(conn).filter(s => !ids.includes(s.id)));
   }
 
-  emit(from: string, name: string, data: unknown = {}): void {
+  // The snapshot argument lets a deleted node announce itself with the tree as it was before the deletion.
+  emit(from: string, name: string, data: unknown = {}, snapshot?: Snapshot): void {
     if (!this.#subs.size) return;
-    const snap = this.#tree.snapshot();
+    const snap = snapshot ?? this.#tree.snapshot();
     for (const [conn, list] of this.#subs) {
       if (conn.closed) { this.#subs.delete(conn); continue; }
       const me = conn.identity.nodeId;

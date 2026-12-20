@@ -3,6 +3,7 @@ import type { Op } from './connection.ts';
 import { getNode, listNodes } from './db.ts';
 import { validateSubscriptions } from './events.ts';
 import { PappaiError } from './protocol.ts';
+import { callSystem } from './system.ts';
 
 const object = (params: unknown): Record<string, unknown> => {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) throw new PappaiError('pappai.invalid_input', 'Parameters must be an object');
@@ -20,15 +21,10 @@ const discover: Op = (_params, conn) => ({
 });
 
 const call: Op = (params, conn) => {
-  const {node: nodeId, method} = object(params);
-  if (typeof nodeId !== 'string' || typeof method !== 'string') throw new PappaiError('pappai.invalid_input', 'call requires string node and method');
-  const node = getNode(conn.ctx.db, nodeId);
-  if (!node) throw new PappaiError('pappai.not_found', `No node ${nodeId}`);
-  if (method === '$.node.get') {
-    const {id, type, name, icon, description, parentId} = node;
-    return {id, type, name, icon, description, parentId};
-  }
-  throw new PappaiError('pappai.not_found', 'Unknown method');
+  const {node, method, input} = object(params);
+  if (typeof node !== 'string' || typeof method !== 'string') throw new PappaiError('pappai.invalid_input', 'call requires string node and method');
+  if (method.startsWith('$.')) return callSystem(conn, node, method, input ?? {});
+  throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
 };
 
 const subscriptions: Record<string, Op> = {

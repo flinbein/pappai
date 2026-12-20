@@ -1,0 +1,174 @@
+// System methods ($.*) reached through the call operation.
+import { Ajv, type ValidateFunction } from 'ajv';
+import { activeMemberships, authorize } from './authorize.ts';
+import type { Connection } from './connection.ts';
+import type { NodeType } from './db.ts';
+import { PappaiError } from './protocol.ts';
+import { validateRules } from './rules.ts';
+import type { Snapshot } from './tree.ts';
+
+type Handler = (conn: Connection, node: string, input: any) => unknown;
+type Method = {readOnly: boolean; types: NodeType[]; plus?: boolean; schema: object; handler: Handler};
+
+const ajv = new Ajv({strict: true, allErrors: false});
+const id = {type: 'string', minLength: 1};
+const nullableString = {type: ['string', 'null']};
+const version = {type: 'integer', minimum: 1};
+const obj = (properties: Record<string, object> = {}, required: string[] = []) => ({type: 'object', additionalProperties: false, properties, required});
+const creation = (extra: Record<string, object> = {}, required: string[] = []) =>
+  obj({name: {type: 'string'}, icon: nullableString, description: nullableString, permissions: {}, ...extra}, ['name', ...required]);
+
+const invalid = (message: string) => new PappaiError('pappai.invalid_input', message);
+const ALL: NodeType[] = ['workspace', 'team', 'user', 'app', 'lease'];
+const SETTABLE: NodeType[] = ['team', 'user', 'app'];
+
+// Active memberships of every node, for change notifications.
+function allMemberships(conn: Connection): Map<string, Set<string>> {
+  const snap = conn.ctx.tree.snapshot();
+  const out = new Map<string, Set<string>>();
+  for (const member of snap.groupsOf.keys()) out.set(member, new Set(activeMemberships(snap, member, isReadOnly)));
+  return out;
+}
+
+// Nodes whose permission paths may change when the given roots change: their subtrees and, transitively, members of groups there.
+function affected(snap: Snapshot, roots: Iterable<string>): Set<string> {
+  const out = new Set<string>();
+  const queue = [...roots];
+  while (queue.length) {
+    const n = queue.pop()!;
+    if (out.has(n) || !snap.nodes.has(n)) continue;
+    out.add(n);
+    queue.push(...(snap.children.get(n) ?? []), ...(snap.members.get(n) ?? []));
+  }
+  return out;
+}
+
+// Runs a change and emits $.memberships.changed and $.access.changed for what it affected.
+function change<T>(conn: Connection, roots: string[], fn: () => T): T {
+  const before = allMemberships(conn);
+  const result = fn();
+  const after = allMemberships(conn);
+  const {bus, tree} = conn.ctx;
+  const touched = new Set(roots);
+  for (const member of new Set([...before.keys(), ...after.keys()])) {
+    const was = before.get(member) ?? new Set(), now = after.get(member) ?? new Set();
+    for (const g of now) if (!was.has(g)) { bus.emit(member, '$.memberships.changed', {group: g, action: 'added'}); touched.add(member); }
+    for (const g of was) if (!now.has(g) && tree.get(member)) { bus.emit(member, '$.memberships.changed', {group: g, action: 'removed'}); touched.add(member); }
+  }
+  const snap = tree.snapshot();
+  for (const n of affected(snap, touched)) bus.emit(n, '$.access.changed', {});
+  return result;
+}
+
+function nodeView(conn: Connection, node: string) {
+  const n = conn.ctx.tree.snapshot().nodes.get(node)!;
+  return {id: n.id, type: n.type, name: n.name, icon: n.icon, description: n.description, parentId: n.parentId, version: n.version,
+    ...(n.type === 'user' ? {account: n.account} : {})};
+}
+
+function create(type: 'team' | 'app' | 'user'): Handler {
+  return (conn, parent, input) => {
+    const permissions = 'permissions' in input ? validateRules(input.permissions) : undefined;
+    const node = conn.ctx.tree.create(parent, type, {...input, permissions});
+    conn.ctx.bus.emit(node.id, '$.node.created', {parentId: parent});
+    return {id: node.id};
+  };
+}
+
+function requireRight(conn: Connection, node: string, method: string) {
+  const d = authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method}, {owner: conn.identity.owner, isReadOnly});
+  if (d !== 'allowed') throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
+}
+
+const viaNew = () => { throw invalid('Call $.new.move or $.new.clone on the destination'); };
+
+export const SYSTEM_METHODS: Record<string, Method> = {
+  '$.node.get': {readOnly: true, types: ALL, schema: obj(), handler: (conn, node) => nodeView(conn, node)},
+  '$.node.set': {readOnly: false, types: ALL, schema: obj({name: {type: 'string'}, icon: nullableString, description: nullableString, baseVersion: version}),
+    handler: (conn, node, {baseVersion, ...fields}) => {
+      const updated = conn.ctx.tree.update(node, fields, baseVersion);
+      conn.ctx.bus.emit(node, '$.node.changed', {fields: Object.keys(fields)});
+      return {version: updated.version};
+    }},
+  '$.node.delete': {readOnly: false, types: ['team', 'user', 'app', 'lease'], schema: obj(),
+    handler: (conn, node) => change(conn, [], () => {
+      const before = conn.ctx.tree.snapshot();
+      const removed = conn.ctx.tree.remove(node);
+      for (const r of removed) conn.ctx.bus.emit(r, '$.node.deleted', {}, before);
+      return {};
+    })},
+  '$.node.move': {readOnly: false, types: ALL, schema: obj(), handler: viaNew},
+  '$.node.clone': {readOnly: false, types: ALL, schema: obj(), handler: viaNew},
+  '$.new.team': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation(), handler: create('team')},
+  '$.new.app': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation(), handler: create('app')},
+  '$.new.user': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation({account: id}, ['account']), handler: create('user')},
+  '$.new.move': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: obj({node: id}, ['node']),
+    handler: (conn, dest, {node}) => {
+      requireRight(conn, node, '$.node.move');
+      return change(conn, [node], () => {
+        conn.ctx.tree.move(node, dest);
+        conn.ctx.bus.emit(node, '$.node.changed', {fields: ['parentId']});
+        return {};
+      });
+    }},
+  '$.new.clone': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: obj({node: id, name: {type: 'string'}}, ['node']),
+    handler: (conn, dest, {node, name}) => {
+      requireRight(conn, node, '$.node.clone');
+      return change(conn, [], () => {
+        const copy = conn.ctx.tree.clone(node, dest, name);
+        conn.ctx.bus.emit(copy.id, '$.node.created', {parentId: dest});
+        return {id: copy.id};
+      });
+    }},
+  '$.permissions.get': {readOnly: true, types: SETTABLE, schema: obj(), handler: (conn, node) => conn.ctx.tree.permissions(node)},
+  '$.permissions.set': {readOnly: false, types: SETTABLE, schema: obj({permissions: {}, baseVersion: version}, ['permissions']),
+    handler: (conn, node, {permissions, baseVersion}) => change(conn, [node], () => {
+      const v = conn.ctx.tree.setPermissions(node, validateRules(permissions), baseVersion);
+      conn.ctx.bus.emit(node, '$.permissions.changed', {});
+      return {version: v};
+    })},
+  '$.members.get': {readOnly: true, types: ['team'], schema: obj(), handler: (conn, node) => conn.ctx.tree.members(node)},
+  '$.members.add': {readOnly: false, types: ['team'], schema: obj({node: id}, ['node']),
+    handler: (conn, group, {node}) => setMembers(conn, group, [...conn.ctx.tree.members(group).members, node])},
+  '$.members.remove': {readOnly: false, types: ['team'], schema: obj({node: id}, ['node']),
+    handler: (conn, group, {node}) => setMembers(conn, group, conn.ctx.tree.members(group).members.filter(m => m !== node))},
+  '$.members.set': {readOnly: false, types: ['team'], schema: obj({members: {type: 'array', items: id}, baseVersion: version}, ['members']),
+    handler: (conn, group, {members, baseVersion}) => setMembers(conn, group, members, baseVersion)},
+  '$.memberships.list': {readOnly: true, types: SETTABLE, schema: obj(),
+    handler: (conn, node) => ({groups: activeMemberships(conn.ctx.tree.snapshot(), node, isReadOnly)})},
+};
+
+function setMembers(conn: Connection, group: string, members: string[], baseVersion?: number) {
+  return change(conn, [group], () => {
+    conn.ctx.tree.setMembers(group, members, baseVersion);
+    conn.ctx.bus.emit(group, '$.members.changed', {});
+    return conn.ctx.tree.members(group);
+  });
+}
+
+export function isReadOnly(_node: string, method: string): boolean {
+  return SYSTEM_METHODS[method]?.readOnly ?? false;
+}
+
+const validators = new Map<string, ValidateFunction>();
+function validateInput(method: string, input: unknown) {
+  let fn = validators.get(method);
+  if (!fn) validators.set(method, fn = ajv.compile(SYSTEM_METHODS[method].schema));
+  if (!fn(input)) {
+    const e = fn.errors![0];
+    throw new PappaiError('pappai.invalid_input', `Invalid input${e.instancePath ? ' at ' + e.instancePath : ''}: ${e.message}`, {path: e.instancePath});
+  }
+}
+
+export function callSystem(conn: Connection, node: string, method: string, input: unknown): unknown {
+  const spec = SYSTEM_METHODS[method];
+  const virtual = node.endsWith('/+');
+  const base = virtual ? node.slice(0, -2) : node;
+  const target = conn.ctx.tree.get(base);
+  if (!target) throw new PappaiError('pappai.not_found', `No node ${node}`);
+  if (!spec || !!spec.plus !== virtual || !spec.types.includes(target.type)) throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
+  validateInput(method, input);
+  const decision = authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method, data: input}, {owner: conn.identity.owner, isReadOnly});
+  if (decision !== 'allowed') throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
+  return spec.handler(conn, base, input);
+}

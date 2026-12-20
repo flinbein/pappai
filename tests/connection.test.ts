@@ -32,7 +32,7 @@ test('call $.node.get', async () => {
   send({id: 2, method: 'call', params: {node: 'nope', method: '$.node.get'}});
   send({id: 3, method: 'call', params: {node: '~', method: '$.node.rename'}});
   await settle();
-  assert.deepEqual(out[0], {id: 1, result: {id: '~', type: 'workspace', name: 'Workspace', icon: null, description: null, parentId: null}});
+  assert.deepEqual(out[0], {id: 1, result: {id: '~', type: 'workspace', name: 'Workspace', icon: null, description: null, parentId: null, version: 1}});
   assert.equal(out[1].error.code, 'pappai.not_found');
   assert.equal(out[2].error.code, 'pappai.not_found');
 });
