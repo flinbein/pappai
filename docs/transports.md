@@ -14,6 +14,10 @@ Every transport carries the same protocol: `{id, method, params}` answered with 
 | `/api/files/…`, `/api/files-zip` | the browser | the chosen identity |
 | `pappai mcp`, `POST /api/mcp` | MCP clients | the socket's identity, or the lease of an OAuth token |
 
+## HTTP limits
+
+Headers must arrive within 30 seconds. A request body that pauses for more than 30 seconds is answered with 408 and the connection closes. JSON bodies of the panel's routes are at most 64 KiB and must be objects (anything else is 400). Idle keep-alive connections close after 5 seconds, and the server accepts at most 1024 connections at once. A file upload has no total time limit as long as its body keeps arriving.
+
 ## Web sockets
 
 A web socket needs the session cookie, `?as=ID` and the panel's `Origin`; an elevated owner adds `elevation=`. The identity is checked when the socket opens, before every request and every few seconds: a session that ended, a USER in `error` or an elevation that lapsed closes the socket, and ends a terminal. Each frame is one protocol message. A socket whose first message is `{"stream": {"key", "channel"}}` carries the raw bytes of that stream instead.
@@ -22,9 +26,9 @@ The terminal socket starts with a text frame `{"start": {rows, cols, argv?}}` (d
 
 ## Files over HTTP
 
-- `GET /api/files/<path>?as=ID` returns a file, with `Range` support, or a directory listing as JSON.
-- `PUT /api/files/<path>?as=ID&mode=create|replace` writes the body. It goes to a temporary file first and replaces the target in one move.
-- `GET /api/files-zip?as=ID&path=…&path=…` streams a zip of files and directories.
+- `GET /api/files/<path>?as=ID` returns a file, with `Range` support, or a directory listing as JSON. One range `bytes=A-B`, `A-` or `-N` answers 206; a range starting past the end answers 416; any other `Range` (several ranges, `B` before `A`) is ignored and the whole file is sent.
+- `PUT /api/files/<path>?as=ID&mode=create|replace` writes the body. It goes to a hidden temporary file (`.pappai-upload-…`) in the target's directory and replaces the target in one move. `create` answers 409 when the file exists, also when it appears during the upload; `replace` keeps the replaced file's permission bits. A failed or abandoned upload leaves nothing behind (unless the controller itself stops mid-upload).
+- `GET /api/files-zip?as=ID&path=…&path=…` streams a zip of files and directories (stored, not compressed; zip64 when an entry, the archive or the entry count needs it). Requested paths with the same name get `name (2)`, `name (3)`; a backslash in a name becomes `_`.
 
 Paths with `.`, `..` or empty segments are refused, also when percent-encoded. Responses carry `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. HTTP sees exactly what a process of the identity sees: a path outside its keys answers 404.
 
@@ -39,7 +43,7 @@ The adapter offers these tools:
 - `pappai_stream_read({streamId, waitMs})`, a long poll of up to 25 seconds;
 - `pappai_stream_write`, `pappai_stream_resize`, `pappai_stream_close_input` and `pappai_stream_cancel`.
 
-`pappai_exec` is marked `destructiveHint`; `pappai_discover`, `pappai_help` and `pappai_subscribe` are marked `readOnlyHint`. An error is returned as `isError: true` with the error object as text. A stream buffers up to 1000 events or 4 MiB of output and reports what it dropped as `{"dropped": N}`.
+`pappai_exec` is marked `destructiveHint`; `pappai_discover`, `pappai_help` and `pappai_subscribe` are marked `readOnlyHint`. An error is returned as `isError: true` with the error object as text. A stream buffers up to 1000 events or 4 MiB of output and reports what it dropped as `{"dropped": N}`. Output is decoded as UTF-8, each channel apart, so a character split between reads stays whole; invalid bytes become U+FFFD. A finished stream is released after the read that returns `closed: true`, or 10 minutes after it finished if nobody reads it; later reads answer `pappai.not_found`.
 
 `pappai mcp` serves MCP on stdio with the identity of its socket; `pappai --as LEASE mcp` works through a lease.
 
@@ -59,4 +63,10 @@ The adapter offers these tools:
 | `readOnly` | read-only methods, events, discover | every key read-only | no |
 | `isolated` | none | none | no |
 
-Deleting the lease revokes the client's tokens; `$.lifecycle.stop` on it suspends the client. Each `initialize` opens an MCP session named by `Mcp-Session-Id`.
+Errors in the authorization request (an unknown client or redirect URI, a response type other than `code`, missing PKCE) are shown as an error page instead of being sent to the redirect URI: anyone can register a client with any redirect URI. Only the consent page's answer, approve or deny, goes back to the client.
+
+An access token lives an hour, a refresh token 30 days. A refresh returns a new pair and revokes the previous access token; a refresh token works once, and presenting one that was already used revokes every token of that grant (the client must connect again). A registered client with no tokens, codes or pending requests is removed a day after registration.
+
+Deleting the lease revokes the client's tokens; `$.lifecycle.stop` on it suspends the client.
+
+`/api/mcp` follows the Streamable HTTP transport without SSE. `initialize`, sent alone and without `Mcp-Session-Id`, opens a session and returns its ID in that header; every other request must carry it (400 without it, 404 for an unknown or ended session; start again with `initialize`). `DELETE /api/mcp` with the header ends the session; `GET` answers 405. A session closes after 30 idle minutes. One lease keeps at most 16 sessions: opening another closes its least recently used one.

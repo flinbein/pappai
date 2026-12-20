@@ -314,9 +314,19 @@ export class AppsRuntime {
     return [
       ['fail', params => { const reason = String((params as {reason?: unknown}).reason ?? 'failed'); setImmediate(() => { if (this.status(app).status === 'running') this.stop(app, 'error', reason); }); return {}; }],
       ['update', params => this.update(app, params as {handlers?: Record<string, unknown>; features?: Record<string, unknown>})],
-      ['secret.set', params => { const {key, value} = params as {key: string; value: string | null}; setSecret(this.ctx.db, app, key, value); this.ctx.bus.emit(app, '$.secrets.changed', {key}); return {}; }],
-      ['secret.list', () => ({secrets: listSecrets(this.ctx.db, app)})],
+      // Through a setup lease (the APP configures another APP), the secrets are the lease's lessor's: the setup operation runs.
+      ['secret.set', (params, conn) => {
+        if (conn.identity.lease) return this.#leaseOp('secret.set')(params, conn);
+        const {key, value} = params as {key: string; value: string | null}; setSecret(this.ctx.db, app, key, value); this.ctx.bus.emit(app, '$.secrets.changed', {key}); return {};
+      }],
+      ['secret.list', (params, conn) => conn.identity.lease ? this.#leaseOp('secret.list')(params, conn) : {secrets: listSecrets(this.ctx.db, app)}],
     ];
+  }
+
+  #leaseOp(name: string): Op {
+    const op = this.#ops.get(name);
+    if (!op) throw new PappaiError('pappai.not_found', `Unknown operation: ${name}`);
+    return op;
   }
 
   update(app: string, change: {handlers?: Record<string, unknown>; features?: Record<string, unknown>}) {
@@ -408,7 +418,8 @@ export class AppsRuntime {
     if (this.status(app).status !== 'running') throw new PappaiError('pappai.app_stopped', 'The app is not running');
     const entry = Object.entries(this.effective(app)?.handlers ?? {}).find(([, h]) => h.http);
     if (!entry) throw new PappaiError('pappai.not_found', 'The app has no HTTP handler');
-    void this.#ensure(app, entry[0], entry[1]).catch(() => {});
+    // A live handler serves the request as is; only a missing one is started.
+    if (!this.#persistent.has(`${app}\u0000${entry[0]}`)) void this.#ensure(app, entry[0], entry[1]).catch(() => {});
     return join(this.httpDirs(app).app, 'http.sock');
   }
 
@@ -488,6 +499,8 @@ export class AppsRuntime {
   // Handler subscriptions of running apps: a persistent handler gets $.event; a per-call handler runs a process in its
   // slot, bounded by the handler's timeout and stopped with the app. Events that find the queue full are dropped.
   #onEvent(from: string, name: string, data: unknown, snap: Snapshot, to?: Selector) {
+    // A deleted APP leaves no socket directories behind (it was stopped before the deletion).
+    if (name === '$.node.deleted' && snap.nodes.get(from)?.type === 'app') for (const d of Object.values(this.httpDirs(from))) rmSync(d, {recursive: true, force: true});
     for (const row of this.ctx.db.prepare("SELECT id FROM nodes WHERE type = 'app' AND status = 'running'").all() as {id: string}[]) {
       const app = row.id;
       if (to !== undefined && !selects(snap, to, from, app)) continue;

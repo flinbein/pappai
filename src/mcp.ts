@@ -10,6 +10,7 @@ import { builtinOps } from './ops.ts';
 const MAX_WAIT = 25_000;
 const MAX_LINES = 1000;
 const MAX_DATA = 4 * 1024 * 1024;
+const FINISHED_TTL = 10 * 60_000;   // a finished stream nobody reads is released after this
 type Rpc = {jsonrpc?: string; id?: string | number | null; method?: string; params?: any};
 
 class StreamState {
@@ -17,23 +18,28 @@ class StreamState {
   dropped = 0;
   data = '';
   closed = false;
+  delivered = false;   // the final read happened; the stream can be released
   result: unknown;
   error: unknown;
   requestId?: number;
   input?: PassThrough;
-  #decoder = new StringDecoder('utf8');
+  // One decoder per channel: a character split across chunks of stdout is not broken by stderr in between.
+  // Invalid UTF-8 becomes U+FFFD.
+  #decoders = new Map<string, StringDecoder>();
   #waiters: (() => void)[] = [];
   push(line: unknown) {
     if (this.lines.length >= MAX_LINES) this.dropped++; else this.lines.push(line);
     this.wake();
   }
-  write(chunk: Buffer) {
+  write(chunk: Buffer, channel = 'stdout') {
+    let decoder = this.#decoders.get(channel);
+    if (!decoder) this.#decoders.set(channel, decoder = new StringDecoder('utf8'));
     // Output beyond the buffer limit is dropped and counted.
-    if (this.data.length < MAX_DATA) this.data += this.#decoder.write(chunk); else this.dropped += chunk.length;
+    if (this.data.length < MAX_DATA) this.data += decoder.write(chunk); else this.dropped += chunk.length;
     this.wake();
   }
   finish(reply: {result?: unknown; error?: unknown}) {
-    this.data += this.#decoder.end();
+    for (const d of this.#decoders.values()) this.data += d.end();
     this.closed = true;
     this.result = reply.result;
     this.error = reply.error;
@@ -57,7 +63,7 @@ class StreamState {
       this.data = '';
       if (this.dropped) { out.dropped = this.dropped; this.dropped = 0; }
       out.closed = this.closed;
-      if (this.closed) Object.assign(out, this.error ? {error: this.error} : {result: this.result});
+      if (this.closed) { Object.assign(out, this.error ? {error: this.error} : {result: this.result}); this.delivered = true; }
     }
     return out;
   }
@@ -127,17 +133,23 @@ export class McpSession {
     const state = new StreamState();
     const key = randomUUID() + randomUUID();
     state.input = new PassThrough();
-    const sink = new Writable({write: (chunk, _e, cb) => { state.write(chunk as Buffer); cb(); }});
+    // The controller destroys a stream's sockets when the call ends; an input left open then aborts, which is not an error.
+    state.input.on('error', () => {});
     const {id, reply} = this.#send(method, {...params, streamKey: key, streams: channels});
     state.requestId = id;
     this.#streams.set(streamId, state);
     const listener = {nodeId: this.conn.identity.nodeId, owner: this.conn.identity.owner};
     for (const channel of channels) {
       const readable = channel === 'stdin' || channel === 'terminal' ? state.input : Readable.from([]);
-      const writable = channel === 'stdin' ? new Writable({write: (_c, _e, cb) => cb()}) : sink;
-      this.ctx.streams.accept(Duplex.from({readable, writable}) as never, listener, {key, channel});
+      const writable = channel === 'stdin' ? new Writable({write: (_c, _e, cb) => cb()}) : new Writable({write: (chunk, _e, cb) => { state.write(chunk as Buffer, channel); cb(); }});
+      const duplex = Duplex.from({readable, writable});
+      duplex.on('error', () => {});
+      this.ctx.streams.accept(duplex as never, listener, {key, channel});
     }
-    reply.then(m => state.finish(m));
+    reply.then(m => {
+      state.finish(m);
+      setTimeout(() => { if (this.#streams.get(streamId) === state) this.#streams.delete(streamId); }, FINISHED_TTL).unref();
+    });
     return streamId;
   }
 
@@ -164,7 +176,12 @@ export class McpSession {
         await this.request('subscriptions.add', {subscriptions: [{id: streamId, ...(a.node !== undefined ? {node: a.node} : {}), ...(a.events !== undefined ? {events: a.events} : {})}]});
         return {streamId};
       }
-      case 'pappai_stream_read': return stream().read(Number.isInteger(a.waitMs) ? a.waitMs : 0);
+      case 'pappai_stream_read': {
+        const s = stream();
+        const out = await s.read(Number.isInteger(a.waitMs) ? a.waitMs : 0);
+        if (s.delivered && this.#streams.get(String(a.streamId)) === s) this.#streams.delete(String(a.streamId));
+        return out;
+      }
       case 'pappai_stream_write': stream().input?.write(String(a.data)); return {};
       case 'pappai_stream_close_input': stream().input?.end(); return {};
       case 'pappai_stream_resize': return this.request('resize', {id: stream().requestId, rows: a.rows, cols: a.cols});

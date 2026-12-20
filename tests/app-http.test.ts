@@ -153,3 +153,75 @@ test('manifest: http needs a persistent handler and only one', () => {
   assert.ok(validateManifest({handlers: {a: {run: {command: '/bin/true'}, persistent: true, http: true}}, features: {}}));
   void method;
 });
+
+// /cut sends half its body and closes; /slow streams until the client goes away, then leaves /run/pappai/aborted.
+const FLAKY = String.raw`
+import http.server, socketserver, time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/cut':
+            self.send_response(200)
+            self.send_header('content-length', '100')
+            self.end_headers()
+            self.wfile.write(b'hello')
+            self.wfile.flush()
+            self.close_connection = True
+            return
+        self.send_response(200)
+        self.end_headers()
+        try:
+            while True:
+                self.wfile.write(b'x' * 1024)
+                self.wfile.flush()
+                time.sleep(0.05)
+        except Exception:
+            open('/run/pappai/aborted', 'w').close()
+    def log_message(self, *a):
+        pass
+class S(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+    def get_request(self):
+        r, _ = super().get_request()
+        return r, ('local', 0)
+S('/run/pappai/http.sock', H).serve_forever()
+`;
+
+test('the APP proxy: a cut response is cut for the client, and a client that leaves cancels the APP\'s request', {skip: !linux}, async t => {
+  const w = await world(t);
+  const app = await w.app({handlers: {web: {run: {command: '/usr/bin/python3', args: ['-c', FLAKY]}, persistent: true, http: true}}, features: {}},
+    {permissions: [{http: true}]});
+  const cut = await new Promise(resolve => {
+    const req = request({host: '127.0.0.1', port: w.port, path: '/cut', headers: {host: w.host(app)}}, res => {
+      res.resume();
+      res.on('end', () => resolve('ended'));
+      res.on('close', () => { if (!res.complete) resolve('error'); });
+    });
+    req.on('error', () => resolve('error'));
+    setTimeout(() => resolve('hung'), 3000);
+    req.end();
+  });
+  assert.equal(cut, 'error');
+  const { existsSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const marker = join((w.ctx.apps as any).httpDirs(app).app, 'aborted');
+  await new Promise<void>(resolve => {
+    const req = request({host: '127.0.0.1', port: w.port, path: '/slow', headers: {host: w.host(app)}}, res => { res.once('data', () => { req.destroy(); resolve(); }); });
+    req.on('error', () => {});
+    req.end();
+  });
+  for (let i = 0; i < 100 && !existsSync(marker); i++) await new Promise(r => setTimeout(r, 50));
+  assert.ok(existsSync(marker), 'the APP saw its client go away');
+});
+
+test('an APP without an HTTP handler says so; deleting an APP removes its socket directories', async t => {
+  const w = await world(t);
+  const app = await w.app({handlers: {work: {run: {command: '/bin/sleep', args: ['30']}, persistent: true}}, features: {}}, {permissions: [{http: true}]});
+  const r = await w.get(w.host(app), '/');
+  assert.equal(r.status, 404);
+  assert.match(JSON.parse(r.body).message, /no HTTP handler/);
+  const { existsSync, mkdirSync } = await import('node:fs');
+  const dirs = Object.values((w.ctx.apps as any).httpDirs(app) as Record<string, string>);
+  for (const d of dirs) mkdirSync(d, {recursive: true});
+  assert.equal((await w.owner.call(app, '$.node.delete')).error, undefined);
+  for (const d of dirs) assert.equal(existsSync(d), false, d);
+});

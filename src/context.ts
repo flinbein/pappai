@@ -16,7 +16,7 @@ export type Apps = {
 };
 export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; streams: StreamHub; cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number; apps?: Apps; leases: LeasesRuntime;
   mail?: (message: {to: string; subject: string; text: string}) => Promise<void>;
-  httpWaitMs?: number; webCheckMs?: number};
+  httpWaitMs?: number; webCheckMs?: number; httpBodyIdleMs?: number};
 
 export function createContext(db: DatabaseSync, extra: {cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number} = {}): Context {
   const tree = new Tree(db);

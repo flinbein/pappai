@@ -123,8 +123,22 @@ def handle(req):
         return {}
     if op == 'move':
         src, dst = req['from'], req['to']
+        # preserveMode (used by HTTP uploads): a replaced regular file keeps its permission bits.
+        if req.get('preserveMode') and os.path.isfile(dst) and not os.path.islink(dst):
+            shutil.copymode(dst, src)
         if os.path.lexists(dst) and not req.get('overwrite'):
             raise OSError(errno.EEXIST, 'exists')
+        # Without overwrite a file moves by link and unlink: link fails if the target appeared meanwhile, where a
+        # check before rename would replace it. Directories, and filesystems without hard links, fall back to rename.
+        if not req.get('overwrite') and (os.path.islink(src) or not os.path.isdir(src)):
+            try:
+                os.link(src, dst, follow_symlinks=False)
+            except OSError as e:
+                if e.errno == errno.EEXIST:
+                    raise
+            else:
+                os.unlink(src)
+                return {}
         try:
             os.rename(src, dst)
         except OSError as e:
