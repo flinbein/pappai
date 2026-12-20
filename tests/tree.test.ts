@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openDatabase } from '../src/db.ts';
 import { Tree } from '../src/tree.ts';
+import { listSecrets, setSecret } from '../src/secrets.ts';
 
 const newTree = () => new Tree(openDatabase(join(mkdtempSync(join(tmpdir(), 'pappai-tree-')), 'pappai.sqlite')));
 const code = (c: string) => (e: any) => e.code === c;
@@ -73,6 +74,26 @@ test('clone copies the subtree with new ids', () => {
   assert.equal(copy.name, 'A2');
   assert.deepEqual(t.permissions(copy.id).permissions, [{node: './**', methods: true}]);
   assert.equal(t.snapshot().children.get(copy.id)?.length, 1);
+});
+
+test('clone copies limits and the APP manifest, not secrets; a cloned APP is stopped', () => {
+  const t = newTree();
+  const a = t.create('~', 'team', {name: 'A'});
+  t.setLimits(a.id, {memory: '512MiB'});
+  const app = t.create(a.id, 'app', {name: 'bot'});
+  const manifest = {handlers: {main: {run: {command: '/bin/true'}}}, features: {}};
+  t.setManifest(app.id, manifest, {ping: {type: 'method'}});
+  t.setLimits(app.id, {processes: 8});
+  setSecret((t as any).db, app.id, 'token', 's3cret');
+  const copy = t.clone(a.id, '~', 'A2');
+  assert.deepEqual(t.limits(copy.id).limits, {memory: '512MiB'});
+  const appCopy = t.snapshot().children.get(copy.id)![0];
+  assert.deepEqual(t.limits(appCopy).limits, {processes: 8});
+  const info = t.app(appCopy);
+  assert.deepEqual(info.manifest, manifest);
+  assert.deepEqual(info.contract, {ping: {type: 'method'}});
+  assert.equal(info.status, 'stopped');
+  assert.deepEqual(listSecrets((t as any).db, appCopy), []);
 });
 
 test('migration from the stage 0 schema', () => {
