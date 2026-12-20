@@ -16,7 +16,7 @@ Every transport carries the same protocol: `{id, method, params}` answered with 
 
 ## Web sockets
 
-A web socket needs the session cookie, `?as=ID` and the panel's `Origin`; an elevated owner adds `elevation=`. The identity is checked when the socket opens and again before every request: a session that ended, a USER in `error` or an elevation that lapsed closes the socket. Each frame is one protocol message. A socket whose first message is `{"stream": {"key", "channel"}}` carries the raw bytes of that stream instead.
+A web socket needs the session cookie, `?as=ID` and the panel's `Origin`; an elevated owner adds `elevation=`. The identity is checked when the socket opens, before every request and every few seconds: a session that ended, a USER in `error` or an elevation that lapsed closes the socket, and ends a terminal. Each frame is one protocol message. A socket whose first message is `{"stream": {"key", "channel"}}` carries the raw bytes of that stream instead.
 
 The terminal socket starts with a text frame `{"start": {rows, cols, argv?}}` (default `/bin/sh -l`), then carries the terminal's bytes as binary frames; `{"resize": {rows, cols}}` changes the size. The controller ends with `{"exit": {exitCode, signal}}` or `{"error": …}`. Closing the socket stops the process. Through a lease the terminal needs `exec`.
 

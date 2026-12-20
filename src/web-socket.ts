@@ -49,6 +49,13 @@ function stillValid(ctx: Context, req: IncomingMessage, identity: Identity): boo
 
 export function serveWeb(ctx: Context, req: IncomingMessage, ws: WebSocket, identity: Identity) {
   let conn: Connection | undefined;
+  // The identity is re-checked on a timer too, so a socket that only listens (or carries a stream) closes after logout.
+  const timer = setInterval(() => {
+    if (stillValid(ctx, req, identity)) return;
+    ws.close(1008, 'Identity no longer valid');
+    conn?.close();
+  }, ctx.webCheckMs ?? 5000);
+  ws.once('close', () => clearInterval(timer));
   ws.once('message', first => {
     let header: any;
     try { header = JSON.parse(String(first)); } catch { header = undefined; }
@@ -84,8 +91,15 @@ export function serveWeb(ctx: Context, req: IncomingMessage, ws: WebSocket, iden
 // The web terminal /api/ws/terminal?as=ID: the first text frame is {"start": {rows, cols, argv?}}; binary frames are the
 // terminal's bytes both ways; later text frames {"resize": {rows, cols}}. The controller answers {"exit": …} or
 // {"error": …} as a text frame and closes. Closing the socket stops the process.
-export function serveTerminal(ctx: Context, _req: IncomingMessage, ws: WebSocket, identity: Identity) {
+export function serveTerminal(ctx: Context, req: IncomingMessage, ws: WebSocket, identity: Identity) {
   const abort = new AbortController();
+  // A terminal ends when its identity is no longer valid: logout, an account in error, a lapsed elevation.
+  const timer = setInterval(() => {
+    if (stillValid(ctx, req, identity)) return;
+    abort.abort();
+    finish({error: {code: 'pappai.permission_denied', message: 'The session or identity is no longer valid'}});
+  }, ctx.webCheckMs ?? 5000);
+  ws.once('close', () => clearInterval(timer));
   const input = new PassThrough();
   const output = new Writable({write(chunk, _e, cb) { if (ws.readyState === ws.OPEN) ws.send(chunk, {binary: true}); cb(); }});
   const term = Duplex.from({readable: input, writable: output});

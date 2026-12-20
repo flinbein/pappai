@@ -344,8 +344,8 @@ export class AppsRuntime {
       // An HTTP handler gets a fresh host directory as /run/pappai and creates http.sock there.
       let httpDir: string | undefined;
       if (handler.http) {
-        httpDir = this.#httpDir(app);
-        rmSync(httpDir, {recursive: true, force: true});
+        httpDir = this.httpDirs(app).app;
+        for (const d of Object.values(this.httpDirs(app))) rmSync(d, {recursive: true, force: true});
         mkdirSync(httpDir, {recursive: true, mode: 0o700});
       }
       let proc: Persistent | undefined;
@@ -389,7 +389,12 @@ export class AppsRuntime {
     return promise;
   }
 
-  #httpDir(app: string) { return join(this.ctx.config?.paths.sockets ?? join(process.cwd(), '.pappai-sockets'), 'http', app); }
+  // app: mounted as the handler's /run/pappai (the APP writes there); live: where the controller keeps the socket it
+  // took over, out of the APP's reach.
+  httpDirs(app: string) {
+    const root = this.ctx.config?.paths.sockets ?? join(process.cwd(), '.pappai-sockets');
+    return {app: join(root, 'http', app), live: join(root, 'http-live', app)};
+  }
 
   // The host path of the APP's HTTP socket, starting its HTTP handler when needed.
   async httpSocket(app: string): Promise<string> {
@@ -397,7 +402,7 @@ export class AppsRuntime {
     const entry = Object.entries(this.effective(app)?.handlers ?? {}).find(([, h]) => h.http);
     if (!entry) throw new PappaiError('pappai.not_found', 'The app has no HTTP handler');
     void this.#ensure(app, entry[0], entry[1]).catch(() => {});
-    return join(this.#httpDir(app), 'http.sock');
+    return join(this.httpDirs(app).app, 'http.sock');
   }
 
   // Lines from the process: replies to calls go to the waiting caller; requests are operations of the app.

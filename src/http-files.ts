@@ -34,13 +34,20 @@ const rawPath = (req: IncomingMessage) => (req.url ?? '/').split('?')[0];
 const connFor = (ctx: Context, req: IncomingMessage) => new Connection(ctx, webIdentity(ctx, req), () => {});
 const op = (conn: Connection, name: string, params: Record<string, unknown>) => fileOperation(conn, name, params) as Promise<any>;
 
-async function readRange(conn: Connection, path: string, start: number, end: number, sink: (b: Buffer) => void) {
+// sink returns false to stop (the client went away).
+async function readRange(conn: Connection, path: string, start: number, end: number, sink: (b: Buffer) => boolean | Promise<boolean>) {
   for (let offset = start; offset <= end; offset += CHUNK) {
     const r = await op(conn, 'read', {path, offset, length: Math.min(CHUNK, end - offset + 1)});
     const b = Buffer.from(r.content, 'base64');
-    if (!b.length) break;
-    sink(b);
+    if (!b.length || !await sink(b)) break;
   }
+}
+
+// Writes with backpressure; false once the response is gone.
+async function deliver(res: ServerResponse, b: Buffer): Promise<boolean> {
+  if (res.destroyed) return false;
+  if (!res.write(b)) await new Promise(r => { res.once('drain', r); res.once('close', r); });
+  return !res.destroyed;
 }
 
 export async function getFile(ctx: Context, req: IncomingMessage, res: ServerResponse) {
@@ -69,7 +76,7 @@ export async function getFile(ctx: Context, req: IncomingMessage, res: ServerRes
   const name = path.split('/').pop() || 'file';
   res.writeHead(status, {'content-type': 'application/octet-stream', 'content-length': String(size ? end - start + 1 : 0), 'accept-ranges': 'bytes',
     'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`, ...(status === 206 ? {'content-range': `bytes ${start}-${end}/${size}`} : {}), ...SAFE_HEADERS});
-  if (size) await readRange(conn, path, start, end, b => res.write(b));
+  if (size) await readRange(conn, path, start, end, b => deliver(res, b));
   res.end();
 }
 
@@ -123,7 +130,8 @@ export async function getZip(ctx: Context, req: IncomingMessage, res: ServerResp
   for (const f of files) {
     const parts: Buffer[] = [];
     const st = await op(conn, 'stat', {path: f.path});
-    if (st.size) await readRange(conn, f.path, 0, st.size - 1, b => parts.push(b));
+    if (res.destroyed) return;
+    if (st.size) await readRange(conn, f.path, 0, st.size - 1, b => { parts.push(b); return true; });
     const data = Buffer.concat(parts);
     const name = Buffer.from(f.name);
     const crc = crc32(data);

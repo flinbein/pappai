@@ -208,6 +208,8 @@ const STREAM_CHANNELS = new Set(['stdin', 'stdout', 'stderr', 'terminal']);
 // the reply comes when the process exits. Closing the connection stops the process.
 const run: Op = async (params, conn) => {
   const {argv, cwd, env, rpc, forward, streamKey, streams = [], terminal: wanted} = object(params);
+  // Read before the first await: the connection knows the request only while the operation starts.
+  const requestId = conn.currentRequestId;
   if (!Array.isArray(streams) || !streams.every(c => typeof c === 'string' && STREAM_CHANNELS.has(c))) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and stderr');
   if (env !== undefined && (typeof env !== 'object' || env === null || Array.isArray(env))) throw new PappaiError('pappai.invalid_input', 'env must be an object');
   if (forward !== undefined && (!Array.isArray(forward) || !forward.every(f => f && typeof f.src === 'string' && typeof f.dst === 'string' && (f.mode ?? 'ro') in {ro: 1, rw: 1})))
@@ -219,7 +221,6 @@ const run: Op = async (params, conn) => {
   if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');
   const abort = new AbortController();
   conn.onClose(() => abort.abort());
-  const requestId = conn.currentRequestId;
   const control = terminalControl();
   if (size) resizers(conn).set(requestId, control.resize);
   try {
