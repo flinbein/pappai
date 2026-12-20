@@ -112,3 +112,19 @@ test('pappai mcp speaks MCP on stdio through the socket', {skip: !linux}, async 
   assert.equal(replies[0].result.serverInfo.name, 'pappai');
   assert.equal(JSON.parse(replies[1].result.content[0].text).id, '~');
 });
+
+test('stdout and stderr decode apart without splitting characters; a finished stream is released once read', {skip: !linux}, async t => {
+  const w = world(); t.after(() => w.stopAll());
+  const s = w.open({nodeId: '~', owner: true});
+  const {streamId} = (await s.tool('pappai_exec', {argv: ['sh', '-c', String.raw`printf '\303'; sleep 0.3; printf x >&2; sleep 0.3; printf '\251'`]})).value;
+  let out = '', done: any;
+  for (let i = 0; i < 50 && !done; i++) {
+    const r = (await s.tool('pappai_stream_read', {streamId, waitMs: 1000})).value;
+    out += r.data ?? '';
+    if (r.closed) done = r;
+  }
+  assert.equal([...out].sort().join(''), ['é', 'x'].sort().join(''));
+  const again = await s.tool('pappai_stream_read', {streamId});
+  assert.equal(again.isError, true);
+  assert.equal(again.value.code, 'pappai.not_found');
+});

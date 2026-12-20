@@ -122,6 +122,9 @@ const migrations: string[] = [
   // An APP's public host is named by its ID; there is no name to store.
   `DROP INDEX nodes_http_name;
   ALTER TABLE nodes DROP COLUMN http;`,
+  // OAuth refresh rotation: the tokens of one grant share grant_id; a rotated refresh token stays as used until it expires.
+  `ALTER TABLE oauth_tokens ADD COLUMN grant_id TEXT;
+  ALTER TABLE oauth_tokens ADD COLUMN used INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

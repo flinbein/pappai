@@ -83,3 +83,65 @@ test('the MCP endpoint works through the lease; revoking or suspending it stops 
   await w.owner.call(lease, '$.node.delete');
   assert.equal((await mcp(w, tok.access_token, {jsonrpc: '2.0', id: 4, method: 'ping'}, session)).status, 401);
 });
+
+const refresh = (w: Awaited<ReturnType<typeof world>>, clientId: string, token: string) => fetch(`${w.base}/oauth/token`, {method: 'POST',
+  headers: {'content-type': 'application/x-www-form-urlencoded'}, body: new URLSearchParams({grant_type: 'refresh_token', refresh_token: token, client_id: clientId})});
+const INIT = {jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'x', version: '1'}}};
+
+test('authorization errors before consent show an error instead of redirecting', async t => {
+  const w = await world(t);
+  const reg = await (await fetch(`${w.base}/oauth/register`, {method: 'POST', headers: {'content-type': 'application/json'},
+    body: JSON.stringify({redirect_uris: ['https://evil.example/cb']})})).json();
+  for (const extra of [{response_type: 'token', code_challenge: 'a'.repeat(43), code_challenge_method: 'S256'}, {response_type: 'code', code_challenge_method: 'plain', code_challenge: 'x'}]) {
+    const q = new URLSearchParams({client_id: reg.client_id, redirect_uri: 'https://evil.example/cb', state: 's', ...extra});
+    const r = await fetch(`${w.base}/oauth/authorize?${q}`, {redirect: 'manual'});
+    assert.equal(r.status, 400);
+    assert.equal(r.headers.get('location'), null);
+  }
+});
+
+test('a refresh rotates the pair; reusing a rotated refresh token revokes the grant', async t => {
+  const w = await world(t);
+  const c = await connect(w);
+  const first = await (await c.token(c.verifier)).json();
+  const second = await (await refresh(w, c.reg.client_id, first.refresh_token)).json();
+  assert.ok(second.access_token && second.refresh_token);
+  assert.equal((await mcp(w, first.access_token, INIT)).status, 401, 'the previous access token is revoked');
+  assert.equal((await mcp(w, second.access_token, INIT)).status, 200);
+  assert.equal((await refresh(w, c.reg.client_id, first.refresh_token)).status, 400, 'a rotated refresh token is refused');
+  assert.equal((await mcp(w, second.access_token, INIT)).status, 401, 'reuse revokes the whole grant');
+  assert.equal((await refresh(w, c.reg.client_id, second.refresh_token)).status, 400);
+});
+
+test('clients without live grants are removed after a day', async t => {
+  const w = await world(t);
+  const c = await connect(w);
+  await (await c.token(c.verifier)).json();
+  const stale = await (await fetch(`${w.base}/oauth/register`, {method: 'POST', headers: {'content-type': 'application/json'},
+    body: JSON.stringify({redirect_uris: ['https://a.example/cb']})})).json();
+  w.ctx.db.prepare('UPDATE oauth_clients SET created_at = ?').run(Date.now() - 2 * 24 * 3600_000);
+  await fetch(`${w.base}/oauth/register`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({redirect_uris: ['https://b.example/cb']})});
+  const ids = (w.ctx.db.prepare('SELECT id FROM oauth_clients').all() as {id: string}[]).map(r => r.id);
+  assert.ok(ids.includes(c.reg.client_id), 'a client with tokens stays');
+  assert.ok(!ids.includes(stale.client_id), 'a stale client without tokens goes');
+});
+
+test('MCP sessions: initialize opens one, requests need it, DELETE ends it, a lease has at most 16', async t => {
+  const w = await world(t);
+  const c = await connect(w);
+  const tok = (await (await c.token(c.verifier)).json()).access_token;
+  const ping = {jsonrpc: '2.0', id: 2, method: 'ping'};
+  assert.equal((await mcp(w, tok, ping)).status, 400, 'no session and not initialize');
+  assert.equal((await mcp(w, tok, ping, 'no-such-session')).status, 404);
+  const sid = (await mcp(w, tok, INIT)).headers.get('mcp-session-id')!;
+  assert.equal((await mcp(w, tok, ping, sid)).status, 200);
+  const get = await fetch(`${w.base}/api/mcp`, {headers: {authorization: `Bearer ${tok}`, accept: 'text/event-stream', 'mcp-session-id': sid}});
+  assert.equal(get.status, 405);
+  const del = await fetch(`${w.base}/api/mcp`, {method: 'DELETE', headers: {authorization: `Bearer ${tok}`, 'mcp-session-id': sid}});
+  assert.equal(del.status, 204);
+  assert.equal((await mcp(w, tok, ping, sid)).status, 404);
+  const sids: string[] = [];
+  for (let i = 0; i < 17; i++) sids.push((await mcp(w, tok, INIT)).headers.get('mcp-session-id')!);
+  assert.equal((await mcp(w, tok, ping, sids[0])).status, 404, 'the least recently used session is closed');
+  assert.equal((await mcp(w, tok, ping, sids[16])).status, 200);
+});

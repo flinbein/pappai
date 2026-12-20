@@ -13,6 +13,12 @@ import { DEFAULT_WEB_ROOT, serveWeb } from './web-static.ts';
 import { authorizationServerMetadata, authorize, consent, mcpEndpoint, protectedResourceMetadata, register, requestInfo, tokenEndpoint } from './oauth.ts';
 
 const MAX_BODY = 64 * 1024;
+// Server limits (docs/dev/v2.md, "HTTP limits"): headers within 30 s, a body that pauses longer than the idle limit is
+// cut with 408, idle keep-alive connections close after 5 s, and at most MAX_CONNECTIONS sockets are open at once.
+const HEADERS_TIMEOUT = 30_000;
+const KEEP_ALIVE_TIMEOUT = 5_000;
+const MAX_CONNECTIONS = 1024;
+export const BODY_IDLE = 30_000;
 
 export class HttpError extends Error {
   status: number;
@@ -23,16 +29,41 @@ export function originAllowed(ctx: Context, req: IncomingMessage): boolean {
   return req.headers.origin === new URL(ctx.config?.origin ?? 'http://localhost:3000').origin;
 }
 
-async function readJson(req: IncomingMessage): Promise<any> {
+// The chunks of a request body; a pause longer than the idle limit ends it with 408.
+export async function* bodyChunks(ctx: Context, req: IncomingMessage): AsyncGenerator<Buffer> {
+  const idle = ctx.httpBodyIdleMs ?? BODY_IDLE;
+  const it = req[Symbol.asyncIterator]();
+  for (;;) {
+    let timer: NodeJS.Timeout | undefined;
+    const stalled = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new HttpError(408, 'The request body stopped arriving')), idle); });
+    try {
+      const r = await Promise.race([it.next(), stalled]);
+      if (r.done) return;
+      yield r.value as Buffer;
+    } finally { clearTimeout(timer); }
+  }
+}
+
+// A small body (up to 64 KiB) as bytes.
+export async function readBody(ctx: Context, req: IncomingMessage): Promise<Buffer> {
   let size = 0;
   const chunks: Buffer[] = [];
-  for await (const c of req) {
+  for await (const c of bodyChunks(ctx, req)) {
     size += c.length;
     if (size > MAX_BODY) throw new HttpError(413, 'The request is too large');
     chunks.push(c);
   }
-  if (!size) return {};
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'The body is not JSON'); }
+  return Buffer.concat(chunks);
+}
+
+// A JSON body that must be an object; an empty body is {}.
+async function readJson(ctx: Context, req: IncomingMessage): Promise<Record<string, any>> {
+  const text = (await readBody(ctx, req)).toString('utf8');
+  if (!text) return {};
+  let v: unknown;
+  try { v = JSON.parse(text); } catch { throw new HttpError(400, 'The body is not JSON'); }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new HttpError(400, 'The body must be a JSON object');
+  return v as Record<string, any>;
 }
 
 function cookie(ctx: Context, value: string, maxAgeMs: number): string {
@@ -112,10 +143,10 @@ const CONTROLLER_PREFIXES = ['/api/', '/oauth/', '/.well-known/'];
 export const ROUTES: Record<string, Route> = {...AUTH_ROUTES, 'GET /api/files/*': getFile, 'PUT /api/files/*': putFile, 'GET /api/files-zip': getZip,
   'GET /.well-known/oauth-authorization-server': authorizationServerMetadata, 'GET /.well-known/oauth-protected-resource': protectedResourceMetadata,
   'POST /oauth/register': register, 'GET /oauth/authorize': authorize, 'POST /oauth/token': tokenEndpoint,
-  'GET /api/oauth/request': requestInfo, 'POST /api/oauth/consent': consent, 'POST /api/mcp': mcpEndpoint};
+  'GET /api/oauth/request': requestInfo, 'POST /api/oauth/consent': consent, 'POST /api/mcp': mcpEndpoint, 'GET /api/mcp': mcpEndpoint, 'DELETE /api/mcp': mcpEndpoint};
 
 export function createHttpServer(ctx: Context, routes: Record<string, Route> = ROUTES): Server {
-  return createServer(async (req, res) => {
+  const server = createServer({headersTimeout: HEADERS_TIMEOUT, requestTimeout: 0, keepAliveTimeout: KEEP_ALIVE_TIMEOUT}, async (req, res) => {
     try {
       const path = new URL(req.url ?? '/', 'http://x').pathname;
       // Public HTTP of applications, each on its own host.
@@ -131,14 +162,17 @@ export function createHttpServer(ctx: Context, routes: Record<string, Route> = R
       const ok = policy === 'any' || originAllowed(ctx, req) || (policy === 'ownOrNone' && req.headers.origin === undefined);
       if ((req.method !== 'GET' || policy === 'ownOrNone') && !ok) throw new HttpError(403, 'Requests must come from the pappai origin');
       if (RAW.has(route)) { await route(ctx, req, res, undefined); return; }
-      const body = req.method === 'GET' ? {} : await readJson(req);
+      const body = req.method === 'GET' ? {} : await readJson(ctx, req);
       await route(ctx, req, res, body);
     } catch (e) {
       if (res.headersSent) { res.destroy(); return; }
-      if (e instanceof HttpError) send(res, e.status, {code: 'pappai.invalid_request', message: e.message});
+      // A body that was refused unread is not drained: the connection closes after the answer.
+      if (e instanceof HttpError) send(res, e.status, {code: 'pappai.invalid_request', message: e.message}, e.status === 408 || e.status === 413 ? {connection: 'close'} : {});
       else if (fileStatus(e) && RAW_PATHS.some(p => (req.url ?? '').startsWith(p))) send(res, fileStatus(e)!, (e as PappaiError).toJSON());
       else if (e instanceof PappaiError) send(res, e.code === 'pappai.permission_denied' ? 401 : e.code === 'pappai.failed' ? 503 : 400, e.toJSON());
       else { console.error('[pappai] HTTP request failed:', e); send(res, 500, {code: 'pappai.failed', message: 'Internal error'}); }
     }
   });
+  server.maxConnections = MAX_CONNECTIONS;
+  return server;
 }
