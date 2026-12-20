@@ -9,20 +9,31 @@ export class StreamHub {
   #pending = new Map<string, Pending>();
 
   // owner: the identities whose sockets may connect the streams (a lease connection: the lease and its holder).
-  expect(key: string, owner: string | string[], channels: string[], timeoutMs: number): Promise<Map<string, Socket>> {
+  // signal: the request ended (its connection closed or it was cancelled); the expectation and its sockets go at once.
+  expect(key: string, owner: string | string[], channels: string[], timeoutMs: number, signal?: AbortSignal): Promise<Map<string, Socket>> {
     if (typeof key !== 'string' || key.length < 16) throw new PappaiError('pappai.invalid_input', 'streamKey must be at least 16 characters');
     if (this.#pending.has(key)) throw new PappaiError('pappai.invalid_input', 'streamKey is already in use');
     if (!channels.length) return Promise.resolve(new Map());
+    if (signal?.aborted) return Promise.reject(new PappaiError('pappai.cancelled', 'The request ended'));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const drop = (error: PappaiError) => {
         const p = this.#pending.get(key);
+        if (!p || p.timer !== timer) return;
+        clearTimeout(timer);
         this.#pending.delete(key);
-        for (const s of p?.sockets.values() ?? []) s.destroy();
-        reject(new PappaiError('pappai.timeout', 'The streams were not connected in time'));
-      }, timeoutMs);
-      this.#pending.set(key, {owner: Array.isArray(owner) ? owner : [owner], channels: new Set(channels), sockets: new Map(), resolve, timer});
+        signal?.removeEventListener('abort', onAbort);
+        for (const s of p.sockets.values()) s.destroy();
+        reject(error);
+      };
+      const onAbort = () => drop(new PappaiError('pappai.cancelled', 'The request ended'));
+      const timer = setTimeout(() => drop(new PappaiError('pappai.timeout', 'The streams were not connected in time')), timeoutMs);
+      signal?.addEventListener('abort', onAbort, {once: true});
+      this.#pending.set(key, {owner: Array.isArray(owner) ? owner : [owner], channels: new Set(channels), sockets: new Map(), timer,
+        resolve: m => { signal?.removeEventListener('abort', onAbort); resolve(m); }});
     });
   }
+
+  get pending(): number { return this.#pending.size; }
 
   // Returns false when nothing waits for this stream; the caller then closes the socket. A stream must arrive on a socket
   // of the same identity, or on an owner socket (whose connections may act as any node).

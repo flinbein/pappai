@@ -16,7 +16,8 @@ import { resolveArgs, resolveString, type Scope } from './substitute.ts';
 import { PTY_FORWARD, terminalArgv, terminalControl, type TerminalSize } from './terminal.ts';
 import type { Snapshot } from './tree.ts';
 
-export type CallInfo = {id: string; method: string; from: string; lease: string | null; holder: string | null; streams: Record<string, boolean>; terminal: TerminalSize | null};
+// createdBy: who created the lease of the call (the lessor itself, or an administrator acting as sudo; spec 7.2, 7.3).
+export type CallInfo = {id: string; method: string; from: string; lease: string | null; holder: string | null; createdBy: string | null; streams: Record<string, boolean>; terminal: TerminalSize | null};
 // A terminal for the call: its byte stream, its size, and the control that receives later sizes.
 export type CallTerminal = {stream: Duplex; size: TerminalSize; control: ReturnType<typeof terminalControl>};
 export type CallOptions = {from: string; lease?: string | null; holder?: string | null; signal?: AbortSignal; terminal?: CallTerminal; stdio?: {stdin?: Readable; stdout?: Writable}};
@@ -48,8 +49,10 @@ function methodError(err: unknown): PappaiError {
 }
 
 type Running = {abort: AbortController};
+// The caller's streams of a call to a persistent handler; only that handler's process may open them.
+type CallStreams = {handle?: object; stdin?: Readable; stdout?: Writable; ended: Promise<void>[]; opened?: () => void};
 type Slot = {active: number; waiting: {start: () => void; drop: (e: PappaiError) => void}[]};
-type Persistent = {key: string; pending: Map<string, {resolve: (v: unknown) => void; reject: (e: PappaiError) => void}>; send: (m: object) => void; stop: () => void};
+type Persistent = {key: string; handle?: object; pending: Map<string, {resolve: (v: unknown) => void; reject: (e: PappaiError) => void}>; send: (m: object) => void; stop: () => void};
 type Prepared = {argv: string[]; env: Record<string, string>; cwd?: string; stdin?: string; tmpDir?: string; cleanup: () => void};
 const DEFAULT_TIMEOUT = 300_000;
 const CRASH_WINDOW_MS = 60_000;
@@ -64,7 +67,7 @@ export class AppsRuntime {
   #starting = new Map<string, Promise<Persistent>>();
   #generation = new Map<string, number>();       // bumped on every start and stop; a process started earlier is discarded
   #crashes = new Map<string, number[]>();
-  #callStreams = new Map<string, {app: string; stdin?: Readable; stdout?: Writable; ended: Promise<void>[]; opened?: () => void}>();
+  #callStreams = new Map<string, CallStreams>();
   #ops: Map<string, Op>;
 
   // ops: the built-in connection operations, also available on a persistent handler's channel.
@@ -218,7 +221,8 @@ export class AppsRuntime {
     const handlerName = feature.handler!;
     const handler = manifest.handlers[handlerName];
     if (terminal && handler.persistent) throw new PappaiError('pappai.invalid_input', 'Terminals for persistent handlers are planned and not implemented yet');
-    const call: CallInfo = {id: randomUUID(), method, from: opts.from, lease: opts.lease ?? null, holder: opts.holder ?? null,
+    const lease = opts.lease ?? null;
+    const call: CallInfo = {id: randomUUID(), method, from: opts.from, lease, holder: opts.holder ?? null, createdBy: lease ? this.ctx.leases.get(lease)?.createdBy ?? null : null,
       streams: {...(stdio.stdin ? {stdin: true} : {}), ...(stdio.stdout ? {stdout: true} : {})}, terminal: terminal?.size ?? null};
     // A terminal session has no default time limit.
     const timeoutMs = feature.timeoutMs !== undefined ? feature.timeoutMs : handler.timeoutMs !== undefined ? handler.timeoutMs : terminal ? null : DEFAULT_TIMEOUT;
@@ -273,7 +277,8 @@ export class AppsRuntime {
     const p = this.#prepare(app, handler, vars);
     let explicit: {result?: unknown; error?: PappaiError} | undefined;
     const ops = new Map<string, Op>([
-      ['return', params => { explicit ??= {result: (params as {value?: unknown}).value ?? {}}; return {}; }],
+      // The value as given, null included; return without a value gives {}.
+      ['return', params => { explicit ??= {result: Object.hasOwn(params as object, 'value') ? (params as {value?: unknown}).value : {}}; return {}; }],
       ['throw', params => { explicit ??= {error: methodError((params as {error?: unknown}).error)}; return {}; }],
       ...this.selfOps(app),
     ]);
@@ -351,6 +356,7 @@ export class AppsRuntime {
       let proc: Persistent | undefined;
       let stopping = false;
       let killer: (() => void) | undefined;
+      let handle: object | undefined;
       const exited = (why: string) => {
         if (proc && this.#persistent.get(key) === proc) this.#persistent.delete(key);
         for (const pending of proc?.pending.values() ?? []) pending.reject(new PappaiError('pappai.failed', why));
@@ -360,8 +366,9 @@ export class AppsRuntime {
         cwd: p.cwd, env: p.env, rpc: true, callOps: new Map(this.selfOps(app)), inheritEnv: handler.inheritEnv, tmpDir: p.tmpDir, httpDir,
         stdio: {stdin: p.stdin !== undefined ? PassThrough.from([p.stdin]) as unknown as Readable : undefined},
         onSpawn: stop => { killer = stop; },
+        onHandle: h => { handle = h; },
         channel: socket => {
-          proc = {key, pending: new Map(), send: m => { if (!socket.destroyed) socket.write(encode(m as never)); },
+          proc = {key, handle, pending: new Map(), send: m => { if (!socket.destroyed) socket.write(encode(m as never)); },
             stop: () => { stopping = true; socket.destroy(); killer?.(); }};
           if ((this.#generation.get(app) ?? 0) !== generation || this.status(app).status !== 'running') {
             proc.stop();
@@ -416,7 +423,7 @@ export class AppsRuntime {
       const pending = m && typeof m.id === 'string' ? proc.pending.get(m.id) : undefined;
       if (!pending) return;
       proc.pending.delete(m.id);
-      if (m.error) pending.reject(methodError(m.error)); else pending.resolve(m.result ?? {});
+      if (m.error) pending.reject(methodError(m.error)); else pending.resolve(Object.hasOwn(m, 'result') ? m.result : {});
     });
     socket.on('data', d => { try { reader.push(d); } catch { socket.destroy(); } });
     socket.on('error', () => {});
@@ -427,9 +434,10 @@ export class AppsRuntime {
   }
 
   // A persistent process connects to its RPC socket with {"stream": {"call", "channel"}} to reach the caller's stream.
-  acceptCallStream(socket: Duplex, listener: {nodeId: string}, header: {call?: unknown; channel?: unknown}): boolean {
+  // Only the process that received the call may (spec 8.3): other processes of the APP have other sockets.
+  acceptCallStream(socket: Duplex, listener: {nodeId: string; process?: object}, header: {call?: unknown; channel?: unknown}): boolean {
     const entry = typeof header.call === 'string' ? this.#callStreams.get(header.call) : undefined;
-    if (!entry || entry.app !== listener.nodeId) return false;
+    if (!entry || !entry.handle || entry.handle !== listener.process) return false;
     if (header.channel === 'stdout' && entry.stdout) {
       const out = entry.stdout;
       entry.stdout = undefined;
@@ -451,7 +459,7 @@ export class AppsRuntime {
     stdio?: {stdin?: Readable; stdout?: Writable}): Promise<unknown> {
     const proc = await this.#ensure(app, name, handler);
     const id = vars.call.id;
-    const entry: {app: string; stdin?: Readable; stdout?: Writable; ended: Promise<void>[]; opened?: () => void} = {app, stdin: stdio?.stdin, stdout: stdio?.stdout, ended: []};
+    const entry: CallStreams = {handle: proc.handle, stdin: stdio?.stdin, stdout: stdio?.stdout, ended: []};
     if (stdio?.stdin || stdio?.stdout) this.#callStreams.set(id, entry);
     try {
       const result = await this.#sendCall(proc, id, method, vars, signal);

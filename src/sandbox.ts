@@ -10,6 +10,7 @@ export type SandboxSpec = {
   node: string; plan: Mount[]; tmp: string; network: boolean; cwd: string; env: Record<string, string>;
   socket?: string; forward?: {src: string; dst: string; mode: 'ro' | 'rw'}[];
   httpDir?: string;   // a host directory mounted as /run/pappai, where an HTTP handler creates http.sock
+  seccompFd?: number; // a descriptor of the child that carries userNamespaceFilter()
 };
 
 const SYSTEM = ['/bin', '/sbin', '/lib', '/lib64', '/usr', '/etc'];
@@ -110,6 +111,46 @@ export function bwrapArgs(spec: SandboxSpec): string[] {
   for (const f of spec.forward ?? []) args.push(f.mode === 'rw' ? '--bind' : '--ro-bind', f.src, f.dst);
   // The environment is not passed as arguments (they are visible in /proc/*/cmdline): bwrap passes its own
   // environment to the sandboxed process, and the launcher gives bwrap exactly sandboxEnv(spec).
+  if (spec.seccompFd !== undefined) args.push('--seccomp', String(spec.seccompFd));
   args.push('--chdir', spec.cwd);
   return args;
+}
+
+// A classic BPF seccomp program that refuses new user namespaces inside the sandbox: unshare and clone with
+// CLONE_NEWUSER fail with EPERM, clone3 (whose flags BPF cannot read) fails with ENOSYS so libc falls back to clone.
+// bwrap --disable-userns would do this too, but it writes /proc/sys/user/max_user_namespaces, which is read-only in
+// a container. Other architectures pass unfiltered.
+export function userNamespaceFilter(): Buffer {
+  const LD = 0x20, JEQ = 0x15, JGE = 0x35, JSET = 0x45, RET = 0x06;
+  const ALLOW = 0x7fff0000, ERRNO = 0x00050000, EPERM = 1, ENOSYS = 38, CLONE_NEWUSER = 0x10000000;
+  type Ins = {code: number; k: number; jt?: string; jf?: string; label?: string};
+  const arch = (label: string, audit: number, unshare: number, clone: number, clone3: number, next: string, x32 = false): Ins[] => [
+    {label, code: JEQ, k: audit, jf: next},
+    {code: LD, k: 0},
+    ...(x32 ? [{code: JGE, k: 0x40000000, jt: 'deny'}] : []),
+    {code: JEQ, k: unshare, jt: 'flags'},
+    {code: JEQ, k: clone, jt: 'flags'},
+    {code: JEQ, k: clone3, jt: 'nosys'},
+    {code: RET, k: ALLOW},
+  ];
+  const prog: Ins[] = [
+    {code: LD, k: 4},
+    ...arch('x86_64', 0xc000003e, 272, 56, 435, 'aarch64', true),
+    ...arch('aarch64', 0xc00000b7, 97, 220, 435, 'allow'),
+    {label: 'flags', code: LD, k: 16},   // low word of the first argument (little-endian)
+    {code: JSET, k: CLONE_NEWUSER, jt: 'deny'},
+    {label: 'allow', code: RET, k: ALLOW},
+    {label: 'deny', code: RET, k: ERRNO | EPERM},
+    {label: 'nosys', code: RET, k: ERRNO | ENOSYS},
+  ];
+  const at = new Map(prog.map((ins, i) => [ins.label, i]));
+  const jump = (from: number, label?: string) => label === undefined ? 0 : at.get(label)! - from - 1;
+  const out = Buffer.alloc(prog.length * 8);
+  prog.forEach((ins, i) => {
+    out.writeUInt16LE(ins.code, i * 8);
+    out.writeUInt8(jump(i, ins.jt), i * 8 + 2);
+    out.writeUInt8(jump(i, ins.jf), i * 8 + 3);
+    out.writeUInt32LE(ins.k >>> 0, i * 8 + 4);
+  });
+  return out;
 }

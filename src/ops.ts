@@ -1,5 +1,6 @@
 // Built-in operations of a pappai connection.
 import type { Op } from './connection.ts';
+import type { Socket } from 'node:net';
 import { getNode } from './db.ts';
 import { validateSubscriptions } from './events.ts';
 import { validatorFor } from './apps.ts';
@@ -138,11 +139,12 @@ const call: Op = async (params, conn) => {
   const {node, method, input, streamKey, streams = [], lease: lend, terminal: wanted} = object(params);
   if (typeof node !== 'string' || typeof method !== 'string') throw new PappaiError('pappai.invalid_input', 'call requires string node and method');
   if (method.startsWith('$.')) return callSystem(conn, node, method, input ?? {});
-  const target = conn.ctx.tree.get(node);
-  if (!target || target.type !== 'app' || !conn.ctx.apps) throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
   const data = input ?? {};
+  // Permissions first, so that a caller without them learns nothing about the node (whether it exists, its type).
   if (authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method, data}, {owner: conn.identity.owner, isReadOnly}) !== 'allowed')
     throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
+  const target = conn.ctx.tree.get(node);
+  if (!target || target.type !== 'app' || !conn.ctx.apps) throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
   if (!Array.isArray(streams) || !streams.every(c => c === 'stdin' || c === 'stdout' || c === 'terminal')) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and terminal');
   const size = wanted === undefined ? undefined : terminalSize(wanted);
   if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');
@@ -170,10 +172,10 @@ const call: Op = async (params, conn) => {
   const requestId = conn.currentRequestId;
   const abort = new AbortController();
   conn.onCancel(requestId, () => abort.abort(new PappaiError('pappai.cancelled', 'The call was cancelled')));
-  conn.onClose(() => abort.abort(new PappaiError('pappai.cancelled', 'The connection closed')));
+  const released = conn.onClose(() => abort.abort(new PappaiError('pappai.cancelled', 'The connection closed')));
   try {
   const sockets = streams.length
-    ? await conn.ctx.streams.expect(streamKey as string, streamOwners(conn), streams as string[], conn.ctx.streamTimeoutMs ?? 10_000)
+    ? await conn.ctx.streams.expect(streamKey as string, streamOwners(conn), streams as string[], conn.ctx.streamTimeoutMs ?? 10_000, abort.signal)
     : new Map();
   try {
     const lease = conn.identity.lease;
@@ -189,6 +191,7 @@ const call: Op = async (params, conn) => {
     for (const s of sockets.values()) s.destroy();
   }
   } finally {
+    released();
     resizers(conn).delete(requestId);
     if (ephemeral) conn.ctx.leases.revoke(ephemeral, 'callEnded');
   }
@@ -220,30 +223,30 @@ const run: Op = async (params, conn) => {
   if (env !== undefined && (typeof env !== 'object' || env === null || Array.isArray(env))) throw new PappaiError('pappai.invalid_input', 'env must be an object');
   if (forward !== undefined && (!Array.isArray(forward) || !forward.every(f => f && typeof f.src === 'string' && typeof f.dst === 'string' && (f.mode ?? 'ro') in {ro: 1, rw: 1})))
     throw new PappaiError('pappai.invalid_input', 'forward lists {src, dst, mode}');
-  const sockets = streams.length
-    ? await conn.ctx.streams.expect(streamKey as string, streamOwners(conn), streams as string[], conn.ctx.streamTimeoutMs ?? 10_000)
-    : new Map();
   const size = wanted === undefined ? undefined : terminalSize(wanted);
   if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');
   const abort = new AbortController();
-  conn.onClose(() => abort.abort());
+  const released = conn.onClose(() => abort.abort());
+  let sockets = new Map<string, Socket>();
   const control = terminalControl();
-  if (size) resizers(conn).set(requestId, control.resize);
   try {
+    if (streams.length) sockets = await conn.ctx.streams.expect(streamKey as string, streamOwners(conn), streams as string[], conn.ctx.streamTimeoutMs ?? 10_000, abort.signal);
+    if (size) resizers(conn).set(requestId, control.resize);
     if (size) {
       const term = sockets.get('terminal')!;
-      return await launch(conn.ctx, conn.identity, terminalArgv(argv as string[], size), {cwd: cwd as string | undefined,
+      return await launch(conn.ctx, conn.identity, terminalArgv(argv as string[], size), {cwd: cwd as string | undefined, cwdFallback: true,
         env: {TERM: 'xterm-256color', ...(env as Record<string, string> | undefined)}, rpc: rpc === true, signal: abort.signal,
         stdio: {stdin: term, stdout: term}, trustedForward: [PTY_FORWARD], channel: control.channel});
     }
     const result = await launch(conn.ctx, conn.identity, argv as string[], {
-      cwd: cwd as string | undefined, env: env as Record<string, string> | undefined, rpc: rpc === true,
+      cwd: cwd as string | undefined, cwdFallback: true, env: env as Record<string, string> | undefined, rpc: rpc === true,
       forward: (forward as Forward[] | undefined)?.map(f => ({src: f.src, dst: f.dst, mode: f.mode ?? 'ro'})),
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout'), stderr: sockets.get('stderr')}, signal: abort.signal,
     });
-    await Promise.all(['stdout', 'stderr'].map(c => sockets.get(c)).filter(Boolean).map(s => new Promise(r => { s.end(); s.once('close', r); setTimeout(r, 2000); })));
+    await Promise.all(['stdout', 'stderr'].map(c => sockets.get(c)).filter((s): s is Socket => !!s).map(s => new Promise(r => { s.end(); s.once('close', r); setTimeout(r, 2000); })));
     return result;
   } finally {
+    released();
     resizers(conn).delete(requestId);
     for (const s of sockets.values()) s.destroy();
   }

@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import type { Duplex, Readable, Writable } from 'node:stream';
 import { authorize } from './authorize.ts';
 import type { Context, Identity, Op } from './connection.ts';
@@ -15,7 +15,8 @@ import { mountPlan } from './mount-plan.ts';
 import { openProcessSocket } from './process-sockets.ts';
 import { PappaiError } from './protocol.ts';
 import { parseSize } from './cgroups.ts';
-import { bwrapArgs, checkForwardSource, prepareMounts, privateTmp, sandboxEnv, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
+import { bwrapArgs, checkForwardSource, prepareMounts, privateTmp, sandboxEnv, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
+import type { Mount } from './mount-plan.ts';
 
 export type Forward = {src: string; dst: string; mode: 'ro' | 'rw'};
 export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: boolean; forward?: Forward[];
@@ -25,10 +26,12 @@ export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: b
   callOps?: Map<string, Op>;    // extra operations on the process's RPC socket (return, throw, fail)
   channel?: (socket: Duplex) => void;   // a controller channel on the process's descriptor 3
   onSpawn?: (stop: () => void) => void; // lets the owner stop the process later
+  onHandle?: (handle: object) => void;  // the handle that the process's RPC socket connections carry as identity.process
   inheritEnv?: false | string[];        // which node variables the process receives (default: all)
   tmpDir?: string;                      // a private /tmp for this process instead of the node's shared one
   fileHelper?: boolean;                 // the controller's file helper: through a lease it needs no exec
   httpDir?: string;                     // see SandboxSpec.httpDir
+  cwdFallback?: boolean;                // cwd is a hint (the CLI's current directory): unseen, it gives HOME or /tmp
 };
 export type LaunchResult = {exitCode: number | null; signal: string | null; reason?: string};
 
@@ -74,6 +77,75 @@ function exclusionRecords(ctx: Context, node: string): ExclusionRecords {
   };
 }
 
+// The seccomp program that keeps sandboxes from creating user namespaces, written once per controller.
+const filters = new Set<string>();
+function filterFile(ctx: Context): string {
+  const path = join(tmpRoot(ctx), '.userns.bpf');
+  if (!filters.has(path)) {
+    mkdirSync(tmpRoot(ctx), {recursive: true, mode: 0o700});
+    const next = mkdtempSync(join(tmpRoot(ctx), '.userns-'));
+    writeFileSync(join(next, 'f'), userNamespaceFilter(), {mode: 0o600});
+    renameSync(join(next, 'f'), path);
+    rmSync(next, {recursive: true, force: true});
+    filters.add(path);
+  }
+  return path;
+}
+
+// Sandbox paths are host paths, so bubblewrap creates a missing forward destination inside a bound key on the host.
+// The topmost created path is claimed before launch and removed after exit while empty; a count keeps it while
+// another running process still uses it.
+const mountPoints = new Map<string, number>();
+function claimMountPoints(plan: Mount[], dsts: string[]): string[] {
+  const claimed: string[] = [];
+  for (const dst of dsts) {
+    const shared = [...mountPoints.keys()].find(p => dst === p || dst.startsWith(p + '/'));
+    if (shared) { mountPoints.set(shared, mountPoints.get(shared)! + 1); claimed.push(shared); continue; }
+    const inner = plan.filter(m => dst.startsWith(m.path + '/')).sort((a, b) => b.path.length - a.path.length)[0];
+    if (!inner || inner.type !== 'bind') continue;
+    let top: string | undefined;
+    for (let p = dst; p !== inner.path && !existsSync(p); p = dirname(p)) top = p;
+    if (top) { mountPoints.set(top, 1); claimed.push(top); }
+  }
+  return claimed;
+}
+function releaseMountPoints(claimed: string[]) {
+  for (const p of claimed) {
+    const n = (mountPoints.get(p) ?? 1) - 1;
+    if (n > 0) { mountPoints.set(p, n); continue; }
+    mountPoints.delete(p);
+    removeEmpty(p);
+  }
+}
+function removeEmpty(path: string) {
+  let stat;
+  try { stat = lstatSync(path); } catch { return; }
+  try {
+    if (stat.isDirectory()) { for (const e of readdirSync(path)) removeEmpty(join(path, e)); rmdirSync(path); }
+    else if (stat.isFile() && stat.size === 0) unlinkSync(path);
+  } catch { /* not empty: something was written there */ }
+}
+
+// The processes below bwrap. bwrap passes no signal on, and its own death kills the sandbox at once; the init of the
+// sandbox's PID namespace ignores signals it has no handler for, so a signal sent to all of them reaches the program
+// and its children only.
+function descendants(pid: number): number[] {
+  const children = new Map<number, number[]>();
+  for (const e of readdirSync('/proc')) {
+    if (!/^\d+$/.test(e)) continue;
+    try {
+      const stat = readFileSync(`/proc/${e}/stat`, 'utf8');
+      const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+      children.set(ppid, [...(children.get(ppid) ?? []), Number(e)]);
+    } catch { /* exited */ }
+  }
+  const out: number[] = [];
+  for (const queue = [pid]; queue.length;) for (const c of children.get(queue.shift()!) ?? []) { out.push(c); queue.push(c); }
+  return out;
+}
+// A stopped process gets SIGINT, then SIGKILL after this long.
+export const STOP_GRACE_MS = 10_000;
+
 export async function launch(ctx: Context, identity: Identity, argv: string[], opts: LaunchOptions): Promise<LaunchResult> {
   if (!Array.isArray(argv) || !argv.length || !argv.every(a => typeof a === 'string' && !a.includes('\0'))) throw new PappaiError('pappai.invalid_input', 'argv must be a non-empty array of strings without NUL');
   const env = opts.env ?? {};
@@ -97,7 +169,9 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   if (lease) for (const e of nodeEnv.errors) delete nodeEnv.vars[e.name];
   else if (nodeEnv.errors.length) throw new PappaiError('pappai.failed', `Cannot launch: broken environment variables ${nodeEnv.errors.map(e => e.name).join(', ')}`, {reason: 'env', errors: nodeEnv.errors});
   const lessorTmp = lease ? privateTmp(tmpRoot(ctx), lease.lessor) : undefined;
-  const forward = (opts.forward ?? []).map(f => ({...f, src: hostSource(ctx, identity, f, all, lease ? (lease.tmp ? lessorTmp : null) : undefined)}));
+  // A TEAM has no /tmp of its own (spec 12): its processes get an empty one that goes away with them.
+  const team = snap.nodes.get(node)?.type === 'team';
+  const forward = (opts.forward ?? []).map(f => ({...f, src: hostSource(ctx, identity, f, all, lease ? (lease.tmp ? lessorTmp : null) : team ? null : undefined)}));
   const leaseForward: Forward[] = [];
   if (lease && !lease.tmp) {
     for (const def of Object.values(snap.nodes.get(node)!.files.keys ?? {})) {
@@ -119,13 +193,26 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   prepareMounts(plan, dir => identity.owner || modeAt(received, dir).mode === 'RW', exclusionRecords(ctx, node));
   const network = opts.network !== false && (!lease || lease.exec === true) &&
     authorize(snap, lease ? lease.lessor : node, {type: 'network'}, {owner: identity.owner, isReadOnly: () => false}) === 'allowed';
-  const wanted = opts.cwd ?? nodeEnv.vars.HOME;
-  const cwd = wanted && isAbsolutePath(wanted) && (wanted === '/tmp' || wanted.startsWith('/tmp/') || accessOf(keys, wanted).mode !== 'none') ? wanted : '/tmp';
+  // A requested working directory must be one the process can see (cwdFallback: the client's current directory,
+  // used only when visible). Without one the process starts in HOME when it can see it (HOME is inherited from the
+  // workspace, so it often cannot), else in /tmp.
+  const visible = (p: string) => isAbsolutePath(p) && (p === '/tmp' || p.startsWith('/tmp/') || accessOf(keys, p).mode !== 'none');
+  const home = nodeEnv.vars.HOME;
+  const fallback = home && visible(home) ? home : '/tmp';
+  if (opts.cwd !== undefined && !opts.cwdFallback) {
+    if (!isAbsolutePath(opts.cwd)) throw new PappaiError('pappai.invalid_input', 'The working directory must be an absolute path');
+    if (!visible(opts.cwd)) throw denied(`No access to the working directory ${opts.cwd}`);
+  }
+  const cwd = opts.cwd !== undefined && visible(opts.cwd) ? opts.cwd : fallback;
   const chain = [...ctx.tree.ancestors(node).reverse(), node];
-  const ownTmp = lease ? (lease.tmp ? lessorTmp! : (mkdirSync(join(tmpRoot(ctx), '.runs'), {recursive: true, mode: 0o700}), mkdtempSync(join(tmpRoot(ctx), '.runs', 'lease-')))) : privateTmp(tmpRoot(ctx), node, tmpSize(ctx, chain));
+  const throwaway = (lease && !lease.tmp) || team;
+  const ownTmp = lease?.tmp ? lessorTmp! : throwaway ? (mkdirSync(join(tmpRoot(ctx), '.runs'), {recursive: true, mode: 0o700}), mkdtempSync(join(tmpRoot(ctx), '.runs', 'run-'))) : privateTmp(tmpRoot(ctx), node, tmpSize(ctx, chain));
   const tmp = ownTmp;
+  let points: string[] = [];
+  let filterFd: number | undefined;
   const exitFns: (() => void)[] = [];
   const handle = {onExit: (fn: () => void) => { exitFns.push(fn); }};
+  opts.onHandle?.(handle);
   let unregister: (() => void) | undefined;
   let rpc: Awaited<ReturnType<typeof openProcessSocket>> | undefined;
   let leaf: string | undefined;
@@ -135,29 +222,37 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     rpc = opts.rpc ? await openProcessSocket(ctx, {...identity, owner: false, process: handle}, socketDir(ctx), opts.callOps) : undefined;
     if (ctx.cgroups) {
       for (let i = 1; i <= chain.length; i++) {
-        const own = ctx.tree.limits(chain[i - 1]).limits;
-        ctx.cgroups.apply(chain.slice(0, i), chain[i - 1] === '~' ? {...(ctx.config?.limits ?? {}), ...own} : own);
+        const own = chain[i - 1] === '~' ? {} : ctx.tree.limits(chain[i - 1]).limits;
+        ctx.cgroups.apply(chain.slice(0, i), chain[i - 1] === '~' ? ctx.config?.limits ?? {} : own);
       }
       leaf = ctx.cgroups.runPath(chain, randomUUID());
     }
     if (opts.signal?.aborted) throw cancelled();
     const inherited = opts.inheritEnv === false ? {} : Array.isArray(opts.inheritEnv)
       ? Object.fromEntries(Object.entries(nodeEnv.vars).filter(([k]) => (opts.inheritEnv as string[]).includes(k))) : nodeEnv.vars;
-    const spec: SandboxSpec = {node, plan, tmp: opts.tmpDir ?? tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, httpDir: opts.httpDir, forward: [...forward, ...leaseForward, ...(opts.trustedForward ?? [])]};
+    const forwards = [...forward, ...leaseForward, ...(opts.trustedForward ?? [])];
+    filterFd = openSync(filterFile(ctx), 'r');
+    const spec: SandboxSpec = {node, plan, tmp: opts.tmpDir ?? tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, httpDir: opts.httpDir, forward: forwards, seccompFd: 4};
+    points = claimMountPoints(plan, forwards.map(f => f.dst));
     const bwrap = ['bwrap', ...bwrapArgs(spec), '--', ...argv];
     const command = leaf ? ['sh', '-c', 'echo $$ > "$1/cgroup.procs" || exit 125; shift; exec "$@"', 'sh', leaf, ...bwrap] : bwrap;
     let child;
     try {
-      child = spawn(command[0], command.slice(1), {env: sandboxEnv(spec), stdio: [opts.stdio.stdin ? 'pipe' : 'ignore', opts.stdio.stdout ? 'pipe' : 'ignore', opts.stdio.stderr ? 'pipe' : 'ignore', ...(opts.channel ? ['pipe' as const] : [])]});
+      child = spawn(command[0], command.slice(1), {env: sandboxEnv(spec), stdio: [opts.stdio.stdin ? 'pipe' : 'ignore', opts.stdio.stdout ? 'pipe' : 'ignore', opts.stdio.stderr ? 'pipe' : 'ignore', opts.channel ? 'pipe' : 'ignore', filterFd]});
     } catch (e: any) {
       throw new PappaiError('pappai.failed', `Cannot start the sandbox: ${e.message}`, {reason: 'sandbox'});
     }
     if (opts.stdio.stdin && child.stdin) { opts.stdio.stdin.pipe(child.stdin); child.stdin.on('error', () => {}); }
     if (opts.stdio.stdout && child.stdout) child.stdout.pipe(opts.stdio.stdout);
     if (opts.stdio.stderr && child.stderr) child.stderr.pipe(opts.stdio.stderr);
+    closeSync(filterFd);
+    filterFd = undefined;
+    // Soft stop (spec 8.1, 8.3): SIGINT to the sandboxed processes, SIGKILL to the sandbox after the grace period.
     stop = () => {
-      child.kill('SIGTERM');
-      killTimer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+      if (killTimer || child.exitCode !== null || child.signalCode !== null) return;
+      const pids = child.pid ? descendants(child.pid) : [];
+      for (const pid of pids) { try { process.kill(pid, 'SIGINT'); } catch { /* exited */ } }
+      killTimer = setTimeout(() => child.kill('SIGKILL'), pids.length ? STOP_GRACE_MS : 0);
     };
     opts.signal?.addEventListener('abort', stop, {once: true});
     if (opts.signal?.aborted) stop();
@@ -177,8 +272,15 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     if (stop) opts.signal?.removeEventListener('abort', stop);
     rpc?.close();
     unregister?.();
-    if (leaf) ctx.cgroups?.removeRun(leaf);
-    if (lease && !lease.tmp) rmSync(ownTmp, {recursive: true, force: true});
+    if (leaf) {
+      ctx.cgroups?.removeRun(leaf);
+      // The node (or a node above it) was deleted while this process ran: its group goes with the last process.
+      const gone = chain.findIndex(id => !ctx.tree.get(id));
+      if (gone >= 0) ctx.cgroups?.remove(chain.slice(0, gone + 1));
+    }
+    if (filterFd !== undefined) closeSync(filterFd);
+    releaseMountPoints(points);
+    if (throwaway) rmSync(ownTmp, {recursive: true, force: true});
     for (const fn of exitFns) { try { fn(); } catch (e) { console.error('[pappai] exit handler failed:', e); } }
   }
 }

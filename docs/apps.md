@@ -39,7 +39,11 @@ Configure with `$.app.configure({manifest, baseVersion?})` (`baseVersion` is 0 f
 
 A method ignores a stream it does not declare. Events that start per-call processes share the handler's concurrency, queue and timeout; an event that finds the queue full is dropped, and stopping the APP ends these processes too.
 
-A per-call process returns its result with `pappai return JSON` or `pappai throw ERROR_JSON`, through `run.stdout`, or by its exit status: 0 gives `{}`, anything else `pappai.failed` with `data.exitCode`. A method cannot return an error code starting with `pappai.`. A result that does not match `schema.result` fails with `pappai.invalid_result`.
+A per-call process returns its result with `pappai return JSON` (the value as given, `null` included) or `pappai throw ERROR_JSON`, through `run.stdout`, or by its exit status: 0 gives `{}`, anything else `pappai.failed` with `data.exitCode`. A method cannot return an error code starting with `pappai.`. A result that does not match `schema.result` fails with `pappai.invalid_result`.
+
+`call` holds `id`, `method`, `from` (the caller, or the lessor of a lease), `lease`, `holder` (who used the lease), `createdBy` (who created that lease: the lessor itself or an administrator acting for it), `streams` and `terminal`; the lease fields are `null` without a lease.
+
+Stopping the APP, cancelling a call or a call timing out stops a per-call process with SIGINT, then SIGKILL after 10 seconds; a stopped APP's persistent processes get their channel closed and the same signals.
 
 A persistent process reads `{id, method, params: {input, call}}` lines on descriptor 3 and answers `{id, result}` or `{id, error}`. It also receives `{"method": "$.event", "params": {name, from, data, subscriptionIds}}` and `{"method": "$.cancel", "params": {id}}`. When it exits or closes descriptor 3, its pending calls fail and a later call starts it again; a handler that exits with an error five times in a minute moves the APP to `error`. On the same channel the process can send operations: `publish`, `call`, `update`, `fail` and others.
 
@@ -47,7 +51,7 @@ Every handler process can use `/run/pappai/rpc.sock` as the APP. From there it m
 
 ## Substitutions
 
-Substitutions work only in `run`. A string is a template: `"--name={{input.name}}"`. `{"$": "input.list", "spread": true}` passes a list as separate arguments, `join` joins it, `json` serializes a value and `default` covers a missing one. `{"$lit": …}` is taken literally, `{"$json": …}` builds a JSON value, and `{"$opt": [...]}` is a group of arguments that disappears when a value is missing. Namespaces: `input`, `call`, `event`, `app` and `secret`. Secrets cannot appear in `args`; pass them through `env`, `stdin` or `tempFiles`.
+Substitutions work only in `run`. A string is a template: `"--name={{input.name}}"`; a template takes strings and numbers only, and any other value fails the launch with `reason: "substitution"`. `{"$": "input.list", "spread": true}` passes a list as separate arguments, `join` joins it, `json` serializes a value and `default` covers a missing one. `{"$lit": …}` is taken literally, `{"$json": …}` builds a JSON value, and `{"$opt": [...]}` is a group of arguments that disappears when a value is missing (a value of the wrong type still fails the launch). Namespaces: `input`, `call`, `event`, `app` and `secret`. Secrets cannot appear in `args`; pass them through `env`, `stdin` or `tempFiles`.
 
 ## Secrets
 
@@ -55,7 +59,7 @@ Substitutions work only in `run`. A string is a template: `"--name={{input.name}
 
 ## Calls, streams and events
 
-`call` runs a feature after checking the caller's `methods` permission and the input schema. A feature can declare `streams: {stdin, stdout}` as `optional` or `required`. The caller adds `streamKey` and `streams` to `call` and opens one connection per stream, as with [`run`](processes.md#pappai-run). A persistent process reaches the caller's stream by connecting to its socket with `{"stream": {"call": CALL_ID, "channel": "stdout"}}`. `pappai call` connects required streams always, and optional ones when the corresponding descriptor is redirected; `--result FILE` saves the result when stdout carries data; without it, a result other than `null` or `{}` goes to stderr. `cancel({id})` cancels an outstanding call with `pappai.cancelled`.
+`call` runs a feature after checking the caller's `methods` permission and the input schema. A caller without the permission gets `pappai.permission_denied` whether or not the node exists or is an APP. A feature can declare `streams: {stdin, stdout}` as `optional` or `required`. The caller adds `streamKey` and `streams` to `call` and opens one connection per stream, as with [`run`](processes.md#pappai-run). A persistent process reaches the caller's stream by connecting to its socket with `{"stream": {"call": CALL_ID, "channel": "stdout"}}`; only the process that received the call can, not other processes of the APP. `pappai call` connects required streams always, and optional ones when the corresponding descriptor is redirected; `--result FILE` saves the result when stdout carries data; without it, a result other than `null` or `{}` goes to stderr. `cancel({id})` cancels an outstanding call with `pappai.cancelled`.
 
 An APP publishes an event of its contract with `publish({event, data, to?})`; the data must match `schema.data`, and `to` limits the receivers. `pappai publish EVENT [JSON]` and `pappai subscribe [NODE [PATTERN]]` do the same from the command line.
 

@@ -6,9 +6,12 @@ Every process of a node runs in a bubblewrap sandbox built from the node's [open
 
 - each open key is mounted at its own path with its effective mode, and an exclusion is an empty directory;
 - `/bin`, `/sbin`, `/lib`, `/usr` and `/etc` are read-only, `/proc` and `/dev` are private;
-- `/tmp` is the node's private directory, shared by its processes;
+- `/tmp` is the node's private directory, shared by its processes; a TEAM has no `/tmp` of its own, so each of its processes gets an empty one that is removed when it exits;
 - the network is available only with the `network` permit;
-- nothing else from the host is visible, including `/run` and its secrets.
+- nothing else from the host is visible, including `/run` and its secrets;
+- the process runs as uid 0 of its own user namespace with no capabilities, and cannot create further user namespaces (`unshare` and `clone` with `CLONE_NEWUSER` fail with `EPERM`).
+
+A process starts in the working directory it asks for, which must be visible in its sandbox: otherwise the launch fails with `pappai.permission_denied` (a relative path gives `pappai.invalid_input`). Without one it starts in `$HOME` when that is visible, otherwise in `/tmp`.
 
 A missing key path stops the launch with `pappai.failed` and `reason: "key_missing"`. A symbolic link at a mount point gives `reason: "unsafe_path"`. The directories between a key and its exclusions are pinned inside the sandbox, so a process cannot rename them to move a hidden directory out from under its mask.
 
@@ -23,15 +26,15 @@ pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM 
 `run` starts a process with the open keys of the current identity and connects its stdin, stdout and stderr to the command. The exit status is the process's status, or 128 plus the signal number.
 
 - `--rpc` gives the process its own `/run/pappai/rpc.sock`, acting as the same identity without owner rights. Without it the process has no connection to pappai.
-- `--forward` makes a unix socket, file or directory from the caller's view available at `DST`. The caller needs read access to it, or write access for `rw`. A path under `/tmp` refers to the caller's private `/tmp`. The path cannot contain a symbolic link.
+- `--forward` makes a unix socket, file or directory from the caller's view available at `DST`. The caller needs read access to it, or write access for `rw`. A path under `/tmp` refers to the caller's private `/tmp` (a TEAM has none). The path cannot contain a symbolic link. A destination inside one of the process's keys that did not exist is created as a mount point and removed again, while empty, when the last process using it exits.
 - `--env` sets an environment variable. Names starting with `PAPPAI_` are reserved.
 
 Through a [lease](leases.md), `run` needs the lease's `exec`, and the process gets the lease's keys and `/tmp`.
 
-Closing the connection stops the process: SIGTERM, then SIGKILL after 10 seconds. A process whose connection closed before it started is not started.
+Closing the connection stops the process. Stopping a process, here and everywhere else in pappai, sends SIGINT to the program and its children, then kills the sandbox with SIGKILL if it is still running after 10 seconds. A process whose connection closed before it started is not started.
 
-Over the protocol, `run` takes `{argv, cwd?, env?, rpc?, forward?, streamKey, streams}`. For each channel listed in `streams` (`stdin`, `stdout`, `stderr`) the client opens another connection to the same socket and sends `{"stream": {"key": STREAM_KEY, "channel": NAME}}` as its first line, followed by raw bytes. The process starts once all listed streams are connected, or the request fails with `pappai.timeout` after 10 seconds. The reply `{exitCode, signal, reason?}` arrives when the process exits.
+Over the protocol, `run` takes `{argv, cwd?, env?, rpc?, forward?, streamKey, streams}`. Here `cwd` is the client's current directory: `pappai run` always sends it, and when the sandbox cannot see it the process starts in `$HOME` or `/tmp` instead of failing. For each channel listed in `streams` (`stdin`, `stdout`, `stderr`) the client opens another connection to the same socket and sends `{"stream": {"key": STREAM_KEY, "channel": NAME}}` as its first line, followed by raw bytes. A stream must come from a connection of the identity that made the request (through a lease, the lease or its holder) or from an owner connection. The process starts once all listed streams are connected, or the request fails with `pappai.timeout` after 10 seconds; when the request's connection closes first, the waiting streams are closed at once. The reply `{exitCode, signal, reason?}` arrives when the process exits.
 
 ## Resource limits
 
-`$.limits.get`, `$.limits.set({limits, baseVersion?})` and `$.limits.state` manage `{memory, cpu, processes, tmp}` of a TEAM, USER, APP or LEASE, for example `{"memory": "1GiB", "cpu": 1.5, "processes": 256}`. The controller mirrors the node tree in cgroup v2, so a node's limit covers the node and everything below it. Defaults for the workspace come from the [service configuration](dev/v2.md#configuration). Each process runs in its own leaf group, and a process killed for exceeding its memory limit reports `reason: "memory"` (its exit status is 137). `tmp` makes the node's `/tmp` a tmpfs of that size; the nearest ancestor's value applies when the node sets none. The controller image runs `tini` as PID 1 to reap sandbox processes.
+`$.limits.get`, `$.limits.set({limits, baseVersion?})` and `$.limits.state` manage `{memory, cpu, processes, tmp}` of a TEAM, USER, APP or LEASE, for example `{"memory": "1GiB", "cpu": 1.5, "processes": 256}`. The controller mirrors the node tree in cgroup v2, so a node's limit covers the node and everything below it. The workspace has no `$.limits`: its defaults come from the [service configuration](dev/v2.md#configuration). `memory`, `cpu` and `processes` apply at once to processes that are already running; `tmp` applies at the next launch. Deleting a node removes its group once its last process has exited. Each process runs in its own leaf group, and a process killed for exceeding its memory limit reports `reason: "memory"` (its exit status is 137). `tmp` makes the node's `/tmp` a tmpfs of that size; the nearest ancestor's value applies when the node sets none. The controller image runs `tini` as PID 1 to reap sandbox processes.
