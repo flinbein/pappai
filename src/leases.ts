@@ -134,7 +134,8 @@ export class LeasesRuntime {
       const n = snap.nodes.get(h);
       if (!n) throw new PappaiError('pappai.not_found', `No node ${h}`);
       if (n.type !== 'app' && n.type !== 'user') throw invalid('Holders are apps and users', '/to');
-      if (!conn.identity.owner && !opts.noPermit && authorize(snap, lessor, {type: 'lease', node: h, data: input}, {isReadOnly: noReadOnly}) !== 'allowed')
+      // Lending to oneself (a saved sandbox profile, an MCP client of one's own) needs no permit.
+      if (!conn.identity.owner && !opts.noPermit && h !== lessor && authorize(snap, lessor, {type: 'lease', node: h, data: input}, {isReadOnly: noReadOnly}) !== 'allowed')
         throw denied(`The lessor may not lend to ${h}`);
     }
     const node = this.ctx.tree.create(lessor, 'lease', {name: input.name, icon: input.icon, description: input.description, permissions: rpc, files});

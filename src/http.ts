@@ -8,6 +8,7 @@ import { getNode } from './db.ts';
 import type { Context } from './context.ts';
 import { PappaiError } from './protocol.ts';
 import { fileStatus, getFile, getZip, putFile } from './http-files.ts';
+import { authorizationServerMetadata, authorize, consent, mcpEndpoint, protectedResourceMetadata, register, requestInfo, tokenEndpoint } from './oauth.ts';
 
 const MAX_BODY = 64 * 1024;
 
@@ -102,9 +103,13 @@ export function webIdentity(ctx: Context, req: IncomingMessage) {
   }
 }
 
-const RAW = new Set<Route>([getFile, putFile, getZip]);
+const RAW = new Set<Route>([getFile, putFile, getZip, register, tokenEndpoint, consent, mcpEndpoint, authorize, requestInfo, authorizationServerMetadata, protectedResourceMetadata]);
+const ORIGIN_POLICY = new Map<Route, 'any' | 'ownOrNone'>([[register, 'any'], [tokenEndpoint, 'any'], [mcpEndpoint, 'ownOrNone']]);
 const RAW_PATHS = ['/api/files'];
-export const ROUTES: Record<string, Route> = {...AUTH_ROUTES, 'GET /api/files/*': getFile, 'PUT /api/files/*': putFile, 'GET /api/files-zip': getZip};
+export const ROUTES: Record<string, Route> = {...AUTH_ROUTES, 'GET /api/files/*': getFile, 'PUT /api/files/*': putFile, 'GET /api/files-zip': getZip,
+  'GET /.well-known/oauth-authorization-server': authorizationServerMetadata, 'GET /.well-known/oauth-protected-resource': protectedResourceMetadata,
+  'POST /oauth/register': register, 'GET /oauth/authorize': authorize, 'POST /oauth/token': tokenEndpoint,
+  'GET /api/oauth/request': requestInfo, 'POST /api/oauth/consent': consent, 'POST /api/mcp': mcpEndpoint};
 
 export function createHttpServer(ctx: Context, routes: Record<string, Route> = ROUTES): Server {
   return createServer(async (req, res) => {
@@ -113,7 +118,10 @@ export function createHttpServer(ctx: Context, routes: Record<string, Route> = R
       // Exact routes first, then prefix routes ("GET /api/files/*"); a raw route reads the body itself.
       const route = routes[`${req.method} ${path}`] ?? Object.entries(routes).find(([k]) => k.endsWith('/*') && `${req.method} ${path}`.startsWith(k.slice(0, -1)))?.[1];
       if (!route) throw new HttpError(404, 'Not found');
-      if (req.method !== 'GET' && !originAllowed(ctx, req)) throw new HttpError(403, 'Requests must come from the pappai origin');
+      // OAuth client endpoints take requests from anywhere; MCP clients may send no Origin; everything else must come from the panel.
+      const policy = ORIGIN_POLICY.get(route) ?? 'own';
+      const ok = policy === 'any' || originAllowed(ctx, req) || (policy === 'ownOrNone' && req.headers.origin === undefined);
+      if ((req.method !== 'GET' || policy === 'ownOrNone') && !ok) throw new HttpError(403, 'Requests must come from the pappai origin');
       if (RAW.has(route)) { await route(ctx, req, res, undefined); return; }
       const body = req.method === 'GET' ? {} : await readJson(req);
       await route(ctx, req, res, body);
