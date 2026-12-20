@@ -1,7 +1,7 @@
 // Public HTTP of an APP on its own host, apps.host with {id} replaced by the APP's node ID (pappai-app-{id}.example.eu).
 // Each APP is its own origin, apart from the panel and from other APPs. A stopped APP, or a socket that does not appear
-// within 10 s, answers 503; no node, not an APP or no http permit answer the same 404. The panel's session cookie and
-// credentials never reach the APP.
+// within 10 s, answers 503; no node, not an APP or no http permit answer the same 404; an APP without an HTTP handler
+// answers 404 saying so. The panel's session cookie and credentials never reach the APP.
 import { existsSync, lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { request, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -9,6 +9,7 @@ import { connect } from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { Context } from './context.ts';
 import { HttpError } from './http.ts';
+import { PappaiError } from './protocol.ts';
 import { httpAllowed } from './app-host.ts';
 
 export { appHostId, appUrl } from './app-host.ts';
@@ -20,7 +21,10 @@ const isSocket = (p: string) => { try { return lstatSync(p).isSocket(); } catch 
 async function appSocket(ctx: Context, id: string): Promise<string> {
   if (!httpAllowed(ctx, id)) throw new HttpError(404, 'Not found');
   let offered: string;
-  try { offered = await ctx.apps!.httpSocket!(id); } catch { throw new HttpError(503, 'The app is not running'); }
+  try { offered = await ctx.apps!.httpSocket!(id); } catch (e) {
+    if (e instanceof PappaiError && e.code === 'pappai.not_found') throw new HttpError(404, 'The app has no HTTP handler');
+    throw new HttpError(503, 'The app is not running');
+  }
   // The APP controls the directory of the socket it offers and could put a link there. The controller moves the entry
   // into its own directory first (rename never follows a link), then checks that what it moved is a socket.
   const live = join(ctx.apps!.httpDirs!(id).live, 'http.sock');
@@ -55,14 +59,19 @@ function forwardedHeaders(req: IncomingMessage): Record<string, string | string[
 
 export async function proxyApp(ctx: Context, req: IncomingMessage, res: ServerResponse, id: string) {
   const socket = await appSocket(ctx, id);
+  // The exchange ends when the client's response closes. A client that goes away cancels the APP's request; an APP
+  // that fails after its headers were sent cuts the client's response (there is no other way to report it).
   await new Promise<void>((resolve, reject) => {
     const up = request({socketPath: socket, method: req.method, path: req.url ?? '/', headers: forwardedHeaders(req)}, upstream => {
       res.writeHead(upstream.statusCode ?? 502, upstream.headers);
       upstream.pipe(res);
-      upstream.on('end', resolve);
-      upstream.on('error', resolve);
+      upstream.on('error', () => res.destroy());
+      upstream.on('close', () => { if (!upstream.complete) res.destroy(); });
     });
-    up.on('error', () => reject(new HttpError(503, 'The app did not answer')));
+    res.on('close', () => { if (!res.writableFinished) up.destroy(); resolve(); });
+    up.on('error', () => {
+      if (res.headersSent) { res.destroy(); resolve(); } else reject(new HttpError(503, 'The app did not answer'));
+    });
     req.pipe(up);
   });
 }
