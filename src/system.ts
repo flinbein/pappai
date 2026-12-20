@@ -272,9 +272,11 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.app.configure': {readOnly: false, types: ['app'], schema: obj({manifest: {}, baseVersion: {type: 'integer', minimum: 0}}, ['manifest']),
     handler: (conn, node, {manifest, baseVersion}) => {
       const m = validateManifest(manifest);
+      const before = conn.ctx.tree.app(node).status;
       const v = conn.ctx.tree.setManifest(node, m, contractOf(m), baseVersion);
       conn.ctx.bus.emit(node, '$.app.manifest.changed', {version: v});
       conn.ctx.bus.emit(node, '$.app.contract.changed', {});
+      if (before === 'unconfigured') conn.ctx.bus.emit(node, '$.lifecycle.changed', {status: 'stopped'});
       conn.ctx.apps?.reconfigured(node);
       return {version: v};
     }},

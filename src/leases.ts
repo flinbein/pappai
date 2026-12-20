@@ -288,6 +288,9 @@ export class LeasesRuntime {
     if (this.#lessorsDown.has(lessor)) return;
     this.#lessorsDown.add(lessor);
     for (const row of leases) {
+      // A setup lease works while its APP is down (see check): its first manifest moving the APP from unconfigured to
+      // stopped must not end the session that submitted it.
+      if (row.setup) continue;
       if (row.bind === 'app') { this.revoke(row.id, 'lessorStopped'); continue; }
       this.#closeAll(row.id, SUSPENDED);
       if (!row.suspended) this.#notify(row, 'pappai.lease.suspended', {reason: 'lessorStopped'});

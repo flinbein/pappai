@@ -286,9 +286,11 @@ const setupOps: [string, Op][] = [
   ['submit', (params, conn) => {
     const row = setupLease(conn);
     const m = validateManifest(object(params).manifest);
+    const before = conn.ctx.tree.app(row.lessor).status;
     const v = conn.ctx.tree.setManifest(row.lessor, m, contractOf(m));
     conn.ctx.bus.emit(row.lessor, '$.app.manifest.changed', {version: v});
     conn.ctx.bus.emit(row.lessor, '$.app.contract.changed', {});
+    if (before === 'unconfigured') conn.ctx.bus.emit(row.lessor, '$.lifecycle.changed', {status: 'stopped'});
     conn.ctx.apps?.reconfigured(row.lessor);
     setImmediate(() => conn.ctx.leases.revoke(row.id, 'submitted'));
     return {version: v};

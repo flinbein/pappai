@@ -18,7 +18,7 @@ An APP is configured with a manifest of the built-in controller: named **handler
 }
 ```
 
-Configure with `$.app.configure({manifest, baseVersion?})` (`baseVersion` is 0 for the first manifest) and read it with `$.app.manifest.get`. An APP is `unconfigured` until its first manifest, then `stopped`. Start and stop it with `$.lifecycle.start` and `$.lifecycle.stop`; `$.lifecycle.changed` reports `running`, `stopping`, `stopped` and `error`. A new manifest restarts a running APP. Calls to a stopped APP fail with `pappai.app_stopped`.
+Configure with `$.app.configure({manifest, baseVersion?})` (`baseVersion` is 0 for the first manifest) and read it with `$.app.manifest.get`. An APP is `unconfigured` until its first manifest, then `stopped` (reported by `$.lifecycle.changed`). Start and stop it with `$.lifecycle.start` and `$.lifecycle.stop`; `$.lifecycle.changed` reports `running`, `stopping`, `stopped` and `error`. A new manifest restarts a running APP. Calls to a stopped APP fail with `pappai.app_stopped`.
 
 ## Handlers
 

@@ -57,6 +57,8 @@ test('configure an app, contract, events and help', async () => {
   assert.equal((await req('call', {node: app, method: '$.app.get'})).result.status, 'stopped');
   const names = out.filter(m => m.method === '$.event').map(m => m.params.name);
   assert.ok(names.includes('$.app.manifest.changed') && names.includes('$.app.contract.changed'));
+  // The first manifest moves the APP from unconfigured to stopped: watchers of its status learn it.
+  assert.deepEqual(out.filter(m => m.method === '$.event' && m.params.name === '$.lifecycle.changed').map(m => m.params.data), [{status: 'stopped'}]);
   assert.equal((await req('call', {node: app, method: '$.app.configure', input: {manifest: MANIFEST, baseVersion: 0}})).error.code, 'pappai.conflict');
   assert.deepEqual((await req('call', {node: app, method: '$.app.manifest.get'})).result, {manifest: MANIFEST, version: 1});
   const help = (await req('help', {node: app})).result;
