@@ -24,4 +24,4 @@ Use this guide to configure a workspace for applications and agents. Permissions
 | Configure a Codex profile and run a task | [Codex APPs](codex.md) |
 | Work on the controller or build a runner | [Developer guide](dev/README.md) |
 
-[Connect an external MCP client](http-mcp.md)
+To connect an external MCP client, see [Transports](transports.md#connecting-an-mcp-client).

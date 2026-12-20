@@ -52,7 +52,7 @@ Run the Linux PTY and broker tests inside the pappai image with namespaces enabl
 
 ## Local MCP
 
-Configure a stdio MCP client with command `/usr/local/bin/pappai` and arguments `["mcp"]`. The controller serves the same tool catalog as the [HTTP endpoint](../http-mcp.md). Start with `pappai_discover`, use a returned node ID with `pappai_help` to inspect a method's schema, then invoke it with `pappai_call`. An APP method can receive delegated paths in the call's `read`, `write` or `create` lists. The controller uses the caller's mounted view, including its private temporary directory.
+Configure a stdio MCP client with command `/usr/local/bin/pappai` and arguments `["mcp"]`. The controller serves the same tool catalog as the [HTTP endpoint](../transports.md#mcp). Start with `pappai_discover`, use a returned node ID with `pappai_help` to inspect a method's schema, then invoke it with `pappai_call`. An APP method can receive delegated paths in the call's `read`, `write` or `create` lists. The controller uses the caller's mounted view, including its private temporary directory.
 
 On the local administrator socket, `pappai mcp` acts as the workspace. Use `pappai mcp -u USER_ID` to select an active USER. A sandbox socket supplies its own identity. The controller checks inherited restrictions and current grants for each tool call. Both `pappai -r TEAM_ID mcp` and `pappai mcp -r TEAM_ID --permissions JSON` narrow the session. A PROFILE action keeps its original method and target restrictions.
 
