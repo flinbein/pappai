@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { listenAdminSocket } from './admin-socket.ts';
 import { ConfigError, DEFAULT_CONFIG_PATH, loadConfig } from './config.ts';
+import { AppsRuntime } from './apps.ts';
 import { Cgroups } from './cgroups.ts';
 import { createContext } from './context.ts';
 import { openDatabase } from './db.ts';
@@ -29,7 +30,9 @@ async function main() {
   const adminPath = values['admin-socket'] ?? ADMIN_SOCKET;
   const cgroups = Cgroups.init();
   if (cgroups) cgroups.apply(['~'], config.limits ?? {});
-  const admin = await listenAdminSocket(adminPath, createContext(db, {cgroups, config}));
+  const ctx = createContext(db, {cgroups, config});
+  ctx.apps = new AppsRuntime(ctx);
+  const admin = await listenAdminSocket(adminPath, ctx);
   process.stderr.write(`pappai controller listening on ${adminPath}\n`);
   const stop = () => {
     admin.close();

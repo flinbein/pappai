@@ -156,6 +156,9 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     })},
   '$.files.state': {readOnly: true, types: FILE_NODES, schema: obj(),
     handler: (conn, node) => { const snap = conn.ctx.tree.snapshot(); return filesState(snap, computeKeys(snap), node); }},
+  '$.lifecycle.get': {readOnly: true, types: ['app'], schema: obj(), handler: (conn, node) => requireApps(conn).status(node)},
+  '$.lifecycle.start': {readOnly: false, types: ['app'], schema: obj(), handler: (conn, node) => requireApps(conn).start(node)},
+  '$.lifecycle.stop': {readOnly: false, types: ['app'], schema: obj(), handler: (conn, node) => requireApps(conn).stop(node)},
   '$.app.get': {readOnly: true, types: ['app'], schema: obj(),
     handler: (conn, node) => { const a = conn.ctx.tree.app(node); return {status: a.status, reason: a.reason, manifestVersion: a.version}; }},
   '$.app.manifest.get': {readOnly: true, types: ['app'], schema: obj(),
@@ -210,6 +213,11 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.memberships.list': {readOnly: true, types: SETTABLE, schema: obj(),
     handler: (conn, node) => ({groups: activeMemberships(conn.ctx.tree.snapshot(), node, isReadOnly)})},
 };
+
+function requireApps(conn: Connection) {
+  if (!conn.ctx.apps) throw new PappaiError('pappai.failed', 'The application runtime is not available');
+  return conn.ctx.apps;
+}
 
 function setMembers(conn: Connection, group: string, members: string[], baseVersion?: number) {
   return change(conn, [group], () => {

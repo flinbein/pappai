@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { authorize } from './authorize.ts';
-import type { Context, Identity } from './connection.ts';
+import type { Context, Identity, Op } from './connection.ts';
 import { computeEnv } from './env.ts';
 import { isAbsolutePath } from './files-format.ts';
 import { modeAt, normalizeGrants, cap } from './grants.ts';
@@ -21,6 +21,7 @@ export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: b
   stdio: {stdin?: Readable; stdout?: Writable; stderr?: Writable}; signal?: AbortSignal;
   network?: boolean;            // overrides the network permit (only to remove it)
   trustedForward?: Forward[];   // controller-provided host paths, not checked against the identity's view
+  callOps?: Map<string, Op>;    // extra operations on the process's RPC socket (return, throw, fail)
 };
 export type LaunchResult = {exitCode: number | null; signal: string | null; reason?: string};
 
@@ -95,7 +96,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   let killTimer: NodeJS.Timeout | undefined;
   let stop: (() => void) | undefined;
   try {
-    rpc = opts.rpc ? await openProcessSocket(ctx, identity, socketDir(ctx)) : undefined;
+    rpc = opts.rpc ? await openProcessSocket(ctx, identity, socketDir(ctx), opts.callOps) : undefined;
     if (ctx.cgroups) {
       for (let i = 1; i <= chain.length; i++) {
         const own = ctx.tree.limits(chain[i - 1]).limits;

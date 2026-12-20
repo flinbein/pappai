@@ -6,7 +6,11 @@ import { EventBus } from './events.ts';
 import { StreamHub } from './streams.ts';
 import { Tree } from './tree.ts';
 
-export type Apps = {reconfigured(node: string): void; usesSecret?(node: string, key: string): boolean};
+export type Apps = {
+  reconfigured(node: string): void; usesSecret?(node: string, key: string): boolean;
+  start(node: string): {status: string}; stop(node: string): {status: string}; status(node: string): {status: string; reason: string | null};
+  call(node: string, method: string, input: unknown, opts: {from: string; signal?: AbortSignal; stdio?: {stdin?: import('node:stream').Readable; stdout?: import('node:stream').Writable}}): Promise<unknown>;
+};
 export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; streams: StreamHub; cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number; apps?: Apps};
 
 export function createContext(db: DatabaseSync, extra: {cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number} = {}): Context {

@@ -105,7 +105,14 @@ const call: Op = (params, conn) => {
   const {node, method, input} = object(params);
   if (typeof node !== 'string' || typeof method !== 'string') throw new PappaiError('pappai.invalid_input', 'call requires string node and method');
   if (method.startsWith('$.')) return callSystem(conn, node, method, input ?? {});
-  throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
+  const target = conn.ctx.tree.get(node);
+  if (!target || target.type !== 'app' || !conn.ctx.apps) throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
+  const data = input ?? {};
+  if (authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method, data}, {owner: conn.identity.owner, isReadOnly}) !== 'allowed')
+    throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
+  const abort = new AbortController();
+  conn.onClose(() => abort.abort());
+  return conn.ctx.apps.call(node, method, data, {from: conn.identity.nodeId, signal: abort.signal});
 };
 
 const STREAM_CHANNELS = new Set(['stdin', 'stdout', 'stderr']);

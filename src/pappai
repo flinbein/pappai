@@ -14,6 +14,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai help NODE
   pappai checkPermissions JSON|@FILE
   pappai call NODE METHOD [JSON|@FILE]
+  pappai return JSON | throw ERROR_JSON | fail REASON   (inside a handler process)
   pappai files ls|stat|read|write|mkdir|rm|mv|cp|access PATH...
   pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]"""
 
@@ -68,6 +69,15 @@ def build_request(args):
         return op, params
     if op == 'run':
         return 'run', build_run(rest)
+    if op in ('return', 'throw'):
+        if len(rest) != 1:
+            usage(f'{op} requires JSON')
+        value = parse_json(rest[0])
+        return op, {'value': value} if op == 'return' else {'error': value}
+    if op == 'fail':
+        if len(rest) != 1:
+            usage('fail requires REASON')
+        return 'fail', {'reason': rest[0]}
     if op == 'files':
         return build_files(rest)
     if op == 'call':

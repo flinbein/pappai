@@ -2,12 +2,12 @@
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { dirname } from 'node:path';
-import { Connection, type Context } from './connection.ts';
+import { Connection, type Context, type Op } from './connection.ts';
 import { builtinOps } from './ops.ts';
 
 // Serves protocol connections on a listening server. Reading pauses while replies wait for the client to read them.
 // A connection whose first line is a stream header becomes a byte stream for a pending request.
-export function serveConnections(server: Server, ctx: Context, identity: Connection['identity']) {
+export function serveConnections(server: Server, ctx: Context, identity: Connection['identity'], ops: Map<string, Op> = builtinOps) {
   server.on('connection', socket => {
     let head = Buffer.alloc(0);
     const first = (chunk: Buffer) => {
@@ -24,7 +24,7 @@ export function serveConnections(server: Server, ctx: Context, identity: Connect
         if (!ctx.streams.accept(socket, identity, header.stream)) socket.destroy();
         return;
       }
-      serveProtocol(socket, ctx, identity, head);
+      serveProtocol(socket, ctx, identity, head, ops);
     };
     socket.on('data', first);
     socket.on('error', () => socket.destroy());
@@ -32,13 +32,13 @@ export function serveConnections(server: Server, ctx: Context, identity: Connect
   server.on('error', e => console.error('[pappai] socket server error:', e));
 }
 
-function serveProtocol(socket: Socket, ctx: Context, identity: Connection['identity'], initial: Buffer) {
+function serveProtocol(socket: Socket, ctx: Context, identity: Connection['identity'], initial: Buffer, ops: Map<string, Op>) {
   const conn = new Connection(ctx, identity, line => {
     if (!socket.write(line) && !socket.isPaused()) {
       socket.pause();
       socket.once('drain', () => socket.resume());
     }
-  }, builtinOps);
+  }, ops);
   ctx.bus.attach(conn);
   const onData = (chunk: Buffer) => {
     conn.receive(chunk);
