@@ -4,6 +4,8 @@ import { getNode } from './db.ts';
 import { validateSubscriptions } from './events.ts';
 import { PappaiError } from './protocol.ts';
 import { authorize } from './authorize.ts';
+import { isAbsolutePath } from './files-format.ts';
+import { accessOf, computeKeys } from './keys.ts';
 import type { Action } from './rules.ts';
 import { callSystem, isReadOnly, SYSTEM_METHODS } from './system.ts';
 
@@ -57,13 +59,15 @@ const help: Op = (params, conn) => {
   return {node: {id: node, type: base.type, name: base.name}, methods, features: {}};
 };
 
-const ACTION_TYPES = new Set(['call', 'event', 'discover', 'help', 'checkPermissions', 'membership', 'lease', 'network', 'http']);
+const ACTION_TYPES = new Set(['call', 'event', 'discover', 'help', 'checkPermissions', 'membership', 'lease', 'network', 'http', 'read', 'write']);
 
 const checkPermissions: Op = (params, conn) => {
   const {action, mode = 'exact', as} = object(params);
   const a = action as Action;
   if (typeof a !== 'object' || a === null || !ACTION_TYPES.has((a as any).type)) throw new PappaiError('pappai.invalid_input', 'Unknown action type');
-  if (a.type !== 'network' && a.type !== 'http' && typeof (a as any).node !== 'string') throw new PappaiError('pappai.invalid_input', 'The action needs a node');
+  const fileAction = (a as any).type === 'read' || (a as any).type === 'write';
+  if (fileAction && !isAbsolutePath((a as any).path)) throw new PappaiError('pappai.invalid_input', 'A file action needs an absolute path');
+  if (!fileAction && a.type !== 'network' && a.type !== 'http' && typeof (a as any).node !== 'string') throw new PappaiError('pappai.invalid_input', 'The action needs a node');
   if ((a.type === 'call' && typeof a.method !== 'string') || (a.type === 'event' && typeof a.event !== 'string')) throw new PappaiError('pappai.invalid_input', 'The action needs a name');
   if (mode !== 'exact' && mode !== 'withoutData') throw new PappaiError('pappai.invalid_input', 'mode is exact or withoutData');
   const snap = conn.ctx.tree.snapshot();
@@ -75,7 +79,11 @@ const checkPermissions: Op = (params, conn) => {
     subject = as;
     owner = false;
   }
-  const decision = authorize(snap, subject, a, {owner, withoutData: mode === 'withoutData', isReadOnly});
+  let decision;
+  if (fileAction) {
+    const fileMode = owner ? 'RW' : accessOf(computeKeys(snap).get(subject)!, (a as any).path).mode;
+    decision = (a as any).type === 'read' ? (fileMode !== 'none' ? 'allowed' : 'denied') : (fileMode === 'RW' ? 'allowed' : 'denied');
+  } else decision = authorize(snap, subject, a, {owner, withoutData: mode === 'withoutData', isReadOnly});
   return mode === 'exact' ? {allowed: decision === 'allowed'} : {decision};
 };
 

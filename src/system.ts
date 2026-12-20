@@ -4,6 +4,9 @@ import { activeMemberships, authorize } from './authorize.ts';
 import type { Connection } from './connection.ts';
 import type { NodeType } from './db.ts';
 import { PappaiError } from './protocol.ts';
+import { validateFiles } from './files-format.ts';
+import { filesState } from './files-state.ts';
+import { computeKeys } from './keys.ts';
 import { validateRules } from './rules.ts';
 import type { Snapshot } from './tree.ts';
 
@@ -16,11 +19,12 @@ const nullableString = {type: ['string', 'null']};
 const version = {type: 'integer', minimum: 1};
 const obj = (properties: Record<string, object> = {}, required: string[] = []) => ({type: 'object', additionalProperties: false, properties, required});
 const creation = (extra: Record<string, object> = {}, required: string[] = []) =>
-  obj({name: {type: 'string'}, icon: nullableString, description: nullableString, permissions: {}, ...extra}, ['name', ...required]);
+  obj({name: {type: 'string'}, icon: nullableString, description: nullableString, permissions: {}, files: {}, ...extra}, ['name', ...required]);
 
 const invalid = (message: string) => new PappaiError('pappai.invalid_input', message);
 const ALL: NodeType[] = ['workspace', 'team', 'user', 'app', 'lease'];
 const SETTABLE: NodeType[] = ['team', 'user', 'app'];
+const FILE_NODES: NodeType[] = ['workspace', 'team', 'user', 'app'];
 
 // Active memberships of every node, for change notifications.
 function allMemberships(conn: Connection): Map<string, Set<string>> {
@@ -69,7 +73,8 @@ function nodeView(conn: Connection, node: string) {
 function create(type: 'team' | 'app' | 'user'): Handler {
   return (conn, parent, input) => {
     const permissions = 'permissions' in input ? validateRules(input.permissions) : undefined;
-    const node = conn.ctx.tree.create(parent, type, {...input, permissions});
+    const files = 'files' in input ? validateFiles(input.files) : undefined;
+    const node = conn.ctx.tree.create(parent, type, {...input, permissions, files});
     conn.ctx.bus.emit(node.id, '$.node.created', {parentId: parent});
     return {id: node.id};
   };
@@ -129,6 +134,15 @@ export const SYSTEM_METHODS: Record<string, Method> = {
       conn.ctx.bus.emit(node, '$.permissions.changed', {});
       return {version: v};
     })},
+  '$.files.get': {readOnly: true, types: FILE_NODES, schema: obj(), handler: (conn, node) => conn.ctx.tree.files(node)},
+  '$.files.set': {readOnly: false, types: FILE_NODES, schema: obj({files: {}, baseVersion: version}, ['files']),
+    handler: (conn, node, {files, baseVersion}) => change(conn, [node], () => {
+      const v = conn.ctx.tree.setFiles(node, validateFiles(files), baseVersion);
+      conn.ctx.bus.emit(node, '$.files.changed', {});
+      return {version: v};
+    })},
+  '$.files.state': {readOnly: true, types: FILE_NODES, schema: obj(),
+    handler: (conn, node) => { const snap = conn.ctx.tree.snapshot(); return filesState(snap, computeKeys(snap), node); }},
   '$.members.get': {readOnly: true, types: ['team'], schema: obj(), handler: (conn, node) => conn.ctx.tree.members(node)},
   '$.members.add': {readOnly: false, types: ['team'], schema: obj({node: id}, ['node']),
     handler: (conn, group, {node}) => setMembers(conn, group, [...conn.ctx.tree.members(group).members, node])},
