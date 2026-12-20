@@ -56,6 +56,9 @@ export class LeasesRuntime {
     ctx.bus.listen((from, name, data) => { if (name === '$.lifecycle.changed') this.#lessorChanged(from, (data as {status: string}).status); });
     this.#timer = setInterval(() => this.#expire(), 250);
     this.#timer.unref();
+    // Leases bound to a call or a process cannot outlive the controller that tracked them.
+    for (const r of ctx.db.prepare("SELECT node_id, ephemeral FROM leases WHERE ephemeral = 1 OR bind = 'process'").all() as {node_id: string; ephemeral: number}[])
+      this.revoke(r.node_id, r.ephemeral ? 'callEnded' : 'processExited');
   }
 
   close(): void { clearInterval(this.#timer); }
@@ -188,7 +191,11 @@ export class LeasesRuntime {
     return next !== null && (row.expires === null || next <= row.expires);
   }
 
-  filesChanged(id: string) { this.#closeAll(id, ['process']); }
+  // $.files.set on a lease replaces what it lends; true lends every key and the whole /tmp again.
+  filesChanged(id: string, wholeTmp: boolean) {
+    this.ctx.db.prepare('UPDATE leases SET tmp = ? WHERE node_id = ?').run(wholeTmp ? 1 : 0, id);
+    this.#closeAll(id, ['process']);
+  }
 
   status(id: string) {
     const row = this.get(id)!;

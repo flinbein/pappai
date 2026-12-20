@@ -2,8 +2,8 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { Duplex, Readable, Writable } from 'node:stream';
 import { authorize } from './authorize.ts';
 import type { Context, Identity, Op } from './connection.ts';
@@ -102,6 +102,13 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     for (const def of Object.values(snap.nodes.get(node)!.files.keys ?? {})) {
       if (def.origin !== undefined || !def.path.startsWith('/tmp/')) continue;
       const host = lessorTmp + def.path.slice(4);
+      // A path that does not exist yet: an RW key creates an empty file in a real directory of the lessor's /tmp,
+      // an R key shows nothing.
+      if (!existsSync(host)) {
+        if (def.access !== 'RW') continue;
+        checkForwardSource(dirname(host));
+        try { writeFileSync(host, '', {flag: 'wx', mode: 0o600}); } catch { throw denied(`Cannot create ${def.path}`); }
+      }
       checkForwardSource(host);
       leaseForward.push({src: host, dst: def.path, mode: def.access === 'RW' ? 'rw' : 'ro'});
     }

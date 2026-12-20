@@ -25,15 +25,15 @@ Call `$.new.lease` on `LESSOR/+`:
 
 The lessor may create its own leases. Anyone else needs the right to call `$.new.lease` on `LESSOR/+`. Either way the lessor's rules need a `lease` permit on every holder, `true` or a JSON Schema the lease must match. A connection through a lease never creates a lease.
 
-`$.lease.get` shows `to`, `exec`, `delegate`, `expires`, `bind` and `createdBy`. The lessor and administrators change `rpc` with `$.permissions.set`, `files` with `$.files.set` and the rest with `$.lease.set({exec?, delegate?, expires?})`; a holder may only move `expires` earlier. A holder adds another holder with `$.lease.holders.add({node})` when `delegate` allows it and its own rules give a `lease` permit on the new holder. Holders cannot be removed: close the lease instead.
+`$.lease.get` shows `to`, `exec`, `delegate`, `expires`, `bind` and `createdBy`. The lessor and administrators change `rpc` with `$.permissions.set`, `files` with `$.files.set` (`true` lends every key and the whole `/tmp` again; any other value withdraws the whole `/tmp`) and the rest with `$.lease.set({exec?, delegate?, expires?})`; a holder may only move `expires` earlier. A holder adds another holder with `$.lease.holders.add({node})` when `delegate` allows it and its own rules give a `lease` permit on the new holder. Holders cannot be removed: close the lease instead.
 
 The lessor, the holders and administrators who may discover the node see a lease in `discover`. Cloning a lessor does not copy its leases.
 
 ## Working through a lease
 
-A holder switches a connection to the lease with `as({node: LEASE})` (`pappai --as LEASE …`). From then on the connection acts as the lessor, narrowed by the lease, and cannot switch again. `me` returns the lessor with `lease` and `holder`. A method called through a lease sees `call.from` as the lessor and `call.lease` and `call.holder`. `fail`, `update` and `secret.*` are not available through a lease.
+A holder switches a connection to the lease with `as({node: LEASE})` (`pappai --as LEASE …`). From then on the connection acts as the lessor, narrowed by the lease, and cannot switch again, nor change any lease. Streams of `run` and `call` may connect from the holder's own socket. `me` returns the lessor with `lease` and `holder`. A method called through a lease sees `call.from` as the lessor and `call.lease` and `call.holder`. `fail`, `update` and `secret.*` are not available through a lease.
 
-- `run` needs `exec`. The process sees only the keys the lease opens. Its `/tmp` is the lessor's `/tmp` with `files: true`, otherwise an empty one containing the paths of the lessor's `/tmp` the lease names. A path there that is or contains a symbolic link is refused.
+- `run` needs `exec`. The process sees only the keys the lease opens. Its `/tmp` is the lessor's `/tmp` with `files: true`, otherwise an empty one containing the paths of the lessor's `/tmp` the lease names. A path there that is or contains a symbolic link is refused. A named path that does not exist yet is created as an empty file for an `RW` key and left out for an `R` key.
 - `files.*` through a lease see the same view and do not need `exec`.
 - `publish` through a lease publishes the lessor's event when the lease's rules allow that event on the lessor.
 
@@ -49,7 +49,7 @@ Holders receive `pappai.lease.added`, `pappai.lease.suspended`, `pappai.lease.re
 
 ## A lease for one call
 
-`call` accepts `lease`. An object `{files?, rpc?, exec?}` creates a lease for the target that exists only during the call and does not appear in the tree; `call.lease` names it. A lease with only `files` needs nothing beyond the right to call; `rpc` needs the lend permit. A string passes an existing lease of the caller whose holders include the target. A connection through a lease cannot lend.
+`call` accepts `lease`. An object `{files?, rpc?, exec?}` creates a lease for the target that exists only during the call and does not appear in the tree; `call.lease` names it. A lease with only `files` needs nothing beyond the right to call; `rpc` or `exec` needs the lend permit. Leases for one call and `bind: "process"` leases are deleted when the controller starts. A string passes an existing lease of the caller whose holders include the target. A connection through a lease cannot lend.
 
 ```sh
 pappai call REVIEWER_APP review.run --read /tmp/report.md --write /workspace/out

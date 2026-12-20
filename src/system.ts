@@ -178,8 +178,9 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.files.set': {readOnly: false, types: [...FILE_NODES, 'lease'], schema: obj({files: {}, baseVersion: version}, ['files']), access: byParties('lessor'),
     handler: (conn, node, {files, baseVersion}) => change(conn, [node], () => {
       const isLease = conn.ctx.tree.get(node)!.type === 'lease';
-      const v = conn.ctx.tree.setFiles(node, validateFiles(files, {lease: isLease}), baseVersion);
-      if (isLease) conn.ctx.leases.filesChanged(node);
+      const whole = isLease && files === true;
+      const v = conn.ctx.tree.setFiles(node, whole ? {open: [{action: 'open'}]} : validateFiles(files, {lease: isLease}), baseVersion);
+      if (isLease) conn.ctx.leases.filesChanged(node, whole);
       // Exclusions may have changed: forget the remembered directories of this subtree.
       const subtree = [node];
       const snap = conn.ctx.tree.snapshot();
@@ -289,6 +290,8 @@ export function callSystem(conn: Connection, node: string, method: string, input
   if (!target) throw new PappaiError('pappai.not_found', `No node ${node}`);
   if (!spec || !!spec.plus !== virtual || !spec.types.includes(target.type)) throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
   validateInput(method, input);
+  // A connection through a lease reads leases but never changes one, whatever the lessor's permits say.
+  if (conn.identity.lease && target.type === 'lease' && !spec.readOnly) throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node} through a lease`);
   const access = spec.access?.(conn, base, input);
   if (access === 'deny') throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
   if (access === 'allow') return spec.handler(conn, base, input);

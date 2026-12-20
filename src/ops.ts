@@ -150,7 +150,7 @@ const call: Op = async (params, conn) => {
     } else {
       const spec = object(lend);
       for (const k of Object.keys(spec)) if (!['rpc', 'files', 'exec'].includes(k)) throw new PappaiError('pappai.invalid_input', `Unknown lease field: ${k}`);
-      const withRpc = spec.rpc !== undefined && !(Array.isArray(spec.rpc) && spec.rpc.length === 0);
+      const withRpc = (spec.rpc !== undefined && !(Array.isArray(spec.rpc) && spec.rpc.length === 0)) || (spec.exec !== undefined && spec.exec !== false && spec.exec !== null);
       ephemeral = conn.ctx.leases.create(conn, lessor, {name: `call ${method}`, to: [node], ...spec}, {ephemeral: true, noPermit: !withRpc}).id;
       callLease = ephemeral;
     }
@@ -161,7 +161,7 @@ const call: Op = async (params, conn) => {
   conn.onClose(() => abort.abort(new PappaiError('pappai.cancelled', 'The connection closed')));
   try {
   const sockets = streams.length
-    ? await conn.ctx.streams.expect(streamKey as string, conn.identity.nodeId, streams as string[], conn.ctx.streamTimeoutMs ?? 10_000)
+    ? await conn.ctx.streams.expect(streamKey as string, streamOwners(conn), streams as string[], conn.ctx.streamTimeoutMs ?? 10_000)
     : new Map();
   try {
     const lease = conn.identity.lease;
@@ -178,6 +178,9 @@ const call: Op = async (params, conn) => {
   }
 };
 
+// Streams of a request through a lease may come from the lease's sockets or the holder's own.
+const streamOwners = (conn: Parameters<Op>[1]) => conn.identity.lease ? [conn.identity.nodeId, conn.identity.lease.holder] : [conn.identity.nodeId];
+
 const STREAM_CHANNELS = new Set(['stdin', 'stdout', 'stderr']);
 
 // run: a sandboxed process with the connection's identity. Streams are separate connections with a stream header;
@@ -189,7 +192,7 @@ const run: Op = async (params, conn) => {
   if (forward !== undefined && (!Array.isArray(forward) || !forward.every(f => f && typeof f.src === 'string' && typeof f.dst === 'string' && (f.mode ?? 'ro') in {ro: 1, rw: 1})))
     throw new PappaiError('pappai.invalid_input', 'forward lists {src, dst, mode}');
   const sockets = streams.length
-    ? await conn.ctx.streams.expect(streamKey as string, conn.identity.nodeId, streams as string[], conn.ctx.streamTimeoutMs ?? 10_000)
+    ? await conn.ctx.streams.expect(streamKey as string, streamOwners(conn), streams as string[], conn.ctx.streamTimeoutMs ?? 10_000)
     : new Map();
   const abort = new AbortController();
   conn.onClose(() => abort.abort());
