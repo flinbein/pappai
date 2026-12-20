@@ -1,9 +1,9 @@
 // Self-service of a signed-in web connection: its own account, passkeys, sessions and email. No permits apply;
 // sockets and connections through a lease have no account and get permission_denied.
-import { accountByEmail, accountView, normalizeEmail, requireAccount, setEmail } from './accounts.ts';
-import { registerPasskey, registrationOptions, requestCode, verifyCode } from './auth.ts';
+import { accountView, normalizeEmail, requireAccount, setEmail } from './accounts.ts';
+import { authenticationOptions, registerPasskey, registrationOptions, requestCode, unauthorized, verifyCode, verifyPasskey } from './auth.ts';
 import type { Connection, Op } from './connection.ts';
-import { requireMailer } from './mail.ts';
+import { mailer } from './mail.ts';
 import { PappaiError } from './protocol.ts';
 
 const object = (params: unknown): Record<string, any> => {
@@ -33,7 +33,23 @@ export const ACCOUNT_OPS: [string, Op][] = [
     if (!conn.ctx.db.prepare('DELETE FROM passkeys WHERE id = ? AND account_id = ?').run(String(object(p).id), accountOf(conn)).changes) throw notFound();
     return {};
   }],
-  ['account.passkeys.add', (_p, conn) => registrationOptions(conn.ctx, accountOf(conn))],
+  // Adding a passkey needs a fresh proof: an existing passkey of the account, or, when it has none, a code sent to
+  // its email. Without the proof the answer says which one to bring ({confirm: 'passkey', challengeId, options} or
+  // {confirm: 'email'}); with it, the registration options for account.passkeys.register.
+  ['account.passkeys.add', async (p, conn) => {
+    const account = accountOf(conn);
+    const {challengeId, response, code} = p === undefined || p === null ? {} as Record<string, any> : object(p);
+    const ctx = conn.ctx;
+    if (ctx.db.prepare('SELECT 1 FROM passkeys WHERE account_id = ?').get(account)) {
+      if (challengeId === undefined) return {confirm: 'passkey', ...await authenticationOptions(ctx, 'confirm', account)};
+      if (await verifyPasskey(ctx, challengeId, response, 'confirm') !== account) throw unauthorized();
+    } else {
+      const email = requireAccount(ctx, account).email;
+      if (code === undefined) { await requestCode(ctx, email, {purpose: 'passkey', account}); return {confirm: 'email'}; }
+      if (await verifyCode(ctx, email, code, 'passkey') !== account) throw unauthorized();
+    }
+    return registrationOptions(ctx, account);
+  }],
   ['account.passkeys.register', async (p, conn) => {
     const account = accountOf(conn);
     const {challengeId, response, name} = object(p);
@@ -50,12 +66,10 @@ export const ACCOUNT_OPS: [string, Op][] = [
     return {};
   }],
   // A code goes to the new address; the change applies after account.email.confirm, and the old address is told.
+  // The answer never tells whether another account uses the address: that address gets a notice instead of a code.
   ['account.email.change', async (p, conn) => {
     const account = accountOf(conn);
-    const email = normalizeEmail(object(p).email);
-    const other = accountByEmail(conn.ctx, email);
-    if (other && other.id !== account) throw new PappaiError('pappai.conflict', 'An account with this email exists');
-    return requestCode(conn.ctx, email, {purpose: 'email', account});
+    return requestCode(conn.ctx, normalizeEmail(object(p).email), {purpose: 'email', account});
   }],
   ['account.email.confirm', async (p, conn) => {
     const account = accountOf(conn);
@@ -63,9 +77,12 @@ export const ACCOUNT_OPS: [string, Op][] = [
     if (await verifyCode(conn.ctx, email, code, 'email') !== account) throw new PappaiError('pappai.permission_denied', 'Invalid or expired code');
     const old = requireAccount(conn.ctx, account).email;
     setEmail(conn.ctx, account, email);
-    await requireMailer(conn.ctx)({to: old, subject: 'Your pappai email changed',
-      text: `The email address of your pappai account was changed to ${normalizeEmail(email)}. If you did not do this, contact the operator.`});
     conn.ctx.bus.emit('~', '$.accounts.changed', {account});
+    // The change is made; the notice to the old address is best effort and never turns it into a failure.
+    try {
+      await mailer(conn.ctx)?.({to: old, subject: 'Your pappai email changed',
+        text: `The email address of your pappai account was changed to ${normalizeEmail(email)}. If you did not do this, contact the operator.`});
+    } catch (e: any) { console.error('[pappai] cannot tell the old address about an email change:', e?.message ?? e); }
     return {};
   }],
 ];

@@ -53,7 +53,7 @@ test('own passkeys and sessions only', async t => {
 test('changing one\'s email: a code to the new address, a notice to the old one', async t => {
   const w = world(); t.after(() => w.stopAll());
   const me = w.web(w.ana.id);
-  assert.equal((await me('account.email.change', {email: 'bob@example.test'})).error.code, 'pappai.conflict');
+  assert.deepEqual((await me('account.email.change', {email: 'bob@example.test'})).result, {sent: true}, 'no hint that the address is taken');
   assert.deepEqual((await me('account.email.change', {email: 'ana2@example.test'})).result, {sent: true});
   assert.equal(w.mails.at(-1)!.to, 'ana2@example.test');
   const code = /\b(\d{6})\b/.exec(w.mails.at(-1)!.text)![1];

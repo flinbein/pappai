@@ -39,7 +39,17 @@ async function main() {
   const admin = await listenAdminSocket(adminPath, ctx);
   const http = createHttpServer(ctx);
   attachWebSockets(http, ctx);
-  http.listen(config.listen.port, config.listen.host);
+  // A port in use or a host that cannot be bound is a clear message and exit code 1, not a raw stack.
+  await new Promise<void>(resolve => {
+    http.once('error', (e: NodeJS.ErrnoException) => {
+      const where = `${config.listen.host}:${config.listen.port}`;
+      const why = e.code === 'EADDRINUSE' ? `${where} is already in use` : e.code === 'EACCES' ? `no permission to listen on ${where}` : `cannot listen on ${where}: ${e.message}`;
+      process.stderr.write(`error: ${why}\n`);
+      admin.close();
+      process.exit(1);
+    });
+    http.listen(config.listen.port, config.listen.host, () => resolve());
+  });
   process.stderr.write(`pappai controller listening on ${adminPath} and http://${config.listen.host}:${config.listen.port}
 `);
   const stop = () => {

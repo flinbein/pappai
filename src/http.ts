@@ -2,7 +2,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { accountView, getAccount } from './accounts.ts';
 import {
-  authenticationOptions, createSession, elevate, endSession, registerPasskey, registrationOptions, requestCode, resolveWebIdentity, sessionOf, SESSION_TTL, verifyCode, verifyPasskey,
+  authenticationOptions, createSession, elevate, endSession, registerPasskey, registrationOptions, requestCode, resolveWebIdentity, sessionCookieName, sessionOf, SESSION_TTL, verifyCode, verifyPasskey,
 } from './auth.ts';
 import { getNode } from './db.ts';
 import type { Context } from './context.ts';
@@ -37,7 +37,7 @@ async function readJson(req: IncomingMessage): Promise<any> {
 
 function cookie(ctx: Context, value: string, maxAgeMs: number): string {
   const secure = (ctx.config?.origin ?? '').startsWith('https://') ? '; Secure' : '';
-  return `pappai_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(maxAgeMs / 1000)}${secure}`;
+  return `${sessionCookieName(ctx)}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(maxAgeMs / 1000)}${secure}`;
 }
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -95,7 +95,10 @@ export const AUTH_ROUTES: Record<string, Route> = {
 
 export function webIdentity(ctx: Context, req: IncomingMessage) {
   const url = new URL(req.url ?? '/', 'http://x');
-  const elevation = (req.headers['x-pappai-elevation'] as string | undefined) ?? url.searchParams.get('elevation') ?? undefined;
+  // The elevation token travels in the X-Pappai-Elevation header. Only downloads, which a browser starts without custom
+  // headers, may carry it as ?elevation= (a URL lands in history and logs); web socket upgrades are handled elsewhere.
+  const inQuery = req.method === 'GET' && (url.pathname.startsWith('/api/files/') || url.pathname === '/api/files-zip');
+  const elevation = (req.headers['x-pappai-elevation'] as string | undefined) ?? (inQuery ? url.searchParams.get('elevation') ?? undefined : undefined);
   try {
     return resolveWebIdentity(ctx, {cookie: req.headers.cookie, as: url.searchParams.get('as'), elevation});
   } catch (e) {

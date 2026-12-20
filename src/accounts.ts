@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import type { Context } from './context.ts';
 import { PappaiError } from './protocol.ts';
 
-export type Account = {id: string; email: string; owner: boolean; createdBy: {user: string | null; account: string | null} | null; createdAt: number};
+export type Account = {id: string; email: string; owner: boolean; createdBy: {user: string | null; account: string | null} | null; createdAt: number;
+  lastSignInAt: number | null};
 
 const invalid = (message: string) => new PappaiError('pappai.invalid_input', message);
 
@@ -13,7 +14,7 @@ export function normalizeEmail(value: unknown): string {
   return email;
 }
 
-const row = (r: any): Account => ({id: r.id, email: r.email, owner: !!r.owner, createdBy: r.created_by ? JSON.parse(r.created_by) : null, createdAt: r.created_at});
+const row = (r: any): Account => ({id: r.id, email: r.email, owner: !!r.owner, createdBy: r.created_by ? JSON.parse(r.created_by) : null, createdAt: r.created_at, lastSignInAt: r.last_sign_in_at ?? null});
 
 export function getAccount(ctx: Context, id: string): Account | undefined {
   const r = ctx.db.prepare('SELECT * FROM accounts WHERE id = ?').get(id);
@@ -23,6 +24,13 @@ export function getAccount(ctx: Context, id: string): Account | undefined {
 export function accountByEmail(ctx: Context, email: string): Account | undefined {
   const r = ctx.db.prepare('SELECT * FROM accounts WHERE email = ?').get(email);
   return r ? row(r) : undefined;
+}
+
+// Accounts whose email contains the text (case-insensitive), or all of them, oldest first.
+export function listAccounts(ctx: Context, email?: string): Account[] {
+  const q = email?.trim().toLowerCase();
+  const rows = q ? ctx.db.prepare('SELECT * FROM accounts WHERE instr(email, ?) > 0 ORDER BY created_at, rowid').all(q) : ctx.db.prepare('SELECT * FROM accounts ORDER BY created_at, rowid').all();
+  return rows.map(row);
 }
 
 export function requireAccount(ctx: Context, id: string): Account {

@@ -11,46 +11,76 @@ import { PappaiError } from './protocol.ts';
 
 const MINUTE = 60_000;
 export const CODE_TTL = 10 * MINUTE;
-const CODE_ATTEMPTS = 5;
+// Wrong attempts are counted per address over a rolling hour, not per code: a new code does not reset them.
+const CODE_FAILURES_PER_HOUR = 25;
 const CODE_REQUESTS_PER_HOUR = 5;
+// Unauthenticated routes store pending entries; these caps bound the tables whatever the traffic (no per-IP limits:
+// behind a proxy the address is unreliable).
+export const MAX_PENDING_CODE_REQUESTS = 10_000;
+export const MAX_PENDING_CHALLENGES = 10_000;
 
 export const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const badCode = () => new PappaiError('pappai.permission_denied', 'Invalid or expired code');
+export type CodePurpose = 'signin' | 'email' | 'passkey';
+
+// Drops what has outlived its use: request and failure records older than an hour, expired codes and challenges.
+export function pruneAuth(ctx: Context, now = Date.now()): void {
+  ctx.db.prepare('DELETE FROM code_requests WHERE at < ?').run(now - 60 * MINUTE);
+  ctx.db.prepare('DELETE FROM code_failures WHERE at < ?').run(now - 60 * MINUTE);
+  ctx.db.prepare('DELETE FROM email_codes WHERE expires < ?').run(now);
+  ctx.db.prepare('DELETE FROM challenges WHERE expires < ?').run(now);
+}
 
 // Sends a code when the address belongs to an account (or, for an email change, to the new address). The answer
-// never tells whether an account exists. At most five codes an hour per address.
-export async function requestCode(ctx: Context, address: unknown, opts: {purpose?: 'signin' | 'email'; account?: string} = {}): Promise<{sent: true}> {
+// never tells whether an account exists. At most five codes an hour per address; the newest code replaces older ones.
+// An email change to an address another account uses sends that address a notice instead of a code.
+export async function requestCode(ctx: Context, address: unknown, opts: {purpose?: CodePurpose; account?: string} = {}): Promise<{sent: true}> {
   const send = requireMailer(ctx);
   const email = normalizeEmail(address);
   const purpose = opts.purpose ?? 'signin';
   const now = Date.now();
-  ctx.db.prepare('DELETE FROM code_requests WHERE at < ?').run(now - 60 * MINUTE);
+  pruneAuth(ctx, now);
+  if ((ctx.db.prepare('SELECT COUNT(*) AS n FROM code_requests').get() as {n: number}).n >= MAX_PENDING_CODE_REQUESTS) {
+    console.warn('[pappai] too many code requests in the last hour; ignoring new ones');
+    return {sent: true};
+  }
   const recent = (ctx.db.prepare('SELECT COUNT(*) AS n FROM code_requests WHERE email = ?').get(email) as {n: number}).n;
   ctx.db.prepare('INSERT INTO code_requests (email, at) VALUES (?, ?)').run(email, now);
+  if (recent >= CODE_REQUESTS_PER_HOUR) return {sent: true};
+  // Sent in the background: waiting for SMTP would tell a known address from an unknown one.
+  const mail = (subject: string, text: string) => { send({to: email, subject, text}).catch(e => console.error('[pappai] cannot send a code:', e?.message ?? e)); };
+  if (purpose === 'email') {
+    const holder = accountByEmail(ctx, email);
+    if (holder && holder.id !== opts.account) {
+      mail('pappai email change', 'Someone asked to move a pappai account to this email address. It already belongs to a pappai account, so nothing was changed. If you did not expect this, ignore this message.');
+      return {sent: true};
+    }
+  }
   const account = purpose === 'signin' ? accountByEmail(ctx, email)?.id : opts.account;
-  if (recent >= CODE_REQUESTS_PER_HOUR || !account) return {sent: true};
+  if (!account) return {sent: true};
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
   ctx.db.prepare('INSERT OR REPLACE INTO email_codes (email, purpose, account_id, hash, expires, attempts) VALUES (?, ?, ?, ?, ?, 0)')
     .run(email, purpose, account, sha256(`${email}:${code}`), now + CODE_TTL);
-  const text = purpose === 'signin'
-    ? `Your pappai sign-in code is ${code}. It expires in 10 minutes. If you did not ask for it, ignore this message.`
-    : `Your pappai code to confirm this email address is ${code}. It expires in 10 minutes.`;
-  // Sent in the background: waiting for SMTP would tell a known address from an unknown one.
-  send({to: email, subject: purpose === 'signin' ? 'pappai sign-in code' : 'Confirm your pappai email', text})
-    .catch(e => console.error('[pappai] cannot send a code:', e?.message ?? e));
+  if (purpose === 'signin') mail('pappai sign-in code', `Your pappai sign-in code is ${code}. It expires in 10 minutes. If you did not ask for it, ignore this message.`);
+  else if (purpose === 'passkey') mail('Add a pappai passkey', `Your pappai code to add a passkey is ${code}. It expires in 10 minutes. If you did not ask for it, someone may be using your session: end your other sessions.`);
+  else mail('Confirm your pappai email', `Your pappai code to confirm this email address is ${code}. It expires in 10 minutes.`);
   return {sent: true};
 }
 
-// Returns the account the code was issued for. A code works once; five wrong attempts burn it.
-export async function verifyCode(ctx: Context, address: unknown, code: unknown, purpose: 'signin' | 'email' = 'signin'): Promise<string> {
+// Returns the account the code was issued for. A code works once. Wrong attempts count per address and purpose over
+// a rolling hour (25 at most); a new code does not reset them, and they do not burn the code already sent.
+export async function verifyCode(ctx: Context, address: unknown, code: unknown, purpose: CodePurpose = 'signin'): Promise<string> {
   let email: string;
   try { email = normalizeEmail(address); } catch { throw badCode(); }
+  const now = Date.now();
   const row = ctx.db.prepare('SELECT * FROM email_codes WHERE email = ? AND purpose = ?').get(email, purpose) as any;
-  if (!row || row.expires < Date.now() || typeof code !== 'string') throw badCode();
+  if (!row || row.expires < now || typeof code !== 'string') throw badCode();
+  const failures = (ctx.db.prepare('SELECT COUNT(*) AS n FROM code_failures WHERE email = ? AND purpose = ? AND at >= ?').get(email, purpose, now - 60 * MINUTE) as {n: number}).n;
+  if (failures >= CODE_FAILURES_PER_HOUR) throw badCode();
   const given = Buffer.from(sha256(`${email}:${code.trim()}`)), stored = Buffer.from(row.hash);
   if (given.length !== stored.length || !timingSafeEqual(given, stored)) {
-    if (row.attempts + 1 >= CODE_ATTEMPTS) ctx.db.prepare('DELETE FROM email_codes WHERE email = ? AND purpose = ?').run(email, purpose);
-    else ctx.db.prepare('UPDATE email_codes SET attempts = attempts + 1 WHERE email = ? AND purpose = ?').run(email, purpose);
+    // Recorded only while a code exists, so that the table grows only for real accounts.
+    ctx.db.prepare('INSERT INTO code_failures (email, purpose, at) VALUES (?, ?, ?)').run(email, purpose, now);
     throw badCode();
   }
   ctx.db.prepare('DELETE FROM email_codes WHERE email = ? AND purpose = ?').run(email, purpose);
@@ -75,7 +105,10 @@ const token = () => randomBytes(32).toString('base64url');
 
 function saveChallenge(ctx: Context, challenge: string, purpose: string, account: string | null): string {
   const id = randomUUID();
-  ctx.db.prepare('DELETE FROM challenges WHERE expires < ?').run(Date.now());
+  pruneAuth(ctx);
+  // Anyone may ask for passkey options; a full table refuses new sign-ins for a while instead of growing.
+  if ((ctx.db.prepare('SELECT COUNT(*) AS n FROM challenges').get() as {n: number}).n >= MAX_PENDING_CHALLENGES)
+    throw new PappaiError('pappai.failed', 'Too many sign-ins are in progress. Try again in a few minutes');
   ctx.db.prepare('INSERT INTO challenges (id, challenge, purpose, account_id, expires) VALUES (?, ?, ?, ?, ?)').run(id, challenge, purpose, account, Date.now() + CHALLENGE_TTL);
   return id;
 }
@@ -114,14 +147,14 @@ export async function registerPasskey(ctx: Context, challengeId: unknown, respon
   return account;
 }
 
-export async function authenticationOptions(ctx: Context, purpose: 'login' | 'elevate' = 'login', account: string | null = null) {
+export async function authenticationOptions(ctx: Context, purpose: 'login' | 'elevate' | 'confirm' = 'login', account: string | null = null) {
   const options = await generateAuthenticationOptions({rpID: site(ctx).rpID, userVerification: 'required',
     ...(account ? {allowCredentials: (ctx.db.prepare('SELECT id FROM passkeys WHERE account_id = ?').all(account) as {id: string}[]).map(r => ({id: r.id}))} : {})});
   return {challengeId: saveChallenge(ctx, options.challenge, purpose, account), options};
 }
 
 // Verifies a passkey assertion and returns its account; the signature counter must move forward.
-export async function verifyPasskey(ctx: Context, challengeId: unknown, response: unknown, purpose: 'login' | 'elevate' = 'login'): Promise<string> {
+export async function verifyPasskey(ctx: Context, challengeId: unknown, response: unknown, purpose: 'login' | 'elevate' | 'confirm' = 'login'): Promise<string> {
   const {challenge, account: expected} = takeChallenge(ctx, challengeId, purpose);
   const body = response as AuthenticationResponseJSON;
   const key = typeof body?.id === 'string' ? ctx.db.prepare('SELECT * FROM passkeys WHERE id = ?').get(body.id) as any : undefined;
@@ -135,18 +168,25 @@ export async function verifyPasskey(ctx: Context, challengeId: unknown, response
   return key.account_id;
 }
 
+// On an https origin the session cookie is __Host-pappai_session: host-only, Secure and Path=/, so a page on an APP
+// host under the same registrable domain cannot set or shadow it (cookie tossing). http://localhost keeps the plain name.
+export const sessionCookieName = (ctx: Context) => (ctx.config?.origin ?? '').startsWith('https://') ? '__Host-pappai_session' : 'pappai_session';
+
+// A sign-in opens a session; the account remembers when that last happened.
 export function createSession(ctx: Context, account: string, agent?: string): string {
   const t = token();
   const now = Date.now();
   ctx.db.prepare('INSERT INTO sessions (hash, account_id, created_at, expires, idle_until, agent) VALUES (?, ?, ?, ?, ?, ?)')
     .run(sha256(t), account, now, now + SESSION_TTL, now + SESSION_IDLE, agent?.slice(0, 300) ?? null);
+  ctx.db.prepare('UPDATE accounts SET last_sign_in_at = ? WHERE id = ?').run(now, account);
   return t;
 }
 
 // The session of a cookie header, extending its idle time.
 // touch: false checks without counting as activity (background checks must not keep a session alive).
 export function sessionOf(ctx: Context, cookieHeader: string | undefined, touch = true): {hash: string; account: string} | undefined {
-  const t = /(?:^|;\s*)pappai_session=([^;]+)/.exec(cookieHeader ?? '')?.[1];
+  const name = sessionCookieName(ctx);
+  const t = (cookieHeader ?? '').split(';').map(c => c.trim()).find(c => c.startsWith(name + '='))?.slice(name.length + 1);
   if (!t) return undefined;
   const hash = sha256(t);
   const row = ctx.db.prepare('SELECT * FROM sessions WHERE hash = ?').get(hash) as any;
