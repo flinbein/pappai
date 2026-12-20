@@ -7,6 +7,7 @@ import { authorize } from './authorize.ts';
 import { isAbsolutePath } from './files-format.ts';
 import { accessOf, computeKeys } from './keys.ts';
 import type { Action } from './rules.ts';
+import { FILE_OPS, fileOperation } from './files-api.ts';
 import { launch, type Forward } from './process.ts';
 import { callSystem, isReadOnly, SYSTEM_METHODS } from './system.ts';
 
@@ -143,4 +144,5 @@ const subscriptions: Record<string, Op> = {
   'subscriptions.get': (_params, conn) => ({subscriptions: conn.ctx.bus.get(conn)}),
 };
 
-export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['run', run], ...Object.entries(subscriptions)]);
+export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['run', run],
+  ...FILE_OPS.map(op => [`files.${op}`, ((params, conn) => fileOperation(conn, op, object(params))) as Op] as [string, Op]), ...Object.entries(subscriptions)]);

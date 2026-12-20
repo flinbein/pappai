@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """pappai command: a client of the pappai protocol over a unix socket."""
+import base64
 import json
 import os
 import socket
@@ -13,6 +14,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai help NODE
   pappai checkPermissions JSON|@FILE
   pappai call NODE METHOD [JSON|@FILE]
+  pappai files ls|stat|read|write|mkdir|rm|mv|cp|access PATH...
   pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]"""
 
 SOCKETS = ('/run/pappai/rpc.sock', '/run/pappai-admin/rpc.sock')
@@ -66,12 +68,48 @@ def build_request(args):
         return op, params
     if op == 'run':
         return 'run', build_run(rest)
+    if op == 'files':
+        return build_files(rest)
     if op == 'call':
         if len(rest) not in (2, 3):
             usage('call requires NODE METHOD [JSON]')
         params = {'node': rest[0], 'method': rest[1], 'input': parse_json(rest[2]) if len(rest) == 3 else {}}
         return 'call', params
     usage(f'unknown command: {op}')
+
+
+FILE_ALIASES = {'ls': 'list', 'rm': 'remove', 'mv': 'move', 'cp': 'copy'}
+
+
+def build_files(rest):
+    if not rest:
+        usage('files requires a command')
+    cmd = FILE_ALIASES.get(rest[0], rest[0])
+    args = rest[1:]
+    flags = {a for a in args if a.startswith('-') and a != '-'}
+    paths = [os.path.abspath(a) for a in args if not (a.startswith('-') and a != '-')]
+    if cmd in ('list', 'stat', 'read', 'access', 'mkdir', 'remove', 'write') and len(paths) != 1:
+        usage(f'files {cmd} requires PATH')
+    if cmd in ('move', 'copy') and len(paths) != 2:
+        usage(f'files {cmd} requires FROM TO')
+    if cmd in ('list', 'stat', 'access'):
+        return f'files.{cmd}', {'path': paths[0]}
+    if cmd == 'read':
+        return 'files.read', {'path': paths[0], 'encoding': 'base64'}
+    if cmd == 'write':
+        data = sys.stdin.buffer.read()
+        mode = 'create' if '--create' in flags else 'append' if '--append' in flags else 'replace'
+        return 'files.write', {'path': paths[0], 'mode': mode, 'encoding': 'base64', 'content': base64.b64encode(data).decode()}
+    if cmd == 'mkdir':
+        return 'files.mkdir', {'path': paths[0], 'parents': '-p' in flags}
+    if cmd == 'remove':
+        return 'files.remove', {'path': paths[0], 'recursive': '-r' in flags}
+    if cmd in ('move', 'copy'):
+        params = {'from': paths[0], 'to': paths[1], 'overwrite': '--overwrite' in flags}
+        if cmd == 'copy':
+            params['recursive'] = '-r' in flags
+        return f'files.{cmd}', params
+    usage(f'unknown files command: {rest[0]}')
 
 
 def build_run(rest):
@@ -199,7 +237,11 @@ def main(argv):
             if reply is None or 'error' in reply:
                 return report(reply)
         send(conn, {'id': 1, 'method': method, 'params': params})
-        return report(reader.wait(1), print_result=True)
+        reply = reader.wait(1)
+        if method == 'files.read' and reply and 'result' in reply:
+            sys.stdout.buffer.write(base64.b64decode(reply['result']['content']))
+            return 0
+        return report(reply, print_result=True)
 
 
 def send(conn, message):

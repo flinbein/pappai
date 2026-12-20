@@ -70,3 +70,17 @@ test('a failed --as does not run the command as owner', {skip}, () => withSocket
   const nodes = JSON.parse((await cli(['--socket', path, 'discover'])).stdout).nodes;
   assert.ok(!nodes.some((n: any) => n.name === 'Ghost'));
 }));
+
+test('files commands on the administrator socket', {skip}, () => withSocket(async (path, dir) => {
+  const file = join(dir, 'note.txt');
+  const w = await new Promise<number>(resolve => {
+    import('node:child_process').then(({execFile}) => {
+      const c = execFile('python3', ['src/pappai', '--socket', path, 'files', 'write', file], err => resolve(err ? 1 : 0));
+      c.stdin!.end('hello');
+    });
+  });
+  assert.equal(w, 0);
+  assert.equal((await cli(['--socket', path, 'files', 'read', file])).stdout, 'hello');
+  assert.equal(JSON.parse((await cli(['--socket', path, 'files', 'stat', file])).stdout).size, 5);
+  assert.ok(JSON.parse((await cli(['--socket', path, 'files', 'ls', dir])).stdout).entries.some((e: any) => e.name === 'note.txt'));
+}));

@@ -45,6 +45,23 @@ A key without `origin` is an absolute path; it cannot be `/` or cover a system p
 
 Changing keys affects new processes. A key whose source is no longer received grants nothing, and `$.files.state` reports `source_missing`.
 
+## File operations
+
+The `files.*` operations see exactly what a process of the identity would see: each request runs in a short-lived helper inside the identity's sandbox. On the administrator socket the owner works on the real filesystem.
+
+| Operation | Parameters |
+| --- | --- |
+| `files.stat` | `path` → `{type, size, mtime, access, executable?, target?}` |
+| `files.list` | `path` → `{entries: [{name, type, size, mtime, access, …}]}` |
+| `files.read` | `path`, `offset?`, `length?`, `encoding?` (`utf8` or `base64`) → `{content, encoding}` |
+| `files.write` | `path`, `mode` (`create`, `replace`, `append`), `content`, `encoding?`, `atomic?` |
+| `files.mkdir` | `path`, `parents?` |
+| `files.remove` | `path`, `recursive?` |
+| `files.move`, `files.copy` | `from`, `to`, `overwrite?`, `recursive?` (copy) |
+| `files.access` | `path` → `{mode, sources, masked}` |
+
+Inline content is limited to 1 MiB. Errors: `pappai.permission_denied`, `pappai.not_found`, `pappai.file_exists`, `pappai.not_empty`, `pappai.wrong_type` and `pappai.io`. A path inside an exclusion always gives `pappai.permission_denied`, whether or not it exists. The CLI offers `pappai files ls|stat|read|write|mkdir|rm|mv|cp|access`.
+
 ## Checking access
 
 `checkPermissions` accepts `{"type": "read", "path": "/workspace/x"}` and `{"type": "write", "path": …}`. Subscribe to `$.files.changed` on a node to see setting changes and to `$.access.changed` to learn that its effective access may have changed.

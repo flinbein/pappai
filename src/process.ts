@@ -16,7 +16,10 @@ import { bwrapArgs, prepareMounts, privateTmp, type SandboxSpec } from './sandbo
 
 export type Forward = {src: string; dst: string; mode: 'ro' | 'rw'};
 export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: boolean; forward?: Forward[];
-  stdio: {stdin?: Readable; stdout?: Writable; stderr?: Writable}; signal?: AbortSignal};
+  stdio: {stdin?: Readable; stdout?: Writable; stderr?: Writable}; signal?: AbortSignal;
+  network?: boolean;            // overrides the network permit (only to remove it)
+  trustedForward?: Forward[];   // controller-provided host paths, not checked against the identity's view
+};
 export type LaunchResult = {exitCode: number | null; signal: string | null; reason?: string};
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -53,10 +56,10 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   const plan = mountPlan(keys.opened);
   const received = normalizeGrants(keys.received.flatMap(r => cap(r.grants, r.mode)));
   prepareMounts(plan, dir => identity.owner || modeAt(received, dir).mode === 'RW');
-  const network = authorize(snap, node, {type: 'network'}, {owner: identity.owner, isReadOnly: () => false}) === 'allowed';
+  const network = opts.network !== false && authorize(snap, node, {type: 'network'}, {owner: identity.owner, isReadOnly: () => false}) === 'allowed';
   const cwd = opts.cwd && isAbsolutePath(opts.cwd) && (opts.cwd === '/tmp' || opts.cwd.startsWith('/tmp/') || accessOf(keys, opts.cwd).mode !== 'none') ? opts.cwd : '/tmp';
   const rpc = opts.rpc ? await openProcessSocket(ctx, identity, socketDir(ctx)) : undefined;
-  const spec: SandboxSpec = {node, plan, tmp: privateTmp(tmpRoot(ctx), node), network, cwd, env, socket: rpc?.path, forward};
+  const spec: SandboxSpec = {node, plan, tmp: privateTmp(tmpRoot(ctx), node), network, cwd, env, socket: rpc?.path, forward: [...forward, ...(opts.trustedForward ?? [])]};
   const chain = [...ctx.tree.ancestors(node).reverse(), node];
   let procs: string | undefined;
   if (ctx.cgroups) {

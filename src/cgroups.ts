@@ -27,10 +27,15 @@ export class Cgroups {
       }
       const init = join(root, 'pappai-init');
       mkdirSync(init, {recursive: true});
-      for (const pid of readFileSync(join(root, 'cgroup.procs'), 'utf8').split('\n').filter(Boolean)) {
-        try { writeFileSync(join(init, 'cgroup.procs'), pid); } catch { /* kernel threads and exited processes */ }
+      // Other processes may enter the root group meanwhile; move them and retry until the controllers are enabled.
+      for (let attempt = 0; ; attempt++) {
+        for (const pid of readFileSync(join(root, 'cgroup.procs'), 'utf8').split('\n').filter(Boolean)) {
+          try { writeFileSync(join(init, 'cgroup.procs'), pid); } catch { /* kernel threads and exited processes */ }
+        }
+        try { writeFileSync(join(root, 'cgroup.subtree_control'), CONTROLLERS); break; } catch (e) {
+          if (attempt >= 20) throw e;
+        }
       }
-      writeFileSync(join(root, 'cgroup.subtree_control'), CONTROLLERS);
       const base = join(root, 'pappai');
       mkdirSync(base, {recursive: true});
       writeFileSync(join(base, 'cgroup.subtree_control'), CONTROLLERS);
