@@ -9,6 +9,7 @@ import { builtinOps } from './ops.ts';
 import { Cgroups } from './cgroups.ts';
 import { createContext } from './context.ts';
 import { openDatabase } from './db.ts';
+import { createHttpServer } from './http.ts';
 
 const ADMIN_SOCKET = '/run/pappai-admin/rpc.sock';
 
@@ -34,9 +35,13 @@ async function main() {
   const ctx = createContext(db, {cgroups, config});
   ctx.apps = new AppsRuntime(ctx, builtinOps);
   const admin = await listenAdminSocket(adminPath, ctx);
-  process.stderr.write(`pappai controller listening on ${adminPath}\n`);
+  const http = createHttpServer(ctx);
+  http.listen(config.listen.port, config.listen.host);
+  process.stderr.write(`pappai controller listening on ${adminPath} and http://${config.listen.host}:${config.listen.port}
+`);
   const stop = () => {
     admin.close();
+    http.close();
     db.close();
     process.exit(0);
   };

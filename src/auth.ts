@@ -1,6 +1,10 @@
 // Sign-in: one-time email codes, passkeys, sessions and owner elevation.
-import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
-import { accountByEmail, normalizeEmail } from './accounts.ts';
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import {
+  generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
+  type AuthenticationResponseJSON, type RegistrationResponseJSON,
+} from '@simplewebauthn/server';
+import { accountByEmail, getAccount, normalizeEmail } from './accounts.ts';
 import type { Context } from './context.ts';
 import { requireMailer } from './mail.ts';
 import { PappaiError } from './protocol.ts';
@@ -49,4 +53,109 @@ export async function verifyCode(ctx: Context, address: unknown, code: unknown, 
   }
   ctx.db.prepare('DELETE FROM email_codes WHERE email = ? AND purpose = ?').run(email, purpose);
   return row.account_id;
+}
+
+// ---- Passkeys and sessions ----
+
+
+const DAY = 24 * 60 * MINUTE;
+export const SESSION_TTL = 30 * DAY;
+export const SESSION_IDLE = 7 * DAY;
+export const ELEVATION_IDLE = 15 * MINUTE;
+const CHALLENGE_TTL = 5 * MINUTE;
+export const unauthorized = () => new PappaiError('pappai.permission_denied', 'Invalid passkey, code or session');
+
+const site = (ctx: Context) => {
+  const url = new URL(ctx.config?.origin ?? 'http://localhost:3000');
+  return {origin: url.origin, rpID: url.hostname};
+};
+const token = () => randomBytes(32).toString('base64url');
+
+function saveChallenge(ctx: Context, challenge: string, purpose: string, account: string | null): string {
+  const id = randomUUID();
+  ctx.db.prepare('DELETE FROM challenges WHERE expires < ?').run(Date.now());
+  ctx.db.prepare('INSERT INTO challenges (id, challenge, purpose, account_id, expires) VALUES (?, ?, ?, ?, ?)').run(id, challenge, purpose, account, Date.now() + CHALLENGE_TTL);
+  return id;
+}
+
+// A challenge works once.
+function takeChallenge(ctx: Context, id: unknown, purpose: string): {challenge: string; account: string | null} {
+  if (typeof id !== 'string') throw unauthorized();
+  const row = ctx.db.prepare('SELECT * FROM challenges WHERE id = ? AND purpose = ?').get(id, purpose) as any;
+  ctx.db.prepare('DELETE FROM challenges WHERE id = ?').run(id);
+  if (!row || row.expires < Date.now()) throw unauthorized();
+  return {challenge: row.challenge, account: row.account_id};
+}
+
+// Registration options for a new passkey of the account (after an email code, or from a signed-in session).
+export async function registrationOptions(ctx: Context, account: string) {
+  const a = getAccount(ctx, account);
+  if (!a) throw unauthorized();
+  const {rpID} = site(ctx);
+  const existing = (ctx.db.prepare('SELECT id FROM passkeys WHERE account_id = ?').all(account) as {id: string}[]).map(r => ({id: r.id}));
+  const options = await generateRegistrationOptions({rpName: 'pappai', rpID, userID: new TextEncoder().encode(account), userName: a.email,
+    attestationType: 'none', excludeCredentials: existing, authenticatorSelection: {residentKey: 'required', userVerification: 'required'}});
+  return {challengeId: saveChallenge(ctx, options.challenge, 'register', account), options};
+}
+
+export async function registerPasskey(ctx: Context, challengeId: unknown, response: unknown, name: unknown): Promise<string> {
+  const {challenge, account} = takeChallenge(ctx, challengeId, 'register');
+  const {origin, rpID} = site(ctx);
+  const v = await verifyRegistrationResponse({response: response as RegistrationResponseJSON, expectedChallenge: challenge, expectedOrigin: origin,
+    expectedRPID: rpID, requireUserVerification: true}).catch(() => { throw unauthorized(); });
+  if (!v.verified || !v.registrationInfo || !account || !getAccount(ctx, account)) throw unauthorized();
+  const c = v.registrationInfo.credential;
+  if (ctx.db.prepare('SELECT 1 FROM passkeys WHERE id = ?').get(c.id)) throw unauthorized();
+  const label = typeof name === 'string' && name.trim() ? name.trim().slice(0, 100) : 'Passkey';
+  ctx.db.prepare('INSERT INTO passkeys (id, account_id, public_key, counter, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(c.id, account, Buffer.from(c.publicKey), c.counter, JSON.stringify(c.transports ?? []), label, Date.now());
+  return account;
+}
+
+export async function authenticationOptions(ctx: Context, purpose: 'login' | 'elevate' = 'login', account: string | null = null) {
+  const options = await generateAuthenticationOptions({rpID: site(ctx).rpID, userVerification: 'required',
+    ...(account ? {allowCredentials: (ctx.db.prepare('SELECT id FROM passkeys WHERE account_id = ?').all(account) as {id: string}[]).map(r => ({id: r.id}))} : {})});
+  return {challengeId: saveChallenge(ctx, options.challenge, purpose, account), options};
+}
+
+// Verifies a passkey assertion and returns its account; the signature counter must move forward.
+export async function verifyPasskey(ctx: Context, challengeId: unknown, response: unknown, purpose: 'login' | 'elevate' = 'login'): Promise<string> {
+  const {challenge, account: expected} = takeChallenge(ctx, challengeId, purpose);
+  const body = response as AuthenticationResponseJSON;
+  const key = typeof body?.id === 'string' ? ctx.db.prepare('SELECT * FROM passkeys WHERE id = ?').get(body.id) as any : undefined;
+  if (!key || (expected && key.account_id !== expected)) throw unauthorized();
+  const {origin, rpID} = site(ctx);
+  const v = await verifyAuthenticationResponse({response: body, expectedChallenge: challenge, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true,
+    credential: {id: key.id, publicKey: new Uint8Array(key.public_key), counter: Number(key.counter), transports: JSON.parse(key.transports ?? '[]')}}).catch(() => { throw unauthorized(); });
+  if (!v.verified) throw unauthorized();
+  const saved = ctx.db.prepare('UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ? AND counter = ?').run(v.authenticationInfo.newCounter, Date.now(), key.id, key.counter);
+  if (!saved.changes) throw unauthorized();
+  return key.account_id;
+}
+
+export function createSession(ctx: Context, account: string, agent?: string): string {
+  const t = token();
+  const now = Date.now();
+  ctx.db.prepare('INSERT INTO sessions (hash, account_id, created_at, expires, idle_until, agent) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(sha256(t), account, now, now + SESSION_TTL, now + SESSION_IDLE, agent?.slice(0, 300) ?? null);
+  return t;
+}
+
+// The session of a cookie header, extending its idle time.
+export function sessionOf(ctx: Context, cookieHeader: string | undefined): {hash: string; account: string} | undefined {
+  const t = /(?:^|;\s*)pappai_session=([^;]+)/.exec(cookieHeader ?? '')?.[1];
+  if (!t) return undefined;
+  const hash = sha256(t);
+  const row = ctx.db.prepare('SELECT * FROM sessions WHERE hash = ?').get(hash) as any;
+  const now = Date.now();
+  if (!row || row.expires < now || row.idle_until < now) {
+    if (row) ctx.db.prepare('DELETE FROM sessions WHERE hash = ?').run(hash);
+    return undefined;
+  }
+  ctx.db.prepare('UPDATE sessions SET idle_until = ? WHERE hash = ?').run(Math.min(row.expires, now + SESSION_IDLE), hash);
+  return {hash, account: row.account_id};
+}
+
+export function endSession(ctx: Context, hash: string): void {
+  ctx.db.prepare('DELETE FROM sessions WHERE hash = ?').run(hash);
 }

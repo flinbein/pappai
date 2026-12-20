@@ -1,0 +1,89 @@
+// The HTTP server: sign-in routes under /api/auth. Every state-changing request must come from the configured origin.
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { accountView, getAccount } from './accounts.ts';
+import {
+  authenticationOptions, createSession, endSession, registerPasskey, registrationOptions, requestCode, sessionOf, SESSION_TTL, verifyCode, verifyPasskey,
+} from './auth.ts';
+import type { Context } from './context.ts';
+import { PappaiError } from './protocol.ts';
+
+const MAX_BODY = 64 * 1024;
+
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
+
+export function originAllowed(ctx: Context, req: IncomingMessage): boolean {
+  return req.headers.origin === new URL(ctx.config?.origin ?? 'http://localhost:3000').origin;
+}
+
+async function readJson(req: IncomingMessage): Promise<any> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const c of req) {
+    size += c.length;
+    if (size > MAX_BODY) throw new HttpError(413, 'The request is too large');
+    chunks.push(c);
+  }
+  if (!size) return {};
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'The body is not JSON'); }
+}
+
+function cookie(ctx: Context, value: string, maxAgeMs: number): string {
+  const secure = (ctx.config?.origin ?? '').startsWith('https://') ? '; Secure' : '';
+  return `pappai_session=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(maxAgeMs / 1000)}${secure}`;
+}
+
+function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
+  res.writeHead(status, {'content-type': 'application/json', 'cache-control': 'no-store', ...headers});
+  res.end(JSON.stringify(body));
+}
+
+type Route = (ctx: Context, req: IncomingMessage, res: ServerResponse, body: any) => Promise<void> | void;
+
+function signedIn(ctx: Context, req: IncomingMessage) {
+  const s = sessionOf(ctx, req.headers.cookie);
+  if (!s) throw new HttpError(401, 'Not signed in');
+  return s;
+}
+
+const openSession = (ctx: Context, req: IncomingMessage, res: ServerResponse, account: string) => {
+  const t = createSession(ctx, account, req.headers['user-agent']);
+  send(res, 200, {account: accountView(ctx, getAccount(ctx, account)!)}, {'set-cookie': cookie(ctx, t, SESSION_TTL)});
+};
+
+export const AUTH_ROUTES: Record<string, Route> = {
+  'POST /api/auth/code': async (ctx, _req, res, body) => send(res, 200, await requestCode(ctx, body.email)),
+  'POST /api/auth/code/verify': async (ctx, _req, res, body) => send(res, 200, await registrationOptions(ctx, await verifyCode(ctx, body.email, body.code))),
+  'POST /api/auth/passkey/register': async (ctx, req, res, body) => openSession(ctx, req, res, await registerPasskey(ctx, body.challengeId, body.response, body.name)),
+  'POST /api/auth/passkey/options': async (ctx, _req, res) => send(res, 200, await authenticationOptions(ctx)),
+  'POST /api/auth/passkey/login': async (ctx, req, res, body) => openSession(ctx, req, res, await verifyPasskey(ctx, body.challengeId, body.response)),
+  'GET /api/auth/session': (ctx, req, res) => {
+    const s = signedIn(ctx, req);
+    send(res, 200, {account: accountView(ctx, getAccount(ctx, s.account)!)});
+  },
+  'POST /api/auth/logout': (ctx, req, res) => {
+    const s = sessionOf(ctx, req.headers.cookie);
+    if (s) endSession(ctx, s.hash);
+    send(res, 200, {}, {'set-cookie': cookie(ctx, '', 0)});
+  },
+};
+
+export function createHttpServer(ctx: Context, routes: Record<string, Route> = AUTH_ROUTES): Server {
+  return createServer(async (req, res) => {
+    try {
+      const path = new URL(req.url ?? '/', 'http://x').pathname;
+      const route = routes[`${req.method} ${path}`];
+      if (!route) throw new HttpError(404, 'Not found');
+      if (req.method !== 'GET' && !originAllowed(ctx, req)) throw new HttpError(403, 'Requests must come from the pappai origin');
+      const body = req.method === 'GET' ? {} : await readJson(req);
+      await route(ctx, req, res, body);
+    } catch (e) {
+      if (res.headersSent) { res.destroy(); return; }
+      if (e instanceof HttpError) send(res, e.status, {code: 'pappai.invalid_request', message: e.message});
+      else if (e instanceof PappaiError) send(res, e.code === 'pappai.permission_denied' ? 401 : e.code === 'pappai.failed' ? 503 : 400, e.toJSON());
+      else { console.error('[pappai] HTTP request failed:', e); send(res, 500, {code: 'pappai.failed', message: 'Internal error'}); }
+    }
+  });
+}
