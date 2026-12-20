@@ -1,0 +1,42 @@
+// Controller entry point: node src/server.ts [--config PATH] [--admin-socket PATH]
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseArgs } from 'node:util';
+import { listenAdminSocket } from './admin-socket.ts';
+import { ConfigError, DEFAULT_CONFIG_PATH, loadConfig } from './config.ts';
+import { openDatabase } from './db.ts';
+
+const ADMIN_SOCKET = '/run/pappai-admin/rpc.sock';
+
+async function main() {
+  const {values} = parseArgs({options: {config: {type: 'string'}, 'admin-socket': {type: 'string'}}});
+  let loaded;
+  try {
+    loaded = loadConfig(values.config ?? DEFAULT_CONFIG_PATH);
+  } catch (e) {
+    if (e instanceof ConfigError) {
+      process.stderr.write(`error: ${e.message}\n`);
+      process.exit(1);
+    }
+    throw e;
+  }
+  const {config, warnings} = loaded;
+  for (const w of warnings) process.stderr.write(`warning: ${w}\n`);
+  mkdirSync(config.paths.data, {recursive: true});
+  const db = openDatabase(join(config.paths.data, 'pappai.sqlite'));
+  const adminPath = values['admin-socket'] ?? ADMIN_SOCKET;
+  const admin = await listenAdminSocket(adminPath, {db});
+  process.stderr.write(`pappai controller listening on ${adminPath}\n`);
+  const stop = () => {
+    admin.close();
+    db.close();
+    process.exit(0);
+  };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+}
+
+main().catch(e => {
+  process.stderr.write(`error: ${e?.message ?? e}\n`);
+  process.exit(1);
+});
