@@ -1,34 +1,52 @@
 // The administrator socket: a unix socket in a root-only directory, acting as the workspace with owner rights.
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
-import { createServer, type Server } from 'node:net';
+import { connect, createServer, type Server } from 'node:net';
 import { dirname } from 'node:path';
 import { Connection, type Context } from './connection.ts';
 import { builtinOps } from './ops.ts';
 
+// Serves protocol connections on a listening server. Reading pauses while replies wait for the client to read them.
 export function serveConnections(server: Server, ctx: Context, identity: Connection['identity']) {
   server.on('connection', socket => {
-    const conn = new Connection(ctx, identity, line => socket.write(line), builtinOps);
+    const conn = new Connection(ctx, identity, line => {
+      if (!socket.write(line) && !socket.isPaused()) {
+        socket.pause();
+        socket.once('drain', () => socket.resume());
+      }
+    }, builtinOps);
     socket.on('data', chunk => {
       conn.receive(chunk);
-      if (conn.closed) socket.end();
+      if (conn.closed) socket.destroySoon();
     });
     socket.on('close', () => conn.close());
     socket.on('error', () => conn.close());
   });
+  server.on('error', e => console.error('[pappai] socket server error:', e));
 }
 
-export function listenAdminSocket(path: string, ctx: Context): Promise<Server> {
+// Resolves to true when a server already accepts connections on the path.
+function isListening(path: string): Promise<boolean> {
+  return new Promise(resolve => {
+    const probe = connect(path);
+    probe.once('connect', () => { probe.destroy(); resolve(true); });
+    probe.once('error', () => resolve(false));
+  });
+}
+
+export async function listenAdminSocket(path: string, ctx: Context): Promise<Server> {
   const dir = dirname(path);
   mkdirSync(dir, {recursive: true, mode: 0o700});
   chmodSync(dir, 0o700);
+  if (await isListening(path)) throw new Error(`Another controller is already listening on ${path}`);
   rmSync(path, {force: true});
   const server = createServer();
-  serveConnections(server, ctx, {nodeId: '~', owner: true});
-  return new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(path, () => {
       server.off('error', reject);
-      resolve(server);
+      resolve();
     });
   });
+  serveConnections(server, ctx, {nodeId: '~', owner: true});
+  return server;
 }
