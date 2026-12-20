@@ -68,6 +68,47 @@ const migrations: string[] = [
     tmp INTEGER NOT NULL DEFAULT 0,
     ephemeral INTEGER NOT NULL DEFAULT 0
   );`,
+  `CREATE TABLE accounts (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    owner INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE passkeys (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    public_key BLOB NOT NULL,
+    counter INTEGER NOT NULL,
+    transports TEXT,
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER
+  );
+  CREATE TABLE sessions (
+    hash TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    expires INTEGER NOT NULL,
+    idle_until INTEGER NOT NULL,
+    agent TEXT
+  );
+  CREATE TABLE elevations (
+    hash TEXT PRIMARY KEY,
+    session_hash TEXT NOT NULL REFERENCES sessions(hash) ON DELETE CASCADE,
+    idle_until INTEGER NOT NULL
+  );
+  CREATE TABLE email_codes (
+    email TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    account_id TEXT REFERENCES accounts(id) ON DELETE CASCADE,
+    hash TEXT NOT NULL,
+    expires INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (email, purpose)
+  );
+  CREATE TABLE code_requests (email TEXT NOT NULL, at INTEGER NOT NULL);
+  CREATE TABLE challenges (id TEXT PRIMARY KEY, challenge TEXT NOT NULL, purpose TEXT NOT NULL, account_id TEXT, expires INTEGER NOT NULL);`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

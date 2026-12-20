@@ -33,8 +33,9 @@ const code = (c: string) => (e: any) => e.code === c;
 test('create teams and users, rights through + in **', async () => {
   const {owner, open} = world();
   const {id: team} = await owner.call('~/+', '$.new.team', {name: 'Sales', permissions: [{node: './**', methods: true}]});
-  const {id: user} = await owner.call(team + '/+', '$.new.user', {name: 'Ana', account: 'acc-1', permissions: null});
-  assert.equal((await owner.call(user, '$.node.get')).account, 'acc-1');
+  const {id: acc} = await owner.call('~', '$.accounts.create', {email: 'ana@example.test'});
+  const {id: user} = await owner.call(team + '/+', '$.new.user', {name: 'Ana', account: acc, permissions: null});
+  assert.equal((await owner.call(user, '$.node.get')).account, acc);
   const ana = open(user);
   const {id: app} = await ana.call(team + '/+', '$.new.app', {name: 'bot'});
   assert.equal((await ana.call(app, '$.node.get')).parentId, team);

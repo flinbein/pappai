@@ -13,7 +13,8 @@ export type Apps = {
   acceptCallStream?(socket: import('node:stream').Duplex, listener: {nodeId: string}, header: {call?: unknown; channel?: unknown}): boolean;
   call(node: string, method: string, input: unknown, opts: {from: string; lease?: string | null; holder?: string | null; signal?: AbortSignal; stdio?: {stdin?: import('node:stream').Readable; stdout?: import('node:stream').Writable}}): Promise<unknown>;
 };
-export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; streams: StreamHub; cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number; apps?: Apps; leases: LeasesRuntime};
+export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; streams: StreamHub; cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number; apps?: Apps; leases: LeasesRuntime;
+  mail?: (message: {to: string; subject: string; text: string}) => Promise<void>};
 
 export function createContext(db: DatabaseSync, extra: {cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number} = {}): Context {
   const tree = new Tree(db);

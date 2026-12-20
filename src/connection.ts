@@ -5,7 +5,8 @@ import { encode, LineReader, PappaiError, parseMessage, type Id, type Message } 
 // Through a lease, nodeId is the LEASE node: rights are the lessor's narrowed by the lease.
 export type LeaseIdentity = {id: string; lessor: string; holder: string};
 export type ProcessHandle = {onExit(fn: () => void): void};
-export type Identity = {nodeId: string; owner: boolean; lease?: LeaseIdentity; process?: ProcessHandle};
+// account: the signed-in account of a web connection (absent on sockets).
+export type Identity = {nodeId: string; owner: boolean; lease?: LeaseIdentity; process?: ProcessHandle; account?: string};
 // Operations of an app on itself; never through a lease.
 const SELF_OPS = new Set(['fail', 'update', 'secret.set', 'secret.list']);
 export type { Context };

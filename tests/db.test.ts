@@ -10,7 +10,7 @@ const file = () => join(mkdtempSync(join(tmpdir(), 'pappai-db-')), 'pappai.sqlit
 test('a new database has the workspace node', () => {
   const db = openDatabase(file());
   assert.deepEqual(getNode(db, '~'), {id: '~', parentId: null, type: 'workspace', name: 'Workspace', icon: null, description: null, version: 1});
-  assert.equal((db.prepare('PRAGMA user_version').get() as any).user_version, 9);
+  assert.equal((db.prepare('PRAGMA user_version').get() as any).user_version, 10);
   assert.equal((db.prepare('PRAGMA foreign_keys').get() as any).foreign_keys, 1);
   db.close();
 });

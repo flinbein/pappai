@@ -8,6 +8,7 @@ import { computeEnv, validateEnv } from './env.ts';
 import { validateFiles } from './files-format.ts';
 import { contractOf, validateManifest } from './manifest.ts';
 import { listSecrets, setSecret } from './secrets.ts';
+import { accountView, createAccount, deleteAccount, getAccount, requireAccount, revokeAccount, setEmail, setOwner } from './accounts.ts';
 import { filesState } from './files-state.ts';
 import { computeKeys } from './keys.ts';
 import { validateRules } from './rules.ts';
@@ -108,6 +109,20 @@ const byParties = (...roles: ('lessor' | 'holder')[]): Access => (conn, node) =>
 const LEASE_SCHEMA = obj({name: {type: 'string'}, icon: nullableString, description: nullableString, to: {type: 'array', items: id, minItems: 1},
   rpc: {}, files: {}, exec: {}, delegate: {}, expires: {type: ['string', 'null']}, bind: {enum: ['process', 'app']}}, ['name', 'to']);
 
+// $.accounts: only a USER (under its permits) or an owner connection; never an APP, a LEASE or a TEAM.
+const accountsCaller: Access = conn => {
+  if (conn.identity.owner) return 'allow';
+  if (conn.identity.lease || conn.ctx.tree.get(conn.identity.nodeId)?.type !== 'user') return 'deny';
+  return undefined;
+};
+const ownersOnly: Access = conn => conn.identity.owner ? 'allow' : 'deny';
+// An owner account is deleted or revoked only by an owner.
+const ownerProtected: Access = (conn, node, input) => {
+  const a = getAccount(conn.ctx, input.account);
+  if (a?.owner && !conn.identity.owner) return 'deny';
+  return accountsCaller(conn, node, input);
+};
+
 export const SYSTEM_METHODS: Record<string, Method> = {
   '$.node.get': {readOnly: true, types: ALL, schema: obj(), handler: (conn, node) => nodeView(conn, node), access: byParties('lessor', 'holder')},
   '$.node.set': {readOnly: false, types: ALL, schema: obj({name: {type: 'string'}, icon: nullableString, description: nullableString, baseVersion: version}),
@@ -135,7 +150,31 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.node.clone': {readOnly: false, types: ALL, schema: obj(), handler: viaNew},
   '$.new.team': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation(), handler: create('team')},
   '$.new.app': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation(), handler: create('app')},
-  '$.new.user': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation({account: id}, ['account']), handler: create('user')},
+  '$.new.user': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation({account: id}, ['account']),
+    handler: (conn, parent, input) => { requireAccount(conn.ctx, input.account); return create('user')(conn, parent, input); }},
+  '$.accounts.list': {readOnly: true, types: ['workspace'], schema: obj(), access: accountsCaller,
+    handler: conn => ({accounts: (conn.ctx.db.prepare('SELECT id FROM accounts ORDER BY created_at').all() as {id: string}[]).map(r => accountView(conn.ctx, getAccount(conn.ctx, r.id)!))})},
+  '$.accounts.get': {readOnly: true, types: ['workspace'], schema: obj({account: id}, ['account']), access: accountsCaller,
+    handler: (conn, _node, {account}) => accountView(conn.ctx, requireAccount(conn.ctx, account))},
+  '$.accounts.create': {readOnly: false, types: ['workspace'], schema: obj({email: {type: 'string'}, owner: {type: 'boolean'}}, ['email']),
+    access: (conn, node, input) => input.owner && !conn.identity.owner ? 'deny' : accountsCaller(conn, node, input),
+    handler: (conn, _node, {email, owner}) => {
+      const a = createAccount(conn.ctx, email, !!owner, {user: conn.identity.owner ? null : conn.identity.nodeId, account: conn.identity.account ?? null});
+      conn.ctx.bus.emit('~', '$.accounts.changed', {account: a.id});
+      return {id: a.id};
+    }},
+  '$.accounts.delete': {readOnly: false, types: ['workspace'], schema: obj({account: id}, ['account']), access: ownerProtected,
+    handler: (conn, _node, {account}) => {
+      for (const u of deleteAccount(conn.ctx, account)) conn.ctx.bus.emit(u, '$.lifecycle.changed', {status: 'error', reason: 'account deleted'});
+      conn.ctx.bus.emit('~', '$.accounts.changed', {account});
+      return {};
+    }},
+  '$.accounts.revoke': {readOnly: false, types: ['workspace'], schema: obj({account: id}, ['account']), access: ownerProtected,
+    handler: (conn, _node, {account}) => { revokeAccount(conn.ctx, account); conn.ctx.bus.emit('~', '$.accounts.changed', {account}); return {}; }},
+  '$.accounts.setEmail': {readOnly: false, types: ['workspace'], schema: obj({account: id, email: {type: 'string'}}, ['account', 'email']), access: ownersOnly,
+    handler: (conn, _node, {account, email}) => { setEmail(conn.ctx, account, email); conn.ctx.bus.emit('~', '$.accounts.changed', {account}); return {}; }},
+  '$.accounts.setOwner': {readOnly: false, types: ['workspace'], schema: obj({account: id, owner: {type: 'boolean'}}, ['account', 'owner']), access: ownersOnly,
+    handler: (conn, _node, {account, owner}) => { setOwner(conn.ctx, account, owner); conn.ctx.bus.emit('~', '$.accounts.changed', {account}); return {}; }},
   '$.new.lease': {readOnly: false, types: ['app', 'user'], plus: true, schema: LEASE_SCHEMA,
     // The lessor itself may lend; a connection through a lease never creates one.
     access: (conn, lessor) => conn.identity.lease ? 'deny' : conn.identity.nodeId === lessor && !conn.identity.owner ? 'allow' : undefined,
