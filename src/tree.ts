@@ -163,12 +163,17 @@ export class Tree {
       if (name !== undefined) checkName(name);
       const mapping = new Map<string, string>();
       const insert = this.db.prepare('INSERT INTO nodes (id, parent_id, type, name, icon, description, permissions, account, files, env, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      // Limits and an APP's manifest come along (a cloned APP is stopped, never running); secrets stay with the source.
+      const settings = this.db.prepare('SELECT limits, manifest, contract FROM nodes WHERE id = ?');
+      const copySettings = this.db.prepare('UPDATE nodes SET limits = ?, manifest = ?, manifest_version = CASE WHEN ? IS NULL THEN 0 ELSE 1 END, contract = ? WHERE id = ?');
       const copy = (src: string, dest: string, rename?: string) => {
         const n = snap.nodes.get(src)!;
         if (n.type === 'lease') return;
         const nid = randomUUID();
         mapping.set(src, nid);
         insert.run(nid, dest, n.type, rename ?? n.name, n.icon, n.description, JSON.stringify(n.permissions), n.account, JSON.stringify(n.files), JSON.stringify(n.env), Date.now());
+        const st = settings.get(src) as {limits: string; manifest: string | null; contract: string};
+        copySettings.run(st.limits, st.manifest, st.manifest, st.contract, nid);
         for (const c of snap.children.get(src) ?? []) copy(c, nid);
       };
       copy(id, parentId, name);
