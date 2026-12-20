@@ -10,6 +10,7 @@
     "start": "node src/server.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --enable-experimental-regexp-engine-on-excessive-backtracks --test tests/*.test.ts",
+    "test:browser": "node tests/browser-e2e.mjs",
     "test:linux": "docker build -t pappai-test -f Dockerfile.test . && docker run --rm --cap-add SYS_ADMIN --security-opt seccomp=unconfined --cgroupns=private pappai-test"
   },
   "dependencies": {
