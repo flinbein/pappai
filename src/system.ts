@@ -33,7 +33,8 @@ const invalid = (message: string) => new PappaiError('pappai.invalid_input', mes
 const ALL: NodeType[] = ['workspace', 'team', 'user', 'app', 'lease'];
 const SETTABLE: NodeType[] = ['team', 'user', 'app'];
 const FILE_NODES: NodeType[] = ['workspace', 'team', 'user', 'app'];
-const LIMIT_NODES: NodeType[] = ['workspace', 'team', 'user', 'app', 'lease'];
+// The workspace takes its defaults from the service configuration (spec 8.7, 14).
+const LIMIT_NODES: NodeType[] = ['team', 'user', 'app', 'lease'];
 const SIZE = {type: 'string', pattern: '^[0-9]+(KiB|MiB|GiB|TiB)$'};
 const LIMITS = obj({memory: SIZE, cpu: {type: 'number', exclusiveMinimum: 0}, processes: {type: 'integer', minimum: 1}, tmp: SIZE});
 
@@ -141,7 +142,9 @@ export const SYSTEM_METHODS: Record<string, Method> = {
       for (let i = 0; i < subtree.length; i++) subtree.push(...(before.children.get(subtree[i]) ?? []));
       for (const id of subtree) if (before.nodes.get(id)?.type === 'app') { try { conn.ctx.apps?.stop(id); } catch { /* not configured */ } }
       const leases = conn.ctx.leases.inSubtree(subtree);
+      const chain = [...conn.ctx.tree.ancestors(node).reverse(), node];
       const removed = conn.ctx.tree.remove(node);
+      conn.ctx.cgroups?.remove(chain);
       conn.ctx.leases.removed(leases, node, conn.identity.owner ? '~' : conn.identity.nodeId);
       for (const r of removed) conn.ctx.bus.emit(r, '$.node.deleted', {}, before);
       const gone = new Set(removed);
@@ -297,6 +300,7 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.limits.set': {readOnly: false, types: LIMIT_NODES, schema: obj({limits: LIMITS, baseVersion: version}, ['limits']),
     handler: (conn, node, {limits, baseVersion}) => {
       const v = conn.ctx.tree.setLimits(node, limits, baseVersion);
+      conn.ctx.cgroups?.applyIfPresent([...conn.ctx.tree.ancestors(node).reverse(), node], limits);
       conn.ctx.bus.emit(node, '$.limits.changed', {});
       return {version: v};
     }},

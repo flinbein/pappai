@@ -1,7 +1,7 @@
 // cgroup v2 groups that mirror the node tree: /sys/fs/cgroup/pappai/<node chain>. A node's limits apply to the node
 // and everything below it; its own processes run in the leaf "procs" (cgroup v2 forbids processes in inner groups).
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export type Limits = {memory?: string; cpu?: number; processes?: number; tmp?: string};
@@ -91,6 +91,23 @@ export class Cgroups {
     try { writeFileSync(join(dir, 'memory.swap.max'), limits.memory ? '0' : 'max'); } catch { /* no swap accounting */ }
     writeFileSync(join(dir, 'cpu.max'), limits.cpu ? cpuMax(limits.cpu) : 'max 100000');
     writeFileSync(join(dir, 'pids.max'), limits.processes ? String(limits.processes) : 'max');
+  }
+
+  // Live changes: a node's group gets new limits at once when it exists; otherwise the next launch creates it.
+  applyIfPresent(chain: string[], limits: Limits): void {
+    if (existsSync(this.pathFor(chain))) this.apply(chain, limits);
+  }
+
+  // Removes the group of a deleted node and everything below it, leaf first. A group that still holds processes stays;
+  // the launch that ends last removes it then.
+  remove(chain: string[]): void {
+    const walk = (dir: string) => {
+      let entries;
+      try { entries = readdirSync(dir, {withFileTypes: true}); } catch { return; }
+      for (const e of entries) if (e.isDirectory()) walk(join(dir, e.name));
+      try { rmdirSync(dir); } catch { /* processes still inside */ }
+    };
+    walk(this.pathFor(chain));
   }
 
   usage(chain: string[]): {memory: number; pids: number; cpuUsec: number} | null {
