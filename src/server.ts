@@ -1,5 +1,5 @@
 // Controller entry point: node src/server.ts [--config PATH] [--admin-socket PATH]
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { listenAdminSocket } from './admin-socket.ts';
@@ -27,6 +27,7 @@ async function main() {
     throw e;
   }
   const {config, warnings} = loaded;
+  if (!existsSync(join(config.paths.web, 'index.html'))) warnings.push(`The panel is not installed: ${config.paths.web}/index.html is missing.`);
   for (const w of warnings) process.stderr.write(`warning: ${w}\n`);
   mkdirSync(config.paths.data, {recursive: true});
   const db = openDatabase(join(config.paths.data, 'pappai.sqlite'));

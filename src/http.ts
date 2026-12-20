@@ -9,6 +9,7 @@ import type { Context } from './context.ts';
 import { PappaiError } from './protocol.ts';
 import { fileStatus, getFile, getZip, putFile } from './http-files.ts';
 import { proxyApp } from './app-http.ts';
+import { DEFAULT_WEB_ROOT, serveWeb } from './web-static.ts';
 import { authorizationServerMetadata, authorize, consent, mcpEndpoint, protectedResourceMetadata, register, requestInfo, tokenEndpoint } from './oauth.ts';
 
 const MAX_BODY = 64 * 1024;
@@ -107,6 +108,7 @@ export function webIdentity(ctx: Context, req: IncomingMessage) {
 const RAW = new Set<Route>([getFile, putFile, getZip, register, tokenEndpoint, consent, mcpEndpoint, authorize, requestInfo, authorizationServerMetadata, protectedResourceMetadata]);
 const ORIGIN_POLICY = new Map<Route, 'any' | 'ownOrNone'>([[register, 'any'], [tokenEndpoint, 'any'], [mcpEndpoint, 'ownOrNone']]);
 const RAW_PATHS = ['/api/files'];
+const CONTROLLER_PREFIXES = ['/api/', '/oauth/', '/.well-known/', '/apps/'];
 export const ROUTES: Record<string, Route> = {...AUTH_ROUTES, 'GET /api/files/*': getFile, 'PUT /api/files/*': putFile, 'GET /api/files-zip': getZip,
   'GET /.well-known/oauth-authorization-server': authorizationServerMetadata, 'GET /.well-known/oauth-protected-resource': protectedResourceMetadata,
   'POST /oauth/register': register, 'GET /oauth/authorize': authorize, 'POST /oauth/token': tokenEndpoint,
@@ -118,6 +120,8 @@ export function createHttpServer(ctx: Context, routes: Record<string, Route> = R
       const path = new URL(req.url ?? '/', 'http://x').pathname;
       // Public HTTP of applications.
       if (path.startsWith('/apps/')) { await proxyApp(ctx, req, res); return; }
+      // Everything outside the controller's own prefixes is the panel.
+      if (!CONTROLLER_PREFIXES.some(p => path === p.slice(0, -1) || path.startsWith(p))) { await serveWeb(ctx.config?.paths?.web ?? DEFAULT_WEB_ROOT, req, res); return; }
       // Exact routes first, then prefix routes ("GET /api/files/*"); a raw route reads the body itself.
       const route = routes[`${req.method} ${path}`] ?? Object.entries(routes).find(([k]) => k.endsWith('/*') && `${req.method} ${path}`.startsWith(k.slice(0, -1)))?.[1];
       if (!route) throw new HttpError(404, 'Not found');

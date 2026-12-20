@@ -5,7 +5,7 @@ import { Ajv } from 'ajv';
 export type Config = {
   origin: string;
   listen: {host: string; port: number};
-  paths: {data: string; sockets: string; tmp: string; web?: string};
+  paths: {data: string; sockets: string; tmp: string; web: string};
   smtp?: {host: string; port?: number; tls?: 'tls' | 'starttls'; user: string; password: string; from: string};
   limits?: {memory?: string; cpu?: number; processes?: number; tmp?: string};
 };
@@ -31,7 +31,7 @@ const schema = {
         data: {type: 'string', pattern: '^/', default: '/var/lib/pappai'},
         sockets: {type: 'string', pattern: '^/', default: '/run/pappai-sockets'},
         tmp: {type: 'string', pattern: '^/', default: '/var/lib/pappai/tmp'},
-        web: {type: 'string', pattern: '^/'},
+        web: {type: 'string', pattern: '^/', default: '/run/pappai/web'},
       },
     },
     smtp: {
