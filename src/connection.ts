@@ -8,7 +8,8 @@ export type Op = (params: unknown, conn: Connection) => unknown | Promise<unknow
 
 export class Connection {
   readonly ctx: Context;
-  readonly identity: Identity;
+  #identity: Identity;
+  #switched = false;
   #write: (line: string) => void;
   #ops: Map<string, Op>;
   #reader: LineReader;
@@ -16,13 +17,21 @@ export class Connection {
 
   constructor(ctx: Context, identity: Identity, write: (line: string) => void, ops: Map<string, Op> = new Map()) {
     this.ctx = ctx;
-    this.identity = identity;
+    this.#identity = identity;
     this.#write = write;
     this.#ops = ops;
     this.#reader = new LineReader(line => this.#onLine(line));
   }
 
   get closed() { return this.#closed; }
+  get identity(): Identity { return this.#identity; }
+
+  // The owner may switch a connection to another identity once; the new identity has no owner rights.
+  become(nodeId: string): void {
+    if (!this.#identity.owner || this.#switched) throw new PappaiError('pappai.permission_denied', 'Only an owner connection can switch its identity, once');
+    this.#identity = {nodeId, owner: false};
+    this.#switched = true;
+  }
 
   receive(chunk: Buffer): void {
     if (this.#closed) return;

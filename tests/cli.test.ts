@@ -54,3 +54,12 @@ test('no connection exits 1', {skip}, async () => {
   assert.equal(r.status, 1);
   assert.match(r.stderr, /no connection to pappai/);
 });
+
+test('--as, help and checkPermissions', {skip}, () => withSocket(async path => {
+  const r = await cli(['--socket', path, 'call', '~/+', '$.new.team', '{"name":"T"}']);
+  const team = JSON.parse(r.stdout).id;
+  assert.equal(JSON.parse((await cli(['--socket', path, '--as', team, 'me'])).stdout).id, team);
+  assert.ok('$.members.add' in JSON.parse((await cli(['--socket', path, 'help', team])).stdout).methods);
+  const check = await cli(['--socket', path, '--as', team, 'checkPermissions', '{"action":{"type":"network"}}']);
+  assert.deepEqual(JSON.parse(check.stdout), {allowed: false});
+}));

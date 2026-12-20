@@ -1,9 +1,11 @@
 // Built-in operations of a pappai connection.
 import type { Op } from './connection.ts';
-import { getNode, listNodes } from './db.ts';
+import { getNode } from './db.ts';
 import { validateSubscriptions } from './events.ts';
 import { PappaiError } from './protocol.ts';
-import { callSystem } from './system.ts';
+import { authorize } from './authorize.ts';
+import type { Action } from './rules.ts';
+import { callSystem, isReadOnly, SYSTEM_METHODS } from './system.ts';
 
 const object = (params: unknown): Record<string, unknown> => {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) throw new PappaiError('pappai.invalid_input', 'Parameters must be an object');
@@ -16,9 +18,70 @@ const me: Op = (_params, conn) => {
   return {id: node.id, type: node.type, name: node.name};
 };
 
-const discover: Op = (_params, conn) => ({
-  nodes: listNodes(conn.ctx.db).map(({id, parentId, type, name, icon}) => ({id, parentId, type, name, icon})),
-});
+const isOwnerAction = (conn: Parameters<Op>[1]) => conn.identity.owner;
+
+const discover: Op = (params, conn) => {
+  const {node: root = '~', description} = object(params);
+  if (typeof root !== 'string') throw new PappaiError('pappai.invalid_input', 'node must be a string');
+  const snap = conn.ctx.tree.snapshot();
+  if (!snap.nodes.has(root)) throw new PappaiError('pappai.not_found', `No node ${root}`);
+  const inTree: string[] = [root];
+  for (let i = 0; i < inTree.length; i++) inTree.push(...(snap.children.get(inTree[i]) ?? []));
+  const visible = new Set<string>();
+  for (const id of inTree) {
+    if (!isOwnerAction(conn) && authorize(snap, conn.identity.nodeId, {type: 'discover', node: id}, {isReadOnly}) !== 'allowed') continue;
+    for (let p: string | null = id; p && !visible.has(p); p = snap.nodes.get(p)?.parentId ?? null) visible.add(p);
+  }
+  const nodes = [...snap.nodes.values()].filter(n => visible.has(n.id)).map(n => ({
+    id: n.id, parentId: n.parentId, type: n.type, name: n.name, icon: n.icon, ...(description ? {description: n.description} : {}),
+  }));
+  return {nodes};
+};
+
+const help: Op = (params, conn) => {
+  const {node} = object(params);
+  if (typeof node !== 'string') throw new PappaiError('pappai.invalid_input', 'help requires a node');
+  const virtual = node.endsWith('/+');
+  const base = conn.ctx.tree.get(virtual ? node.slice(0, -2) : node);
+  const denied = () => new PappaiError('pappai.permission_denied', `Not allowed to describe ${node}`);
+  if (!base) throw denied();
+  if (!isOwnerAction(conn) && authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'help', node}, {isReadOnly}) !== 'allowed') throw denied();
+  const methods: Record<string, {readOnly: boolean; schema: object}> = {};
+  for (const [name, m] of Object.entries(SYSTEM_METHODS)) {
+    if (!!m.plus === virtual && m.types.includes(base.type)) methods[name] = {readOnly: m.readOnly, schema: m.schema};
+  }
+  return {node: {id: node, type: base.type, name: base.name}, methods, features: {}};
+};
+
+const ACTION_TYPES = new Set(['call', 'event', 'discover', 'help', 'checkPermissions', 'membership', 'lease', 'network', 'http']);
+
+const checkPermissions: Op = (params, conn) => {
+  const {action, mode = 'exact', as} = object(params);
+  const a = action as Action;
+  if (typeof a !== 'object' || a === null || !ACTION_TYPES.has((a as any).type)) throw new PappaiError('pappai.invalid_input', 'Unknown action type');
+  if (a.type !== 'network' && a.type !== 'http' && typeof (a as any).node !== 'string') throw new PappaiError('pappai.invalid_input', 'The action needs a node');
+  if ((a.type === 'call' && typeof a.method !== 'string') || (a.type === 'event' && typeof a.event !== 'string')) throw new PappaiError('pappai.invalid_input', 'The action needs a name');
+  if (mode !== 'exact' && mode !== 'withoutData') throw new PappaiError('pappai.invalid_input', 'mode is exact or withoutData');
+  const snap = conn.ctx.tree.snapshot();
+  let subject = conn.identity.nodeId, owner = conn.identity.owner;
+  if (as !== undefined && as !== subject) {
+    const denied = new PappaiError('pappai.permission_denied', 'Not allowed to check permissions of this node');
+    if (typeof as !== 'string' || !snap.nodes.has(as)) throw denied;
+    if (!owner && authorize(snap, subject, {type: 'checkPermissions', node: as}, {isReadOnly}) !== 'allowed') throw denied;
+    subject = as;
+    owner = false;
+  }
+  const decision = authorize(snap, subject, a, {owner, withoutData: mode === 'withoutData', isReadOnly});
+  return mode === 'exact' ? {allowed: decision === 'allowed'} : {decision};
+};
+
+const as: Op = (params, conn) => {
+  const {node} = object(params);
+  if (!conn.identity.owner) throw new PappaiError('pappai.permission_denied', 'Only an owner connection can switch its identity, once');
+  if (typeof node !== 'string' || !conn.ctx.tree.get(node)) throw new PappaiError('pappai.not_found', `No node ${node}`);
+  conn.become(node);
+  return me({}, conn);
+};
 
 const call: Op = (params, conn) => {
   const {node, method, input} = object(params);
@@ -39,4 +102,4 @@ const subscriptions: Record<string, Op> = {
   'subscriptions.get': (_params, conn) => ({subscriptions: conn.ctx.bus.get(conn)}),
 };
 
-export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['call', call], ...Object.entries(subscriptions)]);
+export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ...Object.entries(subscriptions)]);

@@ -5,9 +5,11 @@ import os
 import socket
 import sys
 
-USAGE = """Usage: pappai [--socket PATH] COMMAND
+USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai me
-  pappai discover
+  pappai discover [--description]
+  pappai help NODE
+  pappai checkPermissions JSON|@FILE
   pappai call NODE METHOD [JSON|@FILE]"""
 
 SOCKETS = ('/run/pappai/rpc.sock', '/run/pappai-admin/rpc.sock')
@@ -40,10 +42,25 @@ def build_request(args):
     if op in ('-h', '--help'):
         print(USAGE)
         sys.exit(0)
-    if op in ('me', 'discover'):
+    if op == 'me':
         if rest:
-            usage(f'{op} takes no arguments')
+            usage('me takes no arguments')
         return op, {}
+    if op == 'discover':
+        if rest not in ([], ['--description']):
+            usage('discover takes only --description')
+        return op, {'description': True} if rest else {}
+    if op == 'help':
+        if len(rest) != 1:
+            usage('help requires NODE')
+        return op, {'node': rest[0]}
+    if op == 'checkPermissions':
+        if len(rest) != 1:
+            usage('checkPermissions requires JSON')
+        params = parse_json(rest[0])
+        if not isinstance(params, dict):
+            usage('checkPermissions input must be an object')
+        return op, params
     if op == 'call':
         if len(rest) not in (2, 3):
             usage('call requires NODE METHOD [JSON]')
@@ -63,9 +80,12 @@ def choose_socket(explicit):
 
 def main(argv):
     explicit = None
+    identity = None
     while argv and argv[0].startswith('--'):
         if argv[0] == '--socket' and len(argv) > 1:
             explicit, argv = argv[1], argv[2:]
+        elif argv[0] == '--as' and len(argv) > 1:
+            identity, argv = argv[1], argv[2:]
         elif argv[0] in ('-h', '--help'):
             break
         else:
@@ -79,7 +99,11 @@ def main(argv):
         sys.stderr.write('error: no connection to pappai\n')
         return 1
     with conn:
-        conn.sendall((json.dumps({'id': 1, 'method': method, 'params': params}) + '\n').encode())
+        requests = []
+        if identity is not None:
+            requests.append({'id': 0, 'method': 'as', 'params': {'node': identity}})
+        requests.append({'id': 1, 'method': method, 'params': params})
+        conn.sendall(''.join(json.dumps(r) + '\n' for r in requests).encode())
         buf = b''
         while True:
             chunk = conn.recv(65536)
@@ -90,6 +114,9 @@ def main(argv):
             while b'\n' in buf:
                 line, buf = buf.split(b'\n', 1)
                 message = json.loads(line)
+                if message.get('id') == 0 and 'error' in message:
+                    sys.stderr.write(json.dumps(message['error'], ensure_ascii=False) + '\n')
+                    return 1
                 if message.get('id') != 1:
                     continue
                 if 'error' in message:
