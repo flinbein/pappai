@@ -1,0 +1,87 @@
+// cgroup v2 groups that mirror the node tree: /sys/fs/cgroup/pappai/<node chain>. A node's limits apply to the node
+// and everything below it; its own processes run in the leaf "procs" (cgroup v2 forbids processes in inner groups).
+import { spawnSync } from 'node:child_process';
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export type Limits = {memory?: string; cpu?: number; processes?: number; tmp?: string};
+
+const UNITS: Record<string, number> = {KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4};
+export function parseSize(value: string): number {
+  const m = /^([0-9]+)(KiB|MiB|GiB|TiB)$/.exec(value);
+  if (!m) throw new Error(`Invalid size: ${value}`);
+  return Number(m[1]) * UNITS[m[2]];
+}
+export const cpuMax = (cpu: number) => `${Math.round(cpu * 100000)} 100000`;
+const CONTROLLERS = '+memory +cpu +pids';
+
+export class Cgroups {
+  readonly root: string;
+  private constructor(root: string) { this.root = root; }
+
+  static init(root = '/sys/fs/cgroup'): Cgroups | null {
+    try {
+      if (process.platform !== 'linux' || !existsSync(join(root, 'cgroup.controllers'))) throw new Error('cgroup v2 is not mounted');
+      try { accessSync(join(root, 'cgroup.subtree_control'), constants.W_OK); writeFileSync(join(root, 'cgroup.subtree_control'), CONTROLLERS); } catch {
+        spawnSync('mount', ['-o', 'remount,rw', root]);
+      }
+      const init = join(root, 'pappai-init');
+      mkdirSync(init, {recursive: true});
+      for (const pid of readFileSync(join(root, 'cgroup.procs'), 'utf8').split('\n').filter(Boolean)) {
+        try { writeFileSync(join(init, 'cgroup.procs'), pid); } catch { /* kernel threads and exited processes */ }
+      }
+      writeFileSync(join(root, 'cgroup.subtree_control'), CONTROLLERS);
+      const base = join(root, 'pappai');
+      mkdirSync(base, {recursive: true});
+      writeFileSync(join(base, 'cgroup.subtree_control'), CONTROLLERS);
+      return new Cgroups(root);
+    } catch (e: any) {
+      console.warn(`[pappai] resource limits are disabled: ${e.message}`);
+      return null;
+    }
+  }
+
+  pathFor(chain: string[]): string {
+    return join(this.root, 'pappai', ...chain.map(id => id === '~' ? 'workspace' : id));
+  }
+
+  procPath(chain: string[]): string {
+    this.#ensure(chain);
+    const leaf = join(this.pathFor(chain), 'procs');
+    mkdirSync(leaf, {recursive: true});
+    return leaf;
+  }
+
+  #ensure(chain: string[]) {
+    for (let i = 1; i <= chain.length; i++) {
+      const dir = this.pathFor(chain.slice(0, i));
+      mkdirSync(dir, {recursive: true});
+      writeFileSync(join(dir, 'cgroup.subtree_control'), CONTROLLERS);
+    }
+  }
+
+  apply(chain: string[], limits: Limits): void {
+    this.#ensure(chain);
+    const dir = this.pathFor(chain);
+    writeFileSync(join(dir, 'memory.max'), limits.memory ? String(parseSize(limits.memory)) : 'max');
+    // Without this a process over its limit swaps instead of being killed.
+    try { writeFileSync(join(dir, 'memory.swap.max'), limits.memory ? '0' : 'max'); } catch { /* no swap accounting */ }
+    writeFileSync(join(dir, 'cpu.max'), limits.cpu ? cpuMax(limits.cpu) : 'max 100000');
+    writeFileSync(join(dir, 'pids.max'), limits.processes ? String(limits.processes) : 'max');
+  }
+
+  usage(chain: string[]): {memory: number; pids: number; cpuUsec: number} | null {
+    const dir = this.pathFor(chain);
+    if (!existsSync(dir)) return null;
+    const read = (f: string) => readFileSync(join(dir, f), 'utf8');
+    const cpu = /usage_usec (\d+)/.exec(read('cpu.stat'));
+    return {memory: Number(read('memory.current')), pids: Number(read('pids.current')), cpuUsec: cpu ? Number(cpu[1]) : 0};
+  }
+
+  oomKills(chain: string[]): number {
+    try {
+      const m = /oom_kill (\d+)/.exec(readFileSync(join(this.pathFor(chain), 'memory.events'), 'utf8'));
+      return m ? Number(m[1]) : 0;
+    } catch { return 0; }
+  }
+}

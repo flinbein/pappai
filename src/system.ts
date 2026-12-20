@@ -25,6 +25,9 @@ const invalid = (message: string) => new PappaiError('pappai.invalid_input', mes
 const ALL: NodeType[] = ['workspace', 'team', 'user', 'app', 'lease'];
 const SETTABLE: NodeType[] = ['team', 'user', 'app'];
 const FILE_NODES: NodeType[] = ['workspace', 'team', 'user', 'app'];
+const LIMIT_NODES: NodeType[] = ['workspace', 'team', 'user', 'app', 'lease'];
+const SIZE = {type: 'string', pattern: '^[0-9]+(KiB|MiB|GiB|TiB)$'};
+const LIMITS = obj({memory: SIZE, cpu: {type: 'number', exclusiveMinimum: 0}, processes: {type: 'integer', minimum: 1}, tmp: SIZE});
 
 // Active memberships of every node, for change notifications.
 function allMemberships(conn: Connection): Map<string, Set<string>> {
@@ -143,6 +146,15 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     })},
   '$.files.state': {readOnly: true, types: FILE_NODES, schema: obj(),
     handler: (conn, node) => { const snap = conn.ctx.tree.snapshot(); return filesState(snap, computeKeys(snap), node); }},
+  '$.limits.get': {readOnly: true, types: LIMIT_NODES, schema: obj(), handler: (conn, node) => conn.ctx.tree.limits(node)},
+  '$.limits.set': {readOnly: false, types: LIMIT_NODES, schema: obj({limits: LIMITS, baseVersion: version}, ['limits']),
+    handler: (conn, node, {limits, baseVersion}) => {
+      const v = conn.ctx.tree.setLimits(node, limits, baseVersion);
+      conn.ctx.bus.emit(node, '$.limits.changed', {});
+      return {version: v};
+    }},
+  '$.limits.state': {readOnly: true, types: LIMIT_NODES, schema: obj(),
+    handler: (conn, node) => ({...conn.ctx.tree.limits(node), usage: conn.ctx.cgroups?.usage([...conn.ctx.tree.ancestors(node).reverse(), node]) ?? null})},
   '$.members.get': {readOnly: true, types: ['team'], schema: obj(), handler: (conn, node) => conn.ctx.tree.members(node)},
   '$.members.add': {readOnly: false, types: ['team'], schema: obj({node: id}, ['node']),
     handler: (conn, group, {node}) => setMembers(conn, group, [...conn.ctx.tree.members(group).members, node])},

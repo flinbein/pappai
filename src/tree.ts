@@ -205,6 +205,21 @@ export class Tree {
     });
   }
 
+  limits(id: string): {limits: Record<string, unknown>; version: number} {
+    const r = this.db.prepare('SELECT limits, limits_version FROM nodes WHERE id = ?').get(id) as any;
+    if (!r) throw notFound(id);
+    return {limits: JSON.parse(r.limits), version: r.limits_version};
+  }
+
+  setLimits(id: string, limits: Record<string, unknown>, baseVersion?: number): number {
+    return this.#tx(() => {
+      const {version} = this.limits(id);
+      if (baseVersion !== undefined && baseVersion !== version) throw conflict();
+      this.db.prepare('UPDATE nodes SET limits = ?, limits_version = limits_version + 1 WHERE id = ?').run(JSON.stringify(limits), id);
+      return version + 1;
+    });
+  }
+
   members(id: string): {members: string[]; version: number} {
     const r = this.db.prepare('SELECT members_version FROM nodes WHERE id = ?').get(id) as any;
     if (!r) throw notFound(id);

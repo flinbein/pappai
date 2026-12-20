@@ -31,6 +31,8 @@ const migrations: string[] = [
   `ALTER TABLE nodes ADD COLUMN files TEXT NOT NULL DEFAULT '{"open":[]}';
   ALTER TABLE nodes ADD COLUMN files_version INTEGER NOT NULL DEFAULT 1;
   UPDATE nodes SET files = '{"open":[],"keys":{"workspace":{"path":"/workspace","access":"RW"}}}' WHERE id = '~';`,
+  `ALTER TABLE nodes ADD COLUMN limits TEXT NOT NULL DEFAULT '{}';
+  ALTER TABLE nodes ADD COLUMN limits_version INTEGER NOT NULL DEFAULT 1;`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

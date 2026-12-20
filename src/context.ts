@@ -1,11 +1,13 @@
 // Controller-wide state shared by connections.
 import type { DatabaseSync } from 'node:sqlite';
+import type { Cgroups } from './cgroups.ts';
+import type { Config } from './config.ts';
 import { EventBus } from './events.ts';
 import { Tree } from './tree.ts';
 
-export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus};
+export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; cgroups?: Cgroups | null; config?: Config};
 
-export function createContext(db: DatabaseSync): Context {
+export function createContext(db: DatabaseSync, extra: {cgroups?: Cgroups | null; config?: Config} = {}): Context {
   const tree = new Tree(db);
-  return {db, tree, bus: new EventBus(tree)};
+  return {db, tree, bus: new EventBus(tree), ...extra};
 }
