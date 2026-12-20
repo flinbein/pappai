@@ -1,0 +1,7 @@
+FROM node:24-alpine
+RUN apk add --no-cache bubblewrap python3
+WORKDIR /opt/pappai
+COPY package*.json ./
+RUN npm ci --ignore-scripts
+COPY . .
+CMD ["npm", "test"]
