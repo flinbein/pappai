@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { Cgroups, cpuMax, parseSize } from '../src/cgroups.ts';
+import { Cgroups, cpuMax, parseSize, remountArgs } from '../src/cgroups.ts';
 import { Connection } from '../src/connection.ts';
 import { createContext } from '../src/context.ts';
 import { openDatabase } from '../src/db.ts';
@@ -52,4 +52,8 @@ test('a node group kills a process over its memory limit', {skip: !cgroup}, () =
   assert.ok(groups.oomKills(chain) > before);
   const p = spawnSync('sh', ['-c', `echo $$ > ${path}/cgroup.procs; for i in $(seq 1 40); do sleep 1 & done 2>&1; wait`], {encoding: 'utf8'});
   assert.match(p.stdout + p.stderr, /fork|Resource temporarily unavailable/);
+});
+
+test('remounting the cgroup root read-write names the source, as busybox mount requires', () => {
+  assert.deepEqual(remountArgs('/sys/fs/cgroup'), ['-o', 'remount,rw', 'cgroup', '/sys/fs/cgroup']);
 });

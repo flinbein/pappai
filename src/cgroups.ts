@@ -12,6 +12,9 @@ export function parseSize(value: string): number {
   if (!m) throw new Error(`Invalid size: ${value}`);
   return Number(m[1]) * UNITS[m[2]];
 }
+// busybox mount (the Alpine image) finds a remount target only when the source is given too.
+export const remountArgs = (root: string) => ['-o', 'remount,rw', 'cgroup', root];
+
 export const cpuMax = (cpu: number) => `${Math.round(cpu * 100000)} 100000`;
 const CONTROLLERS = '+memory +cpu +pids';
 
@@ -25,7 +28,8 @@ export class Cgroups {
     try {
       if (process.platform !== 'linux' || !existsSync(join(root, 'cgroup.controllers'))) throw new Error('cgroup v2 is not mounted');
       try { accessSync(join(root, 'cgroup.subtree_control'), constants.W_OK); writeFileSync(join(root, 'cgroup.subtree_control'), CONTROLLERS); } catch {
-        spawnSync('mount', ['-o', 'remount,rw', root]);
+        const r = spawnSync('mount', remountArgs(root), {encoding: 'utf8'});
+        if (r.status !== 0) throw new Error(`cannot remount ${root} read-write: ${(r.stderr || r.error?.message || '').trim()}`);
       }
       const init = join(root, 'pappai-init');
       mkdirSync(init, {recursive: true});
