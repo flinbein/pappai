@@ -16,6 +16,13 @@ const idOf = (k: KeyId) => `${k.origin}\u0000${k.key}`;
 const maxMode = (a: Mode, b: Mode): Mode => rank[a] >= rank[b] ? a : b;
 const noReadOnly = () => false;
 
+const highest = (grants: Grant[]): Mode | null => grants.length ? grants.map(g => g.mode).reduce(maxMode) : null;
+// The mode a node passes its own key on with: the declared access, capped by the source or by what the grants allow.
+export function effectiveMode(access: Mode, key: OwnKey): Mode {
+  const cap = key.sourceMode ?? highest(key.grants);
+  return cap && rank[cap] < rank[access] ? cap : access;
+}
+
 function resolveOrigin(snap: Snapshot, node: string, origin: string): string | null {
   if (origin === '.') return node;
   if (origin === '..') return snap.nodes.get(node)?.parentId ?? null;
@@ -24,14 +31,14 @@ function resolveOrigin(snap: Snapshot, node: string, origin: string): string | n
 
 // Own keys of a node, given the keys it received.
 function ownKeys(snap: Snapshot, node: string, received: Receipt[]): Record<string, OwnKey> {
-  const defs = snap.nodes.get(node)!.files.keys ?? {};
+  const defs: Record<string, KeyDef> = Object.assign(Object.create(null), snap.nodes.get(node)!.files.keys ?? {});
   const isWorkspace = snap.nodes.get(node)!.type === 'workspace';
   const m = normalizeGrants(received.flatMap(r => cap(r.grants, r.mode)));
-  const out: Record<string, OwnKey> = {};
+  const out: Record<string, OwnKey> = Object.create(null);
   const visiting = new Set<string>();
   const build = (name: string): OwnKey => {
-    if (out[name]) return out[name];
-    const def: KeyDef | undefined = defs[name];
+    if (Object.hasOwn(out, name)) return out[name];
+    const def: KeyDef | undefined = Object.hasOwn(defs, name) ? defs[name] : undefined;
     if (!def) return {root: null, grants: [], sourceMode: null, error: 'source_missing'};
     if (visiting.has(name)) return {root: null, grants: [], sourceMode: null, error: 'cycle'};
     visiting.add(name);
@@ -47,7 +54,7 @@ function ownKeys(snap: Snapshot, node: string, received: Receipt[]): Record<stri
       if (origin === node) {
         const inner = build(def.key!);
         if (inner.error === 'cycle') { visiting.delete(name); return out[name] = {root: null, grants: [], sourceMode: null, error: 'cycle'}; }
-        if (!inner.error && inner.root !== null) source = {root: inner.root, grants: inner.grants, mode: defs[def.key!].access};
+        if (!inner.error && inner.root !== null) source = {root: inner.root, grants: inner.grants, mode: effectiveMode(defs[def.key!].access, inner)};
       } else if (origin) {
         const receipts = received.filter(r => r.origin === origin && r.key === def.key);
         if (receipts.length) source = {
@@ -67,41 +74,66 @@ function ownKeys(snap: Snapshot, node: string, received: Receipt[]): Record<stri
   return out;
 }
 
+function computeNode(snap: Snapshot, node: string, givers: string[], state: Map<string, NodeKeys>): NodeKeys {
+  const n = snap.nodes.get(node)!;
+  const received: Receipt[] = givers.flatMap(via => (state.get(via)?.opened ?? []).map(o => ({origin: o.origin, key: o.key, via, mode: o.mode, root: o.root, grants: o.grants})));
+  const own = ownKeys(snap, node, received);
+  const opened = new Map<string, Opened>();
+  for (const name of Object.keys(own)) {
+    const k = own[name];
+    if (k.error || k.root === null) continue;
+    opened.set(idOf({origin: node, key: name}), {origin: node, key: name, mode: effectiveMode(n.files.keys![name].access, k), root: k.root, grants: k.grants, own: true});
+  }
+  const decisions = received.map(r => decide(snap, node, r));
+  received.forEach((r, i) => {
+    const d = decisions[i];
+    if (!d.mode) return;
+    const id = idOf(r);
+    const prev = opened.get(id);
+    if (prev?.own) return;
+    const grants = cap(r.grants, d.mode);
+    opened.set(id, prev
+      ? {...prev, mode: maxMode(prev.mode, d.mode), grants: normalizeGrants([...prev.grants, ...grants]), rule: prev.rule ?? d.rule ?? undefined}
+      : {origin: r.origin, key: r.key, mode: d.mode, root: r.root, grants: normalizeGrants(grants), own: false, rule: d.rule ?? undefined});
+  });
+  return {received, opened: [...opened.values()].sort((a, b) => idOf(a).localeCompare(idOf(b))), own, decisions};
+}
+
+// A worklist from empty sets: a node is recomputed only when one of its givers (parent, active groups) changed.
 export function computeKeys(snap: Snapshot): Map<string, NodeKeys> {
   const order: string[] = [];
   const walk = (id: string) => { order.push(id); for (const c of snap.children.get(id) ?? []) walk(c); };
   if (snap.nodes.has('~')) walk('~');
-  const groups = new Map(order.map(n => [n, activeMemberships(snap, n, noReadOnly)]));
+  const givers = new Map<string, string[]>();
+  const dependents = new Map<string, string[]>(order.map(n => [n, []]));
+  for (const node of order) {
+    const parent = snap.nodes.get(node)!.parentId;
+    const list = [...(parent ? [parent] : []), ...activeMemberships(snap, node, noReadOnly)];
+    givers.set(node, list);
+    for (const g of list) dependents.get(g)?.push(node);
+  }
+  // Givers before dependents (Kahn's order); nodes on cycles follow in tree order and settle in the worklist.
+  const pending = new Map(order.map(n => [n, givers.get(n)!.length]));
+  const topo: string[] = order.filter(n => pending.get(n) === 0);
+  for (let i = 0; i < topo.length; i++) for (const d of dependents.get(topo[i])!) {
+    const left = pending.get(d)! - 1;
+    pending.set(d, left);
+    if (left === 0) topo.push(d);
+  }
+  const placed = new Set(topo);
   const state = new Map<string, NodeKeys>(order.map(n => [n, {received: [], opened: [], own: {}, decisions: []}]));
-  const signature = (k: NodeKeys) => JSON.stringify(k.opened.map(o => [o.origin, o.key, o.mode, o.grants]));
-  for (let changed = true, rounds = 0; changed && rounds < 10_000; rounds++) {
-    changed = false;
-    for (const node of order) {
-      const n = snap.nodes.get(node)!;
-      const givers = [...(n.parentId ? [n.parentId] : []), ...groups.get(node)!];
-      const received: Receipt[] = givers.flatMap(via => (state.get(via)?.opened ?? []).map(o => ({origin: o.origin, key: o.key, via, mode: o.mode, root: o.root, grants: o.grants})));
-      const own = ownKeys(snap, node, received);
-      const opened = new Map<string, Opened>();
-      for (const [name, k] of Object.entries(own)) {
-        if (k.error || k.root === null) continue;
-        opened.set(idOf({origin: node, key: name}), {origin: node, key: name, mode: n.files.keys![name].access, root: k.root, grants: k.grants, own: true});
-      }
-      const decisions = received.map(r => decide(snap, node, r));
-      received.forEach((r, i) => {
-        const d = decisions[i];
-        if (!d.mode) return;
-        const id = idOf(r);
-        const prev = opened.get(id);
-        if (prev?.own) return;
-        const grants = cap(r.grants, d.mode);
-        opened.set(id, prev
-          ? {...prev, mode: maxMode(prev.mode, d.mode), grants: normalizeGrants([...prev.grants, ...grants]), rule: prev.rule ?? d.rule ?? undefined}
-          : {origin: r.origin, key: r.key, mode: d.mode, root: r.root, grants: normalizeGrants(grants), own: false, rule: d.rule ?? undefined});
-      });
-      const next: NodeKeys = {received, opened: [...opened.values()].sort((a, b) => idOf(a).localeCompare(idOf(b))), own, decisions};
-      if (signature(next) !== signature(state.get(node)!)) changed = true;
-      state.set(node, next);
-    }
+  const signatures = new Map<string, string>(order.map(n => [n, '[]']));
+  const queue = [...topo, ...order.filter(n => !placed.has(n))];
+  const queued = new Set(queue);
+  while (queue.length) {
+    const node = queue.shift()!;
+    queued.delete(node);
+    const next = computeNode(snap, node, givers.get(node)!, state);
+    state.set(node, next);
+    const sig = JSON.stringify(next.opened.map(o => [o.origin, o.key, o.mode, o.grants]));
+    if (sig === signatures.get(node)) continue;
+    signatures.set(node, sig);
+    for (const d of dependents.get(node)!) if (!queued.has(d)) { queued.add(d); queue.push(d); }
   }
   return state;
 }

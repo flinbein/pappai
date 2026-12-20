@@ -30,7 +30,7 @@ test('shift a source key into a sub-directory', () => {
   const src = [g('/w/p', 'RW', ['/w/p/secrets'])];
   assert.deepEqual(normalizeGrants(shift('/w/p', src, '/bots', 'RW', [])), [g('/w/p/bots', 'RW')]);
   assert.deepEqual(normalizeGrants(shift('/w/p', src, '', 'R', ['/tmp'])), [g('/w/p', 'R', ['/w/p/secrets', '/w/p/tmp'])]);
-  assert.deepEqual(normalizeGrants(shift('/w/p', src, '/secrets', 'RW', [])), [g('/w/p/secrets', 'RW', ['/w/p/secrets'])]);
+  assert.deepEqual(normalizeGrants(shift('/w/p', src, '/secrets', 'RW', [])), []);
   const nested = [g('/w', 'R'), g('/w/p/deep', 'RW')];
   assert.deepEqual(normalizeGrants(shift('/w', nested, '/p', 'RW', [])), [g('/w/p', 'R'), g('/w/p/deep', 'RW')]);
 });
@@ -39,4 +39,11 @@ test('cap and normalize', () => {
   assert.deepEqual(cap([g('/a', 'RW')], 'R'), [g('/a', 'R')]);
   assert.deepEqual(normalizeGrants([g('/b', 'R'), g('/a', 'RW', ['/a/z', '/a/y']), g('/b', 'R'), g('/c', 'R', ['/elsewhere'])]),
     [g('/a', 'RW', ['/a/y', '/a/z']), g('/b', 'R'), g('/c', 'R')]);
+});
+
+test('narrowing a key into an excluded path grants nothing', () => {
+  const src = [g('/w/h', 'RW', ['/w/h/secret'])];
+  assert.deepEqual(normalizeGrants(shift('/w/h', src, '/secret/sub', 'RW', [])), []);
+  assert.deepEqual(normalizeGrants(shift('/w/h', src, '/secret', 'RW', [])), []);
+  assert.deepEqual(intersect('/w/h/secret/sub', 'RW', [], src), []);
 });

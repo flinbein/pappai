@@ -51,3 +51,9 @@ test('storage, versions and defaults', () => {
   const copy = t.clone(team.id, '~', 'T2');
   assert.deepEqual(t.files(copy.id).files, {open: [{action: 'open'}]});
 });
+
+test('absolute keys cannot cover the root or system paths', () => {
+  for (const path of ['/', '/etc', '/usr/lib', '/proc', '/run/pappai', '/tmp', '/sys', '/dev', '/bin', '/sbin', '/lib'])
+    assert.equal(pathOf({open: [], keys: {a: {path, access: 'R'}}}), '/keys/a/path', path);
+  validateFiles({open: [], keys: {a: {path: '/workspace', access: 'RW'}, b: {path: '/srv/data', access: 'R'}, c: {path: '/etcetera', access: 'R'}}});
+});

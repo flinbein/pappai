@@ -115,3 +115,45 @@ test('own key errors', () => {
   assert.equal(own.a.error, 'cycle');
   assert.equal(modeOf(t, team, '/workspace/abs/x'), 'RW');
 });
+
+test('a child cannot reach into its parent\'s exclusion', () => {
+  const t = newTree();
+  const p = t.create('~', 'team', {name: 'P', files: {open: [], keys: {home: {origin: '~', key: 'workspace', path: '/h', access: 'RW', exclude: ['/secret']}}}}).id;
+  const c = t.create(p, 'team', {name: 'C', files: {open: [], keys: {
+    d: {origin: '..', key: 'home', path: '/secret/sub', access: 'RW'},
+    a: {path: '/workspace/h/secret/sub2', access: 'RW'},
+  }}}).id;
+  assert.equal(modeOf(t, c, '/workspace/h/secret/sub/f'), 'none');
+  assert.equal(modeOf(t, c, '/workspace/h/secret/sub2/f'), 'none');
+});
+
+test('key names that match object members are plain names', () => {
+  const t = newTree();
+  const team = t.create('~', 'team', {name: 'T', files: {open: [], keys: {
+    x: {origin: '.', key: 'constructor', path: '', access: 'R'},
+    toString: {origin: '~', key: 'workspace', path: '/ts', access: 'R'},
+  } as Record<string, any>}}).id;
+  const keys = computeKeys(t.snapshot()).get(team)!;
+  assert.equal(keys.own.x.error, 'source_missing');
+  assert.equal(modeOf(t, team, '/workspace/ts/a'), 'R');
+});
+
+test('an own key is passed on with its effective mode', () => {
+  const t = newTree();
+  const p = t.create('~', 'team', {name: 'P', files: {open: [], keys: {ro: {origin: '~', key: 'workspace', path: '/ro', access: 'R'}}}}).id;
+  const c = t.create(p, 'team', {name: 'C', files: {open: [], keys: {w2: {origin: '..', key: 'ro', path: '', access: 'RW'}}}}).id;
+  const g = t.create(c, 'app', {name: 'G'}).id;
+  const receipt = computeKeys(t.snapshot()).get(g)!.received.find(r => r.key === 'w2')!;
+  assert.equal(receipt.mode, 'R');
+});
+
+test('a long membership chain against creation order stays fast', () => {
+  const t = newTree();
+  const teams = Array.from({length: 150}, (_, i) => t.create('~', 'team', {name: `T${i}`, permissions: ACCEPT,
+    files: {open: [{via: './^', action: 'open'}], keys: {k: {origin: '~', key: 'workspace', path: `/t${i}`, access: 'RW'}}}}).id);
+  for (let i = 0; i < teams.length - 1; i++) t.setMembers(teams[i + 1], [teams[i]]);
+  const start = Date.now();
+  computeKeys(t.snapshot());
+  assert.ok(Date.now() - start < 3000, `took ${Date.now() - start} ms`);
+  assert.equal(modeOf(t, teams[0], '/workspace/t149/x'), 'RW');
+});

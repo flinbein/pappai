@@ -37,9 +37,9 @@ Read and replace the setting with `$.files.get` and `$.files.set({files, baseVer
 
 ## Creating keys
 
-A key with `origin` and `key` is derived from one key: `"."` is the node's own key, `".."` a key received from the parent, or a node ID. `path` is `""` or a sub-path of the source, and `access` cannot exceed the mode at which the node received the source. Such a key follows the source when its directory moves.
+A key with `origin` and `key` is derived from one key: `origin` names the node that created the source key — `"."` for the node itself, `".."` for its parent, or a node ID such as `"~"` for the workspace key — and the node must have received that key. `path` is `""` or a sub-path of the source. The key's mode is capped by the mode at which the node received the source, and `$.files.state` warns when `access` asks for more. A key cannot point inside an exclusion of its source. Such a key follows the source when its directory moves.
 
-A key without `origin` is an absolute path. For each sub-path its mode is the lower of `access` and what the node received there, so it never widens access and respects the restrictions of the keys that cover it. The workspace owns the key `workspace` on `/workspace`.
+A key without `origin` is an absolute path; it cannot be `/` or cover a system path such as `/etc`, `/usr`, `/run` or `/tmp`. For each sub-path its mode is the lower of `access` and what the node received there, so it never widens access and respects the restrictions of the keys that cover it. The workspace owns the key `workspace` on `/workspace`.
 
 `exclude` lists sub-paths that the key hides. An exclusion applies to its own key only: another open key that covers the same path still grants access, and `$.files.state` warns about it.
 

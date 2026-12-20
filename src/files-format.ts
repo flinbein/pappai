@@ -19,6 +19,9 @@ export function isAbsolutePath(p: unknown): p is string {
   return p.slice(1).split('/').every(s => s !== '' && s !== '.' && s !== '..' && !s.includes('\0'));
 }
 const isSubPath = (p: unknown) => p === '' || (isAbsolutePath(p) && p !== '/');
+// System paths stay under pappai's control in every sandbox; no key may cover them or the root.
+const SYSTEM = ['/bin', '/sbin', '/lib', '/lib64', '/usr', '/etc', '/proc', '/dev', '/sys', '/run', '/tmp', '/var/lib/pappai'];
+const isSystemPath = (p: string) => p === '/' || SYSTEM.some(s => p === s || p.startsWith(s + '/'));
 
 function checkFields(obj: Record<string, unknown>, allowed: string[], path: string) {
   for (const k of Object.keys(obj)) if (!allowed.includes(k)) throw invalid(`Unknown field: ${k}`, `${path}/${k}`);
@@ -62,6 +65,7 @@ export function validateFiles(value: unknown): FilesSettings {
         if (typeof def.key !== 'string' || !KEY_NAME.test(def.key)) throw invalid('A derived key needs the source key name', `${at}/key`);
         if (!isSubPath(def.path)) throw invalid('path is "" or "/a/b" relative to the source key', `${at}/path`);
       } else if (!isAbsolutePath(def.path)) throw invalid('path must be an absolute path such as /workspace/data', `${at}/path`);
+      else if (isSystemPath(def.path)) throw invalid('A key cannot cover the root or a system path', `${at}/path`);
       if (def.access !== 'R' && def.access !== 'RW') throw invalid('access is R or RW', `${at}/access`);
       if ('exclude' in def) {
         if (!Array.isArray(def.exclude)) throw invalid('exclude must be an array', `${at}/exclude`);

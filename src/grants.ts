@@ -18,7 +18,10 @@ export function shift(srcRoot: string, src: Grant[], sub: string, access: Mode, 
   const own = exclude.map(x => join(target, x));
   const out: Grant[] = [];
   for (const gr of src) {
-    if (covers(gr.path, target)) out.push({path: target, mode: minMode(gr.mode, access), exclude: [...gr.exclude, ...own]});
+    if (covers(gr.path, target)) {
+      if (gr.exclude.some(x => covers(x, target))) continue;   // the target lies inside this grant's exclusion
+      out.push({path: target, mode: minMode(gr.mode, access), exclude: [...gr.exclude, ...own]});
+    }
     else if (covers(target, gr.path)) out.push({path: gr.path, mode: minMode(gr.mode, access), exclude: [...gr.exclude, ...own]});
   }
   return out;
