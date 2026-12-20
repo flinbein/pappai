@@ -77,6 +77,10 @@ export function privateTmp(root: string, node: string, size?: number): string {
   return path;
 }
 
+export function sandboxEnv(spec: SandboxSpec): Record<string, string> {
+  return {PATH: BASE_PATH, ...spec.env};
+}
+
 export function bwrapArgs(spec: SandboxSpec): string[] {
   const args = ['--unshare-all', '--unshare-user', '--die-with-parent', '--new-session', '--cap-drop', 'ALL'];
   if (spec.network) args.push('--share-net');
@@ -102,7 +106,8 @@ export function bwrapArgs(spec: SandboxSpec): string[] {
   }
   if (spec.socket) args.push('--bind', spec.socket, '/run/pappai/rpc.sock');
   for (const f of spec.forward ?? []) args.push(f.mode === 'rw' ? '--bind' : '--ro-bind', f.src, f.dst);
-  args.push('--chdir', spec.cwd, '--clearenv', '--setenv', 'PATH', BASE_PATH);
-  for (const [k, v] of Object.entries(spec.env)) args.push('--setenv', k, v);
+  // The environment is not passed as arguments (they are visible in /proc/*/cmdline): bwrap passes its own
+  // environment to the sandboxed process, and the launcher gives bwrap exactly sandboxEnv(spec).
+  args.push('--chdir', spec.cwd);
   return args;
 }

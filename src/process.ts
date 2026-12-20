@@ -14,7 +14,7 @@ import { mountPlan } from './mount-plan.ts';
 import { openProcessSocket } from './process-sockets.ts';
 import { PappaiError } from './protocol.ts';
 import { parseSize } from './cgroups.ts';
-import { bwrapArgs, checkForwardSource, prepareMounts, privateTmp, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
+import { bwrapArgs, checkForwardSource, prepareMounts, privateTmp, sandboxEnv, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
 
 export type Forward = {src: string; dst: string; mode: 'ro' | 'rw'};
 export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: boolean; forward?: Forward[];
@@ -24,6 +24,8 @@ export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: b
   callOps?: Map<string, Op>;    // extra operations on the process's RPC socket (return, throw, fail)
   channel?: (socket: Duplex) => void;   // a controller channel on the process's descriptor 3
   onSpawn?: (stop: () => void) => void; // lets the owner stop the process later
+  inheritEnv?: false | string[];        // which node variables the process receives (default: all)
+  tmpDir?: string;                      // a private /tmp for this process instead of the node's shared one
 };
 export type LaunchResult = {exitCode: number | null; signal: string | null; reason?: string};
 
@@ -107,12 +109,14 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
       leaf = ctx.cgroups.runPath(chain, randomUUID());
     }
     if (opts.signal?.aborted) throw cancelled();
-    const spec: SandboxSpec = {node, plan, tmp, network, cwd, env: {...nodeEnv.vars, ...env}, socket: rpc?.path, forward: [...forward, ...(opts.trustedForward ?? [])]};
+    const inherited = opts.inheritEnv === false ? {} : Array.isArray(opts.inheritEnv)
+      ? Object.fromEntries(Object.entries(nodeEnv.vars).filter(([k]) => (opts.inheritEnv as string[]).includes(k))) : nodeEnv.vars;
+    const spec: SandboxSpec = {node, plan, tmp: opts.tmpDir ?? tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, forward: [...forward, ...(opts.trustedForward ?? [])]};
     const bwrap = ['bwrap', ...bwrapArgs(spec), '--', ...argv];
     const command = leaf ? ['sh', '-c', 'echo $$ > "$1/cgroup.procs" || exit 125; shift; exec "$@"', 'sh', leaf, ...bwrap] : bwrap;
     let child;
     try {
-      child = spawn(command[0], command.slice(1), {stdio: [opts.stdio.stdin ? 'pipe' : 'ignore', opts.stdio.stdout ? 'pipe' : 'ignore', opts.stdio.stderr ? 'pipe' : 'ignore', ...(opts.channel ? ['pipe' as const] : [])]});
+      child = spawn(command[0], command.slice(1), {env: sandboxEnv(spec), stdio: [opts.stdio.stdin ? 'pipe' : 'ignore', opts.stdio.stdout ? 'pipe' : 'ignore', opts.stdio.stderr ? 'pipe' : 'ignore', ...(opts.channel ? ['pipe' as const] : [])]});
     } catch (e: any) {
       throw new PappaiError('pappai.failed', `Cannot start the sandbox: ${e.message}`, {reason: 'sandbox'});
     }

@@ -27,10 +27,10 @@ export function validateSubscriptions(value: unknown): Subscription[] {
 export class EventBus {
   #tree: Tree;
   #subs = new Map<Connection, Subscription[]>();
-  #listeners: ((from: string, name: string, data: unknown, snap: Snapshot) => void)[] = [];
+  #listeners: ((from: string, name: string, data: unknown, snap: Snapshot, to?: Selector) => void)[] = [];
 
   // Controller-side listeners (handler subscriptions of running apps) see every event.
-  listen(fn: (from: string, name: string, data: unknown, snap: Snapshot) => void): void { this.#listeners.push(fn); }
+  listen(fn: (from: string, name: string, data: unknown, snap: Snapshot, to?: Selector) => void): void { this.#listeners.push(fn); }
   constructor(tree: Tree) { this.#tree = tree; }
 
   attach(conn: Connection): void { if (!this.#subs.has(conn)) this.#subs.set(conn, []); }
@@ -55,7 +55,7 @@ export class EventBus {
     if (!this.#subs.size && !this.#listeners.length) return;
     const snap = snapshot ?? this.#tree.snapshot();
     for (const fn of this.#listeners) {
-      try { fn(from, name, data, snap); } catch (e) { console.error('[pappai] event listener failed:', e); }
+      try { fn(from, name, data, snap, to); } catch (e) { console.error('[pappai] event listener failed:', e); }
     }
     for (const [conn, list] of this.#subs) {
       if (conn.closed) { this.#subs.delete(conn); continue; }

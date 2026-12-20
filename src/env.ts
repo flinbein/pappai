@@ -42,10 +42,12 @@ export function computeEnv(snap: Snapshot, keys: Map<string, NodeKeys>, node: st
     if (hit) return hit;
     const n = snap.nodes.get(id);
     if (!n) return {vars: {}, errors: []};
-    const parent = n.parentId ? compute(n.parentId).vars : {};
+    const inherited = n.parentId ? compute(n.parentId) : {vars: {}, errors: []};
+    const parent = inherited.vars;
     const settings = n.env;
     const vars: Record<string, string> = settings.inherit === false ? {} : {...parent};
-    const errors: EnvError[] = [];
+    // A variable broken at an ancestor stays broken here unless this node sets or unsets it.
+    const errors: EnvError[] = settings.inherit === false ? [] : inherited.errors.filter(e => !Object.hasOwn(settings.vars ?? {}, e.name));
     const opened = keys.get(id)?.opened ?? [];
     for (const [name, value] of Object.entries(settings.vars ?? {})) {
       if (value === null) { delete vars[name]; continue; }

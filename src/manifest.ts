@@ -26,7 +26,7 @@ export function readsSecret(value: unknown): boolean {
   if (typeof value === 'string') return /\{\{\s*secret\./.test(value);
   if (Array.isArray(value)) return value.some(readsSecret);
   if (!isObject(value)) return false;
-  if (typeof value.$ === 'string' && /^secret(\.|$)/.test(value.$)) return true;
+  if (typeof value.$ === 'string' && /^\s*secret\s*(\.|$)/.test(value.$)) return true;
   if ('$lit' in value) return isObject(value.replace) && Object.values(value.replace).some(readsSecret);
   return Object.values(value).some(readsSecret);
 }

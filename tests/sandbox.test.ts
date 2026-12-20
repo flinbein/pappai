@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { Mount } from '../src/mount-plan.ts';
-import { bwrapArgs, prepareMounts, privateTmp } from '../src/sandbox.ts';
+import { bwrapArgs, prepareMounts, privateTmp, sandboxEnv } from '../src/sandbox.ts';
 
 const linux = process.env.PAPPAI_TEST_BWRAP === '1';
 const r = '/workspace/projects/ricardo';
@@ -20,7 +20,7 @@ test('arguments follow the mount plan', () => {
   assert.ok(s.indexOf(`--bind ${r} ${r}`) < s.indexOf(`--tmpfs ${r}/secrets`));
   assert.ok(s.includes('--bind /var/lib/pappai/tmp/n /tmp'));
   assert.ok(s.includes('--bind /run/pappai-sockets/x.sock /run/pappai/rpc.sock'));
-  assert.ok(s.includes('--setenv A 1') && s.includes('--clearenv'));
+  assert.ok(!s.includes('--setenv') && !s.includes('A 1'), 'the environment is not on the command line');
   assert.ok(bwrapArgs({node: 'n', plan: [], tmp: '/t', network: true, cwd: '/tmp', env: {}}).includes('--share-net'));
 });
 
@@ -38,8 +38,8 @@ function host() {
 
 function run(h: ReturnType<typeof host>, plan: Mount[], script: string, network = false) {
   prepareMounts(plan, () => true);
-  const args = bwrapArgs({node: 'n', plan, tmp: h.tmp, network, cwd: '/tmp', env: {}});
-  return spawnSync('bwrap', [...args, '--', 'sh', '-c', script], {encoding: 'utf8'});
+  const spec = {node: 'n', plan, tmp: h.tmp, network, cwd: '/tmp', env: {}};
+  return spawnSync('bwrap', [...bwrapArgs(spec), '--', 'sh', '-c', script], {encoding: 'utf8', env: sandboxEnv(spec)});
 }
 
 test('exclude hides and modes apply', {skip: !linux}, () => {

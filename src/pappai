@@ -16,6 +16,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai call NODE METHOD [JSON|@FILE] [--stdin|--no-stdin] [--stdout|--no-stdout] [--result FILE]
   pappai subscribe [NODE [PATTERN]]
   pappai publish EVENT [JSON] [--to SELECTOR]
+  pappai secret list | secret set KEY [VALUE|-] [--delete]   (inside a handler process)
   pappai return JSON | throw ERROR_JSON | fail REASON | update JSON   (inside a handler process)
   pappai files ls|stat|read|write|mkdir|rm|mv|cp|access PATH...
   pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]"""
@@ -80,6 +81,15 @@ def build_request(args):
         if len(rest) != 1:
             usage('fail requires REASON')
         return 'fail', {'reason': rest[0]}
+    if op == 'secret':
+        if rest[:1] == ['list'] and len(rest) == 1:
+            return 'secret.list', {}
+        if rest[:1] == ['set'] and len(rest) in (2, 3):
+            if '--delete' in rest:
+                return 'secret.set', {'key': rest[1], 'value': None}
+            value = rest[2] if len(rest) == 3 and rest[2] != '-' else sys.stdin.read()
+            return 'secret.set', {'key': rest[1], 'value': value}
+        usage('secret list | secret set KEY [VALUE|-] [--delete]')
     if op == 'update':
         if len(rest) != 1:
             usage('update requires JSON')
@@ -263,6 +273,10 @@ def call_with_streams(path, identity, params, flags):
     declared = {}
     if info and 'result' in info:
         declared = (info['result'].get('features', {}).get(params['method']) or {}).get('streams', {})
+    elif info and info.get('error', {}).get('code') == 'pappai.permission_denied' and not params['method'].startswith('$'):
+        # Without permission to read the method's description, offer the redirected streams; the method ignores
+        # streams it does not declare.
+        declared = {name: 'optional' for name in ('stdin', 'stdout')}
     streams = []
     for name, redirected in (('stdin', not sys.stdin.isatty()), ('stdout', not sys.stdout.isatty())):
         level = declared.get(name)
@@ -319,7 +333,6 @@ def subscribe(path, identity, params):
     reply = reader.wait(1)
     if reply is None or 'error' in reply:
         return report(reply)
-    threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0)), daemon=True).start()
     try:
         while True:
             while b'\n' in reader.buf:

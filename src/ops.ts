@@ -2,7 +2,7 @@
 import type { Op } from './connection.ts';
 import { getNode } from './db.ts';
 import { validateSubscriptions } from './events.ts';
-import { Ajv } from 'ajv';
+import { validatorFor } from './apps.ts';
 import { PappaiError } from './protocol.ts';
 import { validateSelector } from './selectors.ts';
 import { authorize } from './authorize.ts';
@@ -173,7 +173,7 @@ const publish: Op = (params, conn) => {
   const feature = contract[event] as {type?: string; schema?: {data?: object}} | undefined;
   if (!feature || feature.type !== 'event') throw new PappaiError('pappai.invalid_input', `${event} is not an event in the contract`);
   if (feature.schema?.data) {
-    const fn = eventAjv.compile(feature.schema.data);
+    const fn = validatorFor(feature.schema.data);
     if (!fn(data)) throw new PappaiError('pappai.invalid_input', `The event data does not match the schema: ${fn.errors![0].message}`);
   }
   if (to !== undefined && validateSelector(to)) throw new PappaiError('pappai.invalid_input', 'to must be a selector');
@@ -196,4 +196,3 @@ const subscriptions: Record<string, Op> = {
 export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['cancel', cancel], ['publish', publish], ['run', run],
   ...FILE_OPS.map(op => [`files.${op}`, ((params, conn) => fileOperation(conn, op, object(params))) as Op] as [string, Op]), ...Object.entries(subscriptions)]);
 
-const eventAjv = new Ajv({strict: false, addUsedSchema: false, unicodeRegExp: false});

@@ -105,6 +105,10 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.node.delete': {readOnly: false, types: ['team', 'user', 'app', 'lease'], schema: obj(),
     handler: (conn, node) => change(conn, [], () => {
       const before = conn.ctx.tree.snapshot();
+      // Running apps in the subtree stop before their nodes disappear.
+      const subtree = [node];
+      for (let i = 0; i < subtree.length; i++) subtree.push(...(before.children.get(subtree[i]) ?? []));
+      for (const id of subtree) if (before.nodes.get(id)?.type === 'app') { try { conn.ctx.apps?.stop(id); } catch { /* not configured */ } }
       const removed = conn.ctx.tree.remove(node);
       for (const r of removed) conn.ctx.bus.emit(r, '$.node.deleted', {}, before);
       const gone = new Set(removed);

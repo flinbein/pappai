@@ -10,20 +10,26 @@ import { contractOf, validateManifest, type Feature, type Handler, type Manifest
 import { launch } from './process.ts';
 import { LineReader, PappaiError, encode } from './protocol.ts';
 import { matchesName } from './rules.ts';
-import { selects } from './selectors.ts';
-import { privateTmp } from './sandbox.ts';
-import { readSecret, setSecret } from './secrets.ts';
+import { selects, type Selector } from './selectors.ts';
+import { listSecrets, readSecret, setSecret } from './secrets.ts';
 import { resolveArgs, resolveString, type Scope } from './substitute.ts';
+import type { Snapshot } from './tree.ts';
 
 export type CallInfo = {id: string; method: string; from: string; lease: string | null; holder: string | null; streams: Record<string, boolean>};
 export type CallOptions = {from: string; signal?: AbortSignal; stdio?: {stdin?: Readable; stdout?: Writable}};
 
+// Validators are cached by schema text: the tree snapshot parses schemas into new objects on every request.
 const ajv = new Ajv({strict: false, addUsedSchema: false, unicodeRegExp: false});
-const validators = new WeakMap<object, ValidateFunction>();
+const validators = new Map<string, ValidateFunction>();
+export function validatorFor(schema: object): ValidateFunction {
+  const key = JSON.stringify(schema);
+  let fn = validators.get(key);
+  if (!fn) validators.set(key, fn = ajv.compile(schema));
+  return fn;
+}
 function check(schema: object | undefined, value: unknown, code: string, what: string) {
   if (!schema) return;
-  let fn = validators.get(schema);
-  if (!fn) validators.set(schema, fn = ajv.compile(schema));
+  const fn = validatorFor(schema);
   if (!fn(value)) {
     const e = fn.errors![0];
     throw new PappaiError(code, `The ${what} does not match the schema${e.instancePath ? ' at ' + e.instancePath : ''}: ${e.message}`);
@@ -40,8 +46,11 @@ function methodError(err: unknown): PappaiError {
 
 type Running = {abort: AbortController};
 type Slot = {active: number; waiting: {start: () => void; drop: (e: PappaiError) => void}[]};
-type Persistent = {pending: Map<string, {resolve: (v: unknown) => void; reject: (e: PappaiError) => void}>; send: (m: object) => void; stop: () => void};
+type Persistent = {key: string; pending: Map<string, {resolve: (v: unknown) => void; reject: (e: PappaiError) => void}>; send: (m: object) => void; stop: () => void};
+type Prepared = {argv: string[]; env: Record<string, string>; cwd?: string; stdin?: string; tmpDir?: string; cleanup: () => void};
 const DEFAULT_TIMEOUT = 300_000;
+const CRASH_WINDOW_MS = 60_000;
+const CRASH_LIMIT = 5;
 
 export class AppsRuntime {
   readonly ctx: Context;
@@ -50,16 +59,20 @@ export class AppsRuntime {
   #layers = new Map<string, Manifest>();        // run-time changes made with update, until the app restarts
   #persistent = new Map<string, Persistent>();
   #starting = new Map<string, Promise<Persistent>>();
+  #generation = new Map<string, number>();       // bumped on every start and stop; a process started earlier is discarded
+  #crashes = new Map<string, number[]>();
   #callStreams = new Map<string, {app: string; stdin?: Readable; stdout?: Writable; ended: Promise<void>[]; opened?: () => void}>();
-
   #ops: Map<string, Op>;
 
   // ops: the built-in connection operations, also available on a persistent handler's channel.
   constructor(ctx: Context, ops: Map<string, Op> = new Map()) {
     this.ctx = ctx;
     this.#ops = ops;
-    ctx.bus.listen((from, name, data, snap) => this.#onEvent(from, name, data, snap));
-    for (const r of ctx.db.prepare("SELECT id FROM nodes WHERE type = 'app' AND status = 'running'").all() as {id: string}[]) this.#autorun(r.id);
+    ctx.bus.listen((from, name, data, snap, to) => this.#onEvent(from, name, data, snap, to));
+    for (const r of ctx.db.prepare("SELECT id FROM nodes WHERE type = 'app' AND status IN ('running', 'stopping')").all() as {id: string}[]) {
+      if (this.status(r.id).status === 'stopping') ctx.tree.setStatus(r.id, 'stopped');
+      else this.#autorun(r.id);
+    }
   }
 
   // The manifest in effect: the configured one with run-time changes on top.
@@ -80,11 +93,14 @@ export class AppsRuntime {
     this.ctx.bus.emit(app, '$.lifecycle.changed', {status, ...(reason ? {reason} : {})});
   }
 
+  #bump(app: string) { this.#generation.set(app, (this.#generation.get(app) ?? 0) + 1); }
+
   start(app: string) {
     this.#manifest(app);
     const {status} = this.status(app);
     if (status === 'running') return {status};
     if (status === 'stopping') throw new PappaiError('pappai.invalid_input', 'The app is stopping');
+    this.#bump(app);
     this.#layers.delete(app);
     this.ctx.tree.setContract(app, contractOf(this.#manifest(app)));
     this.#set(app, 'running');
@@ -101,6 +117,7 @@ export class AppsRuntime {
     const current = this.status(app).status;
     if (current === 'unconfigured') throw new PappaiError('pappai.invalid_input', 'The app is not configured');
     if (current === 'stopped' && status === 'stopped') return {status};
+    this.#bump(app);
     this.#set(app, 'stopping', status === 'error' ? 'error' : null);
     const stopped = new PappaiError('pappai.app_stopped', 'The app stopped');
     for (const r of this.#calls.get(app) ?? []) r.abort.abort(stopped);
@@ -109,9 +126,12 @@ export class AppsRuntime {
     for (const [key, p] of this.#persistent) if (key.startsWith(app + '\u0000')) {
       this.#persistent.delete(key);
       for (const pending of p.pending.values()) pending.reject(stopped);
+      p.pending.clear();
       p.stop();
     }
+    for (const key of this.#starting.keys()) if (key.startsWith(app + '\u0000')) this.#starting.delete(key);
     this.#layers.delete(app);
+    this.ctx.tree.setContract(app, contractOf(this.#manifest(app)));
     this.#set(app, status, reason);
     return {status};
   }
@@ -120,29 +140,22 @@ export class AppsRuntime {
     if (this.status(app).status === 'running') { this.stop(app); this.start(app); }
   }
 
-  usesSecret(_app: string, _key: string) { return false; }
-
-  async call(app: string, method: string, input: unknown, opts: CallOptions): Promise<unknown> {
-    const a = this.ctx.tree.app(app);
+  // True when a running persistent handler of the app substitutes this secret, so a restart would apply a change.
+  usesSecret(app: string, key: string): boolean {
     const manifest = this.effective(app);
-    const feature: Feature | undefined = manifest?.features[method];
-    if (!manifest || !feature || feature.type !== 'method') throw new PappaiError('pappai.not_found', `Unknown method ${method}`);
-    if (a.status !== 'running') throw new PappaiError('pappai.app_stopped', 'The app is not running');
-    check(feature.schema?.input, input, 'pappai.invalid_input', 'input');
-    const declared = feature.streams ?? {};
-    if (declared.terminal === 'required') throw new PappaiError('pappai.terminal_required', `${method} needs a terminal`);
-    for (const ch of ['stdin', 'stdout'] as const) {
-      if (declared[ch] === 'required' && !opts.stdio?.[ch]) throw new PappaiError('pappai.invalid_input', `${method} needs a ${ch} stream`);
-      if (!declared[ch] && opts.stdio?.[ch]) throw new PappaiError('pappai.invalid_input', `${method} does not declare a ${ch} stream`);
-    }
-    const handlerName = feature.handler!;
-    const handler = manifest.handlers[handlerName];
-    const call: CallInfo = {id: randomUUID(), method, from: opts.from, lease: null, holder: null,
-      streams: {...(opts.stdio?.stdin ? {stdin: true} : {}), ...(opts.stdio?.stdout ? {stdout: true} : {})}};
+    const ref = new RegExp(`secret\\s*\\.\\s*${key.replace(/[^A-Za-z0-9_-]/g, '')}(?![A-Za-z0-9_-])`);
+    return [...this.#persistent.keys()].some(k => {
+      const [a, name] = k.split('\u0000');
+      return a === app && ref.test(JSON.stringify(manifest?.handlers[name]?.run ?? {}));
+    });
+  }
+
+  // Runs work in a handler's slot: concurrency, queue, timeout and the app's stop all apply.
+  async #schedule<T>(app: string, handlerName: string, handler: Handler, timeoutMs: number | null, signal: AbortSignal | undefined,
+    work: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const running: Running = {abort: new AbortController()};
     const abort = (reason: PappaiError) => { if (!running.abort.signal.aborted) running.abort.abort(reason); };
-    opts.signal?.addEventListener('abort', () => abort(opts.signal!.reason instanceof PappaiError ? opts.signal!.reason : new PappaiError('pappai.cancelled', 'The call was cancelled')), {once: true});
-    const timeoutMs = feature.timeoutMs !== undefined ? feature.timeoutMs : handler.timeoutMs !== undefined ? handler.timeoutMs : (feature.streams?.terminal === 'required' ? null : DEFAULT_TIMEOUT);
+    signal?.addEventListener('abort', () => abort(signal.reason instanceof PappaiError ? signal.reason : new PappaiError('pappai.cancelled', 'The call was cancelled')), {once: true});
     const timer = timeoutMs ? setTimeout(() => abort(new PappaiError('pappai.timeout', 'The call took too long')), timeoutMs) : undefined;
     let set = this.#calls.get(app);
     if (!set) this.#calls.set(app, set = new Set());
@@ -155,6 +168,7 @@ export class AppsRuntime {
     try {
       if (slot.active >= concurrency) {
         if (slot.waiting.length >= queueMax) throw new PappaiError('pappai.queue_full', 'The handler queue is full');
+        // The releasing call hands its slot over directly, so a newcomer cannot take it in between.
         await new Promise<void>((resolve, reject) => {
           const entry = {start: resolve, drop: reject};
           slot!.waiting.push(entry);
@@ -163,21 +177,12 @@ export class AppsRuntime {
             if (i >= 0) { slot!.waiting.splice(i, 1); reject(running.abort.signal.reason); }
           }, {once: true});
         });
-      }
-      slot.active++;
+      } else slot.active++;
       try {
-        const result = handler.persistent
-          ? await this.#callPersistent(app, handlerName, handler, method, {input, call}, running.abort.signal, opts.stdio)
-          : await this.#runOnce(app, handler, {input, call}, running.abort.signal, opts.stdio);
-        check(feature.schema?.result, result, 'pappai.invalid_result', 'result');
-        return result;
-      } catch (e) {
-        if (handler.onFailure === 'error' && e instanceof PappaiError && e.code === 'pappai.failed' && !running.abort.signal.aborted)
-          setImmediate(() => { if (this.status(app).status === 'running') this.stop(app, 'error', `handler ${handlerName}: ${e.message}`); });
-        throw e;
+        return await work(running.abort.signal);
       } finally {
-        slot.active--;
-        slot.waiting.shift()?.start();
+        const next = slot.waiting.shift();
+        if (next) next.start(); else slot.active--;
       }
     } finally {
       clearTimeout(timer);
@@ -185,25 +190,75 @@ export class AppsRuntime {
     }
   }
 
-  // A process for one call: substitutions, temporary files, an RPC socket for return/throw/fail, then the result.
-  async #runOnce(app: string, handler: Handler, vars: {input?: unknown; call?: unknown; event?: unknown}, signal: AbortSignal,
-    stdio?: {stdin?: Readable; stdout?: Writable}): Promise<unknown> {
+  async call(app: string, method: string, input: unknown, opts: CallOptions): Promise<unknown> {
+    const a = this.ctx.tree.app(app);
+    const manifest = this.effective(app);
+    const feature: Feature | undefined = manifest?.features[method];
+    if (!manifest || !feature || feature.type !== 'method') throw new PappaiError('pappai.not_found', `Unknown method ${method}`);
+    if (a.status !== 'running') throw new PappaiError('pappai.app_stopped', 'The app is not running');
+    check(feature.schema?.input, input, 'pappai.invalid_input', 'input');
+    const declared = feature.streams ?? {};
+    if (declared.terminal === 'required') throw new PappaiError('pappai.terminal_required', `${method} needs a terminal`);
+    const stdio = {...opts.stdio};
+    for (const ch of ['stdin', 'stdout'] as const) {
+      if (declared[ch] === 'required' && !stdio[ch]) throw new PappaiError('pappai.invalid_input', `${method} needs a ${ch} stream`);
+      // A stream the method does not declare is closed and ignored.
+      if (!declared[ch] && stdio[ch]) { (stdio[ch] as Duplex).destroy?.(); delete stdio[ch]; }
+    }
+    const handlerName = feature.handler!;
+    const handler = manifest.handlers[handlerName];
+    const call: CallInfo = {id: randomUUID(), method, from: opts.from, lease: null, holder: null,
+      streams: {...(stdio.stdin ? {stdin: true} : {}), ...(stdio.stdout ? {stdout: true} : {})}};
+    const timeoutMs = feature.timeoutMs !== undefined ? feature.timeoutMs : handler.timeoutMs !== undefined ? handler.timeoutMs : DEFAULT_TIMEOUT;
+    return this.#schedule(app, handlerName, handler, timeoutMs, opts.signal, async signal => {
+      try {
+        const result = handler.persistent
+          ? await this.#callPersistent(app, handlerName, handler, method, {input, call}, signal, stdio)
+          : await this.#runOnce(app, handler, {input, call}, signal, stdio);
+        check(feature.schema?.result, result, 'pappai.invalid_result', 'result');
+        return result;
+      } catch (e) {
+        if (handler.onFailure === 'error' && e instanceof PappaiError && e.code === 'pappai.failed' && !signal.aborted)
+          setImmediate(() => { if (this.status(app).status === 'running') this.stop(app, 'error', `handler ${handlerName}: ${e.message}`); });
+        throw e;
+      }
+    });
+  }
+
+  // Resolves a handler's run: argv, environment, cwd, stdin and temporary files. Temporary files go into a fresh
+  // controller-owned directory that becomes the process's private /tmp, so nothing the app wrote can redirect them;
+  // every substitution is resolved before anything is written.
+  #prepare(app: string, handler: Handler, vars: {input?: unknown; call?: unknown; event?: unknown}): Prepared {
     const node = this.ctx.tree.get(app)!;
-    const scope: Scope = {...vars, app: {id: app, name: node.name}, secret: key => readSecret(this.ctx.db, app, key)};
+    const scope: Scope = {...vars, app: {id: app, name: node.name}, manifest: this.effective(app) ?? undefined, secret: key => readSecret(this.ctx.db, app, key)};
     const run = handler.run;
     const argv = [run.command, ...resolveArgs(run.args ?? [], scope)];
     const env = Object.fromEntries(Object.entries(run.env ?? {}).map(([k, v]) => [k, resolveString(v, scope)]));
     const cwd = run.cwd !== undefined ? resolveString(run.cwd, scope) : undefined;
-    const stdinText = run.stdin !== undefined ? resolveString(run.stdin, scope) : undefined;
-    const tmp = privateTmp(this.ctx.config?.paths.tmp ?? join(process.cwd(), '.pappai-tmp'), app);
-    const written: string[] = [];
-    for (const [path, f] of Object.entries(run.tempFiles ?? {})) {
-      const host = join(tmp, path.slice('/tmp/'.length));
-      mkdirSync(dirname(host), {recursive: true});
-      writeFileSync(host, resolveString(f.content, scope));
-      chmodSync(host, parseInt(f.mode ?? '0600', 8));
-      written.push(host);
-    }
+    const stdin = run.stdin !== undefined ? resolveString(run.stdin, scope) : undefined;
+    const files = Object.entries(run.tempFiles ?? {}).map(([path, f]) => ({path, content: resolveString(f.content, scope), mode: parseInt(f.mode ?? '0600', 8)}));
+    if (!files.length) return {argv, env, cwd, stdin, cleanup: () => {}};
+    const root = join(this.ctx.config?.paths.tmp ?? join(process.cwd(), '.pappai-tmp'), '.runs');
+    mkdirSync(root, {recursive: true, mode: 0o700});
+    const tmpDir = join(root, randomUUID());
+    mkdirSync(tmpDir, {mode: 0o700});
+    const cleanup = () => rmSync(tmpDir, {recursive: true, force: true});
+    try {
+      for (const f of files) {
+        const host = join(tmpDir, f.path.slice('/tmp/'.length));
+        mkdirSync(dirname(host), {recursive: true, mode: 0o700});
+        writeFileSync(host, f.content, {flag: 'wx', mode: f.mode});
+        chmodSync(host, f.mode);
+      }
+    } catch (e) { cleanup(); throw e; }
+    return {argv, env, cwd, stdin, tmpDir, cleanup};
+  }
+
+  // A process for one call or event: an RPC socket for return/throw and the app's own operations, then the result.
+  async #runOnce(app: string, handler: Handler, vars: {input?: unknown; call?: unknown; event?: unknown}, signal: AbortSignal,
+    stdio?: {stdin?: Readable; stdout?: Writable}): Promise<unknown> {
+    const run = handler.run;
+    const p = this.#prepare(app, handler, vars);
     let explicit: {result?: unknown; error?: PappaiError} | undefined;
     const ops = new Map<string, Op>([
       ['return', params => { explicit ??= {result: (params as {value?: unknown}).value ?? {}}; return {}; }],
@@ -213,10 +268,11 @@ export class AppsRuntime {
     const stdout = new PassThrough();
     let captured = '';
     if (run.stdout) stdout.on('data', d => { captured += d; }); else if (stdio?.stdout) stdout.pipe(stdio.stdout);
-    const stdin = stdinText !== undefined ? PassThrough.from([stdinText]) as unknown as Readable : stdio?.stdin;
+    const stdin = p.stdin !== undefined ? PassThrough.from([p.stdin]) as unknown as Readable : stdio?.stdin;
     try {
-      const r = await launch(this.ctx, {nodeId: app, owner: false}, argv, {
-        cwd, env, rpc: true, callOps: ops, signal, stdio: {stdin, stdout: run.stdout || stdio?.stdout ? stdout : undefined},
+      const r = await launch(this.ctx, {nodeId: app, owner: false}, p.argv, {
+        cwd: p.cwd, env: p.env, rpc: true, callOps: ops, signal, inheritEnv: handler.inheritEnv, tmpDir: p.tmpDir,
+        stdio: {stdin, stdout: run.stdout || stdio?.stdout ? stdout : undefined},
       });
       if (signal.aborted) throw signal.reason instanceof PappaiError ? signal.reason : new PappaiError('pappai.cancelled', 'The call was cancelled');
       if (explicit?.error) throw explicit.error;
@@ -230,7 +286,7 @@ export class AppsRuntime {
       if (run.stdout === 'text') return captured;
       return {};
     } finally {
-      for (const f of written) rmSync(f, {force: true});
+      p.cleanup();
     }
   }
 
@@ -240,6 +296,7 @@ export class AppsRuntime {
       ['fail', params => { const reason = String((params as {reason?: unknown}).reason ?? 'failed'); setImmediate(() => { if (this.status(app).status === 'running') this.stop(app, 'error', reason); }); return {}; }],
       ['update', params => this.update(app, params as {handlers?: Record<string, unknown>; features?: Record<string, unknown>})],
       ['secret.set', params => { const {key, value} = params as {key: string; value: string | null}; setSecret(this.ctx.db, app, key, value); this.ctx.bus.emit(app, '$.secrets.changed', {key}); return {}; }],
+      ['secret.list', () => ({secrets: listSecrets(this.ctx.db, app)})],
     ];
   }
 
@@ -258,51 +315,62 @@ export class AppsRuntime {
     return {};
   }
 
-  // Starts a persistent handler's process once; it gets the controller channel on descriptor 3.
+  // Starts a persistent handler's process once; it gets the controller channel on descriptor 3. The process belongs
+  // to the app's current generation: one that comes up after a stop or restart is stopped at once.
   #ensure(app: string, name: string, handler: Handler): Promise<Persistent> {
     const key = `${app}\u0000${name}`;
     const existing = this.#persistent.get(key);
     if (existing) return Promise.resolve(existing);
     const starting = this.#starting.get(key);
     if (starting) return starting;
+    const generation = this.#generation.get(app) ?? 0;
     const promise = new Promise<Persistent>((resolve, reject) => {
-      const node = this.ctx.tree.get(app)!;
-      let argv: string[], env: Record<string, string>, cwd: string | undefined;
-      try {
-        const scope: Scope = {app: {id: app, name: node.name}, secret: k => readSecret(this.ctx.db, app, k)};
-        argv = [handler.run.command, ...resolveArgs(handler.run.args ?? [], scope)];
-        env = Object.fromEntries(Object.entries(handler.run.env ?? {}).map(([k, v]) => [k, resolveString(v, scope)]));
-        cwd = handler.run.cwd !== undefined ? resolveString(handler.run.cwd, scope) : undefined;
-      } catch (e) { reject(e); return; }
+      let p: Prepared;
+      try { p = this.#prepare(app, handler, {}); } catch (e) { reject(e); return; }
       let proc: Persistent | undefined;
       let stopping = false;
+      let killer: (() => void) | undefined;
       const exited = (why: string) => {
-        if (this.#persistent.get(key) === proc) this.#persistent.delete(key);
-        for (const p of proc?.pending.values() ?? []) p.reject(new PappaiError('pappai.failed', why));
+        if (proc && this.#persistent.get(key) === proc) this.#persistent.delete(key);
+        for (const pending of proc?.pending.values() ?? []) pending.reject(new PappaiError('pappai.failed', why));
         proc?.pending.clear();
       };
-      launch(this.ctx, {nodeId: app, owner: false}, argv, {
-        cwd, env, rpc: true, callOps: new Map(this.selfOps(app)), stdio: {},
-        onSpawn: stop => { if (proc) proc.stop = () => { stopping = true; stop(); }; },
+      launch(this.ctx, {nodeId: app, owner: false}, p.argv, {
+        cwd: p.cwd, env: p.env, rpc: true, callOps: new Map(this.selfOps(app)), inheritEnv: handler.inheritEnv, tmpDir: p.tmpDir,
+        stdio: {stdin: p.stdin !== undefined ? PassThrough.from([p.stdin]) as unknown as Readable : undefined},
+        onSpawn: stop => { killer = stop; },
         channel: socket => {
-          proc = {pending: new Map(), send: m => { socket.write(encode(m as never)); }, stop: () => { stopping = true; socket.destroy(); }};
-          this.#attachChannel(app, socket, proc);
+          proc = {key, pending: new Map(), send: m => { if (!socket.destroyed) socket.write(encode(m as never)); },
+            stop: () => { stopping = true; socket.destroy(); killer?.(); }};
+          if ((this.#generation.get(app) ?? 0) !== generation || this.status(app).status !== 'running') {
+            proc.stop();
+            reject(new PappaiError('pappai.app_stopped', 'The app stopped'));
+            return;
+          }
+          // A closed channel ends the process; the exit is then handled (and counted) like any other.
+          this.#attachChannel(app, socket, proc, () => { exited('The handler closed its channel'); socket.destroy(); killer?.(); });
           this.#persistent.set(key, proc);
           resolve(proc);
         },
       }).then(r => {
+        p.cleanup();
         exited(r.exitCode === null ? 'The handler was killed' : `The handler exited with status ${r.exitCode}`);
-        if (!stopping && handler.onFailure === 'error' && r.exitCode !== 0 && this.status(app).status === 'running')
-          this.stop(app, 'error', `handler ${name} exited with status ${r.exitCode}`);
-      }, e => { exited(String(e?.message ?? e)); reject(e); });
+        if (stopping || r.exitCode === 0 || this.status(app).status !== 'running') return;
+        if (handler.onFailure === 'error') { this.stop(app, 'error', `handler ${name} exited with status ${r.exitCode}`); return; }
+        const now = Date.now();
+        const recent = [...(this.#crashes.get(key) ?? []), now].filter(t => now - t < CRASH_WINDOW_MS);
+        this.#crashes.set(key, recent);
+        if (recent.length >= CRASH_LIMIT) this.stop(app, 'error', `handler ${name} keeps exiting`);
+      }, e => { p.cleanup(); exited(String(e?.message ?? e)); reject(e); });
     });
     this.#starting.set(key, promise);
-    promise.finally(() => this.#starting.delete(key)).catch(() => {});
+    promise.finally(() => { if (this.#starting.get(key) === promise) this.#starting.delete(key); }).catch(() => {});
     return promise;
   }
 
   // Lines from the process: replies to calls go to the waiting caller; requests are operations of the app.
-  #attachChannel(app: string, socket: Duplex, proc: Persistent) {
+  // A closed channel counts as the process exiting.
+  #attachChannel(app: string, socket: Duplex, proc: Persistent, closed: () => void) {
     const conn = new Connection(this.ctx, {nodeId: app, owner: false}, line => { socket.write(line); }, new Map([...this.#ops, ...this.selfOps(app)]));
     const reader = new LineReader(line => {
       let m: any;
@@ -315,7 +383,10 @@ export class AppsRuntime {
     });
     socket.on('data', d => { try { reader.push(d); } catch { socket.destroy(); } });
     socket.on('error', () => {});
-    socket.on('close', () => conn.close());
+    let done = false;
+    const finish = () => { if (done) return; done = true; conn.close(); closed(); };
+    socket.on('end', finish);
+    socket.on('close', finish);
   }
 
   // A persistent process connects to its RPC socket with {"stream": {"call", "channel"}} to reach the caller's stream.
@@ -358,6 +429,7 @@ export class AppsRuntime {
 
   #sendCall(proc: Persistent, id: string, method: string, vars: {input: unknown; call: CallInfo}, signal: AbortSignal): Promise<unknown> {
     return new Promise((resolve, reject) => {
+      if (this.#persistent.get(proc.key) !== proc) { reject(new PappaiError('pappai.failed', 'The handler exited')); return; }
       proc.pending.set(id, {resolve, reject});
       signal.addEventListener('abort', () => {
         if (!proc.pending.delete(id)) return;
@@ -368,10 +440,12 @@ export class AppsRuntime {
     });
   }
 
-  // Handler subscriptions of running apps: a persistent handler gets $.event, a per-call handler runs a process.
-  #onEvent(from: string, name: string, data: unknown, snap: import('./tree.ts').Snapshot) {
+  // Handler subscriptions of running apps: a persistent handler gets $.event; a per-call handler runs a process in its
+  // slot, bounded by the handler's timeout and stopped with the app. Events that find the queue full are dropped.
+  #onEvent(from: string, name: string, data: unknown, snap: Snapshot, to?: Selector) {
     for (const row of this.ctx.db.prepare("SELECT id FROM nodes WHERE type = 'app' AND status = 'running'").all() as {id: string}[]) {
       const app = row.id;
+      if (to !== undefined && !selects(snap, to, from, app)) continue;
       const manifest = this.effective(app);
       for (const [hname, h] of Object.entries(manifest?.handlers ?? {})) {
         const ids = Object.entries(h.subscriptions ?? {}).filter(([, sub]) =>
@@ -380,7 +454,8 @@ export class AppsRuntime {
         if (authorize(snap, app, {type: 'event', node: from, event: name, data}, {isReadOnly: () => false}) !== 'allowed') continue;
         const event = {name, from, data, subscriptionIds: ids};
         if (h.persistent) this.#ensure(app, hname, h).then(p => p.send({method: '$.event', params: event})).catch(() => {});
-        else this.#runOnce(app, h, {event}, new AbortController().signal).catch(() => {});
+        else this.#schedule(app, hname, h, h.timeoutMs !== undefined ? h.timeoutMs : DEFAULT_TIMEOUT, undefined,
+          signal => this.#runOnce(app, h, {event}, signal)).catch(() => {});
       }
     }
   }

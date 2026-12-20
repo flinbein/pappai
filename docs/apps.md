@@ -33,12 +33,17 @@ Configure with `$.app.configure({manifest, baseVersion?})` (`baseVersion` is 0 f
 | `concurrency`, `queue` | Simultaneous calls (default 16 persistent, 4 per call) and waiting calls (default 100); a full queue fails with `pappai.queue_full` |
 | `timeoutMs` | Time limit of a call including the queue (default 5 minutes, `null` for none). A feature's `timeoutMs` overrides it |
 | `onFailure` | `"error"` moves the APP to `error` when a process fails; otherwise only the call fails |
+| `inheritEnv` | `false` drops the [environment variables](environment.md) of the node; a list of names keeps only those. `run.env` is always set |
+
+`tempFiles` are written by the controller into a fresh directory for each process, which becomes that process's `/tmp`, and are removed when it exits. A process with `tempFiles` therefore does not see the APP's shared `/tmp`. Environment variables never appear on a command line.
+
+A method ignores a stream it does not declare. Events that start per-call processes share the handler's concurrency, queue and timeout; an event that finds the queue full is dropped, and stopping the APP ends these processes too.
 
 A per-call process returns its result with `pappai return JSON` or `pappai throw ERROR_JSON`, through `run.stdout`, or by its exit status: 0 gives `{}`, anything else `pappai.failed` with `data.exitCode`. A method cannot return an error code starting with `pappai.`. A result that does not match `schema.result` fails with `pappai.invalid_result`.
 
-A persistent process reads `{id, method, params: {input, call}}` lines on descriptor 3 and answers `{id, result}` or `{id, error}`. It also receives `{"method": "$.event", "params": {name, from, data, subscriptionIds}}` and `{"method": "$.cancel", "params": {id}}`. When it exits, its pending calls fail and a later call starts it again. On the same channel the process can send operations: `publish`, `call`, `update`, `fail` and others.
+A persistent process reads `{id, method, params: {input, call}}` lines on descriptor 3 and answers `{id, result}` or `{id, error}`. It also receives `{"method": "$.event", "params": {name, from, data, subscriptionIds}}` and `{"method": "$.cancel", "params": {id}}`. When it exits or closes descriptor 3, its pending calls fail and a later call starts it again; a handler that exits with an error five times in a minute moves the APP to `error`. On the same channel the process can send operations: `publish`, `call`, `update`, `fail` and others.
 
-Every handler process can use `/run/pappai/rpc.sock` as the APP. From there it may run `pappai update JSON` (change handlers and features until the APP restarts), `pappai fail REASON` (move the APP to `error`) and `pappai secret set KEY VALUE`.
+Every handler process can use `/run/pappai/rpc.sock` as the APP. From there it may run `pappai update JSON` (change handlers and features until the APP restarts), `pappai fail REASON` (move the APP to `error`) and `pappai secret set KEY [VALUE|-] [--delete]` or `pappai secret list`. `$.secrets.set` answers `restartRequired: true` when a running persistent process substituted that secret at its start.
 
 ## Substitutions
 
