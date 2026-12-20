@@ -21,7 +21,8 @@ export type LevelOptions = {initiator?: string; withoutData?: boolean; isReadOnl
 
 const FIELDS = new Set(['node', 'methods', 'events', 'discover', 'checkPermissions', 'lease', 'network', 'http', 'membership', 'deny', 'readOnly']);
 const BOOLEAN_FIELDS = ['discover', 'checkPermissions', 'network', 'http', 'membership', 'deny', 'readOnly'] as const;
-const ajv = new Ajv({strict: true, allErrors: false});
+// Unknown keywords are rejected; the stricter style checks are relaxed for hand-written permission schemas.
+const ajv = new Ajv({strict: true, strictRequired: false, strictTypes: false, strictTuples: false, allErrors: false});
 const compiled = new Map<string, ValidateFunction>();
 
 function compile(schema: unknown): ValidateFunction {
