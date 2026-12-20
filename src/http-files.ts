@@ -108,7 +108,7 @@ export async function putFile(ctx: Context, req: IncomingMessage, res: ServerRes
       pending = Buffer.concat([pending, chunk as Buffer]);
       while (pending.length >= CHUNK) { await flush(pending.subarray(0, CHUNK)); pending = pending.subarray(CHUNK); }
     }
-    if (pending.length || !created) await flush(pending);
+    if (pending.length || !started) await flush(pending);
     await op(conn, 'move', {from: tmp, to: path, overwrite: mode === 'replace', preserveMode: true});
   } catch (e) {
     if (started) await op(conn, 'remove', {path: tmp}).catch(() => {});

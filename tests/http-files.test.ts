@@ -109,6 +109,8 @@ test('Range: an inverted range is ignored, one past the end is 416', {skip: !lin
 
 test('PUT: long names, kept modes, one winner among creates, nothing left behind', {skip: !linux}, async t => {
   const w = await world(t);
+  assert.equal((await w.http('PUT', `/api/files${w.base}/data/empty?mode=create`, '')).status, 200);
+  assert.equal(readFileSync(join(w.base, 'data', 'empty'), 'utf8'), '');
   const long = 'n'.repeat(240);
   assert.equal((await w.http('PUT', `/api/files${w.base}/data/${long}?mode=create`, 'x')).status, 200);
   const script = join(w.base, 'data', 'run.sh');
