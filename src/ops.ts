@@ -61,7 +61,8 @@ const help: Op = (params, conn) => {
   for (const [name, m] of Object.entries(SYSTEM_METHODS)) {
     if (!!m.plus === virtual && m.types.includes(base.type)) methods[name] = {readOnly: m.readOnly, schema: m.schema};
   }
-  return {node: {id: node, type: base.type, name: base.name}, methods, features: {}};
+  const features = virtual || base.type !== 'app' ? {} : conn.ctx.tree.app(base.id).contract;
+  return {node: {id: node, type: base.type, name: base.name}, methods, features};
 };
 
 const ACTION_TYPES = new Set(['call', 'event', 'discover', 'help', 'checkPermissions', 'membership', 'lease', 'network', 'http', 'read', 'write']);

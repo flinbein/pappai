@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Connection } from '../src/connection.ts';
+import { createContext } from '../src/context.ts';
+import { openDatabase } from '../src/db.ts';
+import { validateManifest } from '../src/manifest.ts';
+import { builtinOps } from '../src/ops.ts';
+
+export const MANIFEST = {
+  handlers: {
+    main: {run: {command: '/bin/sh', args: ['-c', 'echo {{input.text}}'], stdout: 'text'}},
+    srv: {run: {command: '/usr/bin/python3', args: ['/app/srv.py']}, persistent: true, autorun: false, concurrency: 2},
+  },
+  features: {
+    'echo.say': {type: 'method', handler: 'main', description: 'Echo text.', readOnly: true, schema: {input: {type: 'object', properties: {text: {type: 'string'}}, required: ['text']}, result: {type: 'string'}}},
+    'echo.dump': {type: 'method', handler: 'srv', description: 'Dump.', streams: {stdout: 'optional'}},
+    'echo.said': {type: 'event', description: 'Something was said.', schema: {data: {type: 'object'}}},
+  },
+};
+
+const pathOf = (m: unknown) => { try { validateManifest(m); } catch (e: any) { assert.equal(e.code, 'pappai.invalid_input'); return e.data?.path; } assert.fail('accepted'); };
+
+test('a valid manifest and invalid ones', () => {
+  assert.deepEqual(validateManifest(MANIFEST), MANIFEST);
+  const bad = (patch: (m: any) => void) => { const m = structuredClone(MANIFEST); patch(m); return pathOf(m); };
+  assert.equal(bad(m => { delete m.features['echo.say'].handler; }), '/features/echo.say/handler');
+  assert.equal(bad(m => { m.features['echo.say'].handler = 'nope'; }), '/features/echo.say/handler');
+  assert.equal(bad(m => { m.features['$.bad'] = {type: 'event', description: 'x'}; }), '/features/$.bad');
+  assert.equal(bad(m => { m.features['echo.dump'].handler = 'main'; }), '/features/echo.dump/streams');
+  assert.equal(bad(m => { m.handlers.main.run.args = ['{{secret.token}}']; }), '/handlers/main/run/args');
+  assert.equal(bad(m => { m.handlers.main.run.args = [{$json: {t: {$: 'secret.token'}}}]; }), '/handlers/main/run/args');
+  assert.equal(bad(m => { m.handlers.main.run.args = [{$lit: '{{a}}', replace: {a: '{{secret.x}}'}}]; }), '/handlers/main/run/args');
+  assert.equal(bad(m => { m.handlers.main.run.command = '{{input.cmd}}'; }), '/handlers/main/run/command');
+  assert.equal(bad(m => { m.handlers.main.bogus = 1; }), '/handlers/main/bogus');
+  assert.equal(bad(m => { m.features['echo.said'].schema.data = {type: 'nonsense'}; }), '/features/echo.said/schema');
+});
+
+function world() {
+  const ctx = createContext(openDatabase(join(mkdtempSync(join(tmpdir(), 'pappai-man-')), 'pappai.sqlite')));
+  const out: any[] = [];
+  const conn = new Connection(ctx, {nodeId: '~', owner: true}, l => out.push(JSON.parse(l)), builtinOps);
+  ctx.bus.attach(conn);
+  let n = 0;
+  const req = async (method: string, params: unknown) => { const id = ++n; conn.receive(Buffer.from(JSON.stringify({id, method, params}) + '\n')); await new Promise(r => setImmediate(r)); return out.find(m => m.id === id); };
+  return {ctx, out, req};
+}
+
+test('configure an app, contract, events and help', async () => {
+  const {ctx, out, req} = world();
+  const app = ctx.tree.create('~', 'app', {name: 'echo'}).id;
+  assert.equal((await req('call', {node: app, method: '$.app.get'})).result.status, 'unconfigured');
+  await req('subscriptions.add', {subscriptions: [{id: 'a'}]});
+  assert.deepEqual((await req('call', {node: app, method: '$.app.configure', input: {manifest: MANIFEST, baseVersion: 0}})).result, {version: 1});
+  assert.equal((await req('call', {node: app, method: '$.app.get'})).result.status, 'stopped');
+  const names = out.filter(m => m.method === '$.event').map(m => m.params.name);
+  assert.ok(names.includes('$.app.manifest.changed') && names.includes('$.app.contract.changed'));
+  assert.equal((await req('call', {node: app, method: '$.app.configure', input: {manifest: MANIFEST, baseVersion: 0}})).error.code, 'pappai.conflict');
+  assert.deepEqual((await req('call', {node: app, method: '$.app.manifest.get'})).result, {manifest: MANIFEST, version: 1});
+  const help = (await req('help', {node: app})).result;
+  assert.equal(help.features['echo.say'].readOnly, true);
+  assert.equal(help.features['echo.said'].type, 'event');
+  const reader = ctx.tree.create('~', 'app', {name: 'r', permissions: [{node: true, methods: true, readOnly: true}]}).id;
+  const {authorize} = await import('../src/authorize.ts');
+  const {isReadOnly} = await import('../src/system.ts');
+  const snap = ctx.tree.snapshot();
+  assert.equal(authorize(snap, reader, {type: 'call', node: app, method: 'echo.say'}, {isReadOnly}), 'allowed');
+  assert.equal(authorize(snap, reader, {type: 'call', node: app, method: 'echo.dump'}, {isReadOnly}), 'denied');
+});

@@ -6,7 +6,7 @@ import type { Snapshot, TreeNode } from '../src/tree.ts';
 function snap(spec: [id: string, parent: string | null, type: string][], members: Record<string, string[]> = {}): Snapshot {
   const nodes = new Map<string, TreeNode>(), children = new Map<string, string[]>();
   for (const [id, parentId, type] of spec) {
-    nodes.set(id, {id, parentId, type, name: id, icon: null, description: null, version: 1, permissions: [], account: null, files: {open: []}, env: {vars: {}}} as TreeNode);
+    nodes.set(id, {id, parentId, type, name: id, icon: null, description: null, version: 1, permissions: [], account: null, files: {open: []}, env: {vars: {}}, contract: {}} as TreeNode);
     children.set(id, []);
   }
   for (const [id, parent] of spec) if (parent) children.get(parent)!.push(id);

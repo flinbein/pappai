@@ -43,6 +43,11 @@ const migrations: string[] = [
   `ALTER TABLE nodes ADD COLUMN env TEXT NOT NULL DEFAULT '{"inherit":true,"vars":{}}';
   ALTER TABLE nodes ADD COLUMN env_version INTEGER NOT NULL DEFAULT 1;
   UPDATE nodes SET env = '{"vars":{"HOME":"/workspace"}}' WHERE id = '~';`,
+  `ALTER TABLE nodes ADD COLUMN status TEXT;
+  ALTER TABLE nodes ADD COLUMN status_reason TEXT;
+  ALTER TABLE nodes ADD COLUMN manifest TEXT;
+  ALTER TABLE nodes ADD COLUMN manifest_version INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE nodes ADD COLUMN contract TEXT NOT NULL DEFAULT '{}';`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

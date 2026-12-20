@@ -8,7 +8,7 @@ import { normalizeIcon } from './icons.ts';
 import { PappaiError } from './protocol.ts';
 
 export type Rules = unknown[] | null;
-export type TreeNode = NodeRow & {permissions: Rules; account: string | null; files: FilesSettings; env: EnvSettings};
+export type TreeNode = NodeRow & {permissions: Rules; account: string | null; files: FilesSettings; env: EnvSettings; contract: Record<string, {type: string; readOnly?: boolean; [k: string]: unknown}>};
 export type Snapshot = {
   nodes: Map<string, TreeNode>;
   children: Map<string, string[]>;
@@ -47,8 +47,8 @@ export class Tree {
   snapshot(): Snapshot {
     const nodes = new Map<string, TreeNode>();
     const children = new Map<string, string[]>();
-    for (const r of this.db.prepare('SELECT id, parent_id, type, name, icon, description, version, permissions, account, files, env FROM nodes ORDER BY created_at, rowid').all() as any[]) {
-      nodes.set(r.id, {id: r.id, parentId: r.parent_id, type: r.type, name: r.name, icon: r.icon, description: r.description, version: r.version, permissions: JSON.parse(r.permissions), account: r.account, files: JSON.parse(r.files), env: JSON.parse(r.env)});
+    for (const r of this.db.prepare('SELECT id, parent_id, type, name, icon, description, version, permissions, account, files, env, contract FROM nodes ORDER BY created_at, rowid').all() as any[]) {
+      nodes.set(r.id, {id: r.id, parentId: r.parent_id, type: r.type, name: r.name, icon: r.icon, description: r.description, version: r.version, permissions: JSON.parse(r.permissions), account: r.account, files: JSON.parse(r.files), env: JSON.parse(r.env), contract: JSON.parse(r.contract)});
       children.set(r.id, []);
     }
     for (const n of nodes.values()) if (n.parentId) children.get(n.parentId)?.push(n.id);
@@ -204,6 +204,30 @@ export class Tree {
       this.db.prepare('UPDATE nodes SET files = ?, files_version = files_version + 1 WHERE id = ?').run(JSON.stringify(files), id);
       return version + 1;
     });
+  }
+
+  app(id: string): {status: string; reason: string | null; manifest: unknown; version: number; contract: Record<string, unknown>} {
+    const r = this.db.prepare('SELECT type, status, status_reason, manifest, manifest_version, contract FROM nodes WHERE id = ?').get(id) as any;
+    if (!r) throw notFound(id);
+    return {status: r.status ?? (r.manifest ? 'stopped' : 'unconfigured'), reason: r.status_reason, manifest: r.manifest ? JSON.parse(r.manifest) : null, version: r.manifest_version, contract: JSON.parse(r.contract)};
+  }
+
+  setManifest(id: string, manifest: unknown, contract: Record<string, unknown>, baseVersion?: number): number {
+    return this.#tx(() => {
+      const {version, status} = this.app(id);
+      if (baseVersion !== undefined && baseVersion !== version) throw conflict();
+      this.db.prepare(`UPDATE nodes SET manifest = ?, manifest_version = manifest_version + 1, contract = ?, status = ? WHERE id = ?`)
+        .run(JSON.stringify(manifest), JSON.stringify(contract), status === 'unconfigured' ? 'stopped' : status, id);
+      return version + 1;
+    });
+  }
+
+  setContract(id: string, contract: Record<string, unknown>): void {
+    this.db.prepare('UPDATE nodes SET contract = ? WHERE id = ?').run(JSON.stringify(contract), id);
+  }
+
+  setStatus(id: string, status: string, reason: string | null = null): void {
+    this.db.prepare('UPDATE nodes SET status = ?, status_reason = ? WHERE id = ?').run(status, reason, id);
   }
 
   env(id: string): {env: EnvSettings; version: number} {

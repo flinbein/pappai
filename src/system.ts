@@ -6,6 +6,7 @@ import type { NodeType } from './db.ts';
 import { PappaiError } from './protocol.ts';
 import { computeEnv, validateEnv } from './env.ts';
 import { validateFiles } from './files-format.ts';
+import { contractOf, validateManifest } from './manifest.ts';
 import { filesState } from './files-state.ts';
 import { computeKeys } from './keys.ts';
 import { validateRules } from './rules.ts';
@@ -154,6 +155,19 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     })},
   '$.files.state': {readOnly: true, types: FILE_NODES, schema: obj(),
     handler: (conn, node) => { const snap = conn.ctx.tree.snapshot(); return filesState(snap, computeKeys(snap), node); }},
+  '$.app.get': {readOnly: true, types: ['app'], schema: obj(),
+    handler: (conn, node) => { const a = conn.ctx.tree.app(node); return {status: a.status, reason: a.reason, manifestVersion: a.version}; }},
+  '$.app.manifest.get': {readOnly: true, types: ['app'], schema: obj(),
+    handler: (conn, node) => { const a = conn.ctx.tree.app(node); return {manifest: a.manifest, version: a.version}; }},
+  '$.app.configure': {readOnly: false, types: ['app'], schema: obj({manifest: {}, baseVersion: {type: 'integer', minimum: 0}}, ['manifest']),
+    handler: (conn, node, {manifest, baseVersion}) => {
+      const m = validateManifest(manifest);
+      const v = conn.ctx.tree.setManifest(node, m, contractOf(m), baseVersion);
+      conn.ctx.bus.emit(node, '$.app.manifest.changed', {version: v});
+      conn.ctx.bus.emit(node, '$.app.contract.changed', {});
+      conn.ctx.apps?.reconfigured(node);
+      return {version: v};
+    }},
   '$.env.get': {readOnly: true, types: FILE_NODES, schema: obj(), handler: (conn, node) => conn.ctx.tree.env(node)},
   '$.env.set': {readOnly: false, types: FILE_NODES, schema: obj({env: {}, baseVersion: version}, ['env']),
     handler: (conn, node, {env, baseVersion}) => {

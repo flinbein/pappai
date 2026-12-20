@@ -139,7 +139,9 @@ function matchCapability(rule: Rule, action: Action, opts: LevelOptions): Match 
 
 export function levelDecision(snap: Snapshot, rules: Rules, owner: string, action: Action, opts: LevelOptions): Decision {
   if (rules === null) return 'allowed';
-  return decide(snap, rules, owner, action, opts, 0);
+  // System methods are marked by pappai; application features by the target's current contract.
+  const isReadOnly = (node: string, method: string) => method.startsWith('$.') ? opts.isReadOnly(node, method) : !!snap.nodes.get(node)?.contract?.[method]?.readOnly;
+  return decide(snap, rules, owner, action, {...opts, isReadOnly}, 0);
 }
 
 // The first matching rule decides. A schema that cannot be evaluated without data splits the walk:
