@@ -50,6 +50,7 @@ export class AppsRuntime {
   #layers = new Map<string, Manifest>();        // run-time changes made with update, until the app restarts
   #persistent = new Map<string, Persistent>();
   #starting = new Map<string, Promise<Persistent>>();
+  #callStreams = new Map<string, {app: string; stdin?: Readable; stdout?: Writable; ended: Promise<void>[]; opened?: () => void}>();
 
   #ops: Map<string, Op>;
 
@@ -128,9 +129,16 @@ export class AppsRuntime {
     if (!manifest || !feature || feature.type !== 'method') throw new PappaiError('pappai.not_found', `Unknown method ${method}`);
     if (a.status !== 'running') throw new PappaiError('pappai.app_stopped', 'The app is not running');
     check(feature.schema?.input, input, 'pappai.invalid_input', 'input');
+    const declared = feature.streams ?? {};
+    if (declared.terminal === 'required') throw new PappaiError('pappai.terminal_required', `${method} needs a terminal`);
+    for (const ch of ['stdin', 'stdout'] as const) {
+      if (declared[ch] === 'required' && !opts.stdio?.[ch]) throw new PappaiError('pappai.invalid_input', `${method} needs a ${ch} stream`);
+      if (!declared[ch] && opts.stdio?.[ch]) throw new PappaiError('pappai.invalid_input', `${method} does not declare a ${ch} stream`);
+    }
     const handlerName = feature.handler!;
     const handler = manifest.handlers[handlerName];
-    const call: CallInfo = {id: randomUUID(), method, from: opts.from, lease: null, holder: null, streams: {}};
+    const call: CallInfo = {id: randomUUID(), method, from: opts.from, lease: null, holder: null,
+      streams: {...(opts.stdio?.stdin ? {stdin: true} : {}), ...(opts.stdio?.stdout ? {stdout: true} : {})}};
     const running: Running = {abort: new AbortController()};
     const abort = (reason: PappaiError) => { if (!running.abort.signal.aborted) running.abort.abort(reason); };
     opts.signal?.addEventListener('abort', () => abort(opts.signal!.reason instanceof PappaiError ? opts.signal!.reason : new PappaiError('pappai.cancelled', 'The call was cancelled')), {once: true});
@@ -159,7 +167,7 @@ export class AppsRuntime {
       slot.active++;
       try {
         const result = handler.persistent
-          ? await this.#callPersistent(app, handlerName, handler, method, {input, call}, running.abort.signal)
+          ? await this.#callPersistent(app, handlerName, handler, method, {input, call}, running.abort.signal, opts.stdio)
           : await this.#runOnce(app, handler, {input, call}, running.abort.signal, opts.stdio);
         check(feature.schema?.result, result, 'pappai.invalid_result', 'result');
         return result;
@@ -310,9 +318,45 @@ export class AppsRuntime {
     socket.on('close', () => conn.close());
   }
 
-  async #callPersistent(app: string, name: string, handler: Handler, method: string, vars: {input: unknown; call: CallInfo}, signal: AbortSignal): Promise<unknown> {
+  // A persistent process connects to its RPC socket with {"stream": {"call", "channel"}} to reach the caller's stream.
+  acceptCallStream(socket: Duplex, listener: {nodeId: string}, header: {call?: unknown; channel?: unknown}): boolean {
+    const entry = typeof header.call === 'string' ? this.#callStreams.get(header.call) : undefined;
+    if (!entry || entry.app !== listener.nodeId) return false;
+    if (header.channel === 'stdout' && entry.stdout) {
+      const out = entry.stdout;
+      entry.stdout = undefined;
+      socket.pipe(out, {end: false});
+      entry.ended.push(new Promise(r => { socket.once('end', r); socket.once('close', r); }));
+      socket.resume();
+      entry.opened?.();
+      return true;
+    }
+    if (header.channel === 'stdin' && entry.stdin) {
+      entry.stdin.pipe(socket);
+      entry.stdin = undefined;
+      return true;
+    }
+    return false;
+  }
+
+  async #callPersistent(app: string, name: string, handler: Handler, method: string, vars: {input: unknown; call: CallInfo}, signal: AbortSignal,
+    stdio?: {stdin?: Readable; stdout?: Writable}): Promise<unknown> {
     const proc = await this.#ensure(app, name, handler);
     const id = vars.call.id;
+    const entry: {app: string; stdin?: Readable; stdout?: Writable; ended: Promise<void>[]; opened?: () => void} = {app, stdin: stdio?.stdin, stdout: stdio?.stdout, ended: []};
+    if (stdio?.stdin || stdio?.stdout) this.#callStreams.set(id, entry);
+    try {
+      const result = await this.#sendCall(proc, id, method, vars, signal);
+      // The process opens stdout before it answers, but the two connections race here: give the stream a moment.
+      if (entry.stdout) await new Promise<void>(r => { entry.opened = r; setTimeout(r, 500); });
+      await Promise.race([Promise.all(entry.ended), new Promise(r => setTimeout(r, 10_000))]);
+      return result;
+    } finally {
+      this.#callStreams.delete(id);
+    }
+  }
+
+  #sendCall(proc: Persistent, id: string, method: string, vars: {input: unknown; call: CallInfo}, signal: AbortSignal): Promise<unknown> {
     return new Promise((resolve, reject) => {
       proc.pending.set(id, {resolve, reject});
       signal.addEventListener('abort', () => {

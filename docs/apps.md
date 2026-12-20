@@ -1,0 +1,55 @@
+# Applications
+
+> This page describes pappai v2. Terminal methods, HTTP handlers and setup sessions are planned and documented when implemented.
+
+An APP is configured with a manifest of the built-in controller: named **handlers** that run processes and the **features** they serve. The features are the APP's contract.
+
+```json
+{
+  "handlers": {
+    "reader": {"run": {"command": "/usr/bin/python3", "args": ["/app/reader.py"]}, "persistent": true, "autorun": true,
+               "subscriptions": {"mail": {"node": "MAILBOX_ID", "events": "mail.received"}}},
+    "export": {"run": {"command": "/app/export", "args": ["--format", "{{input.format}}"], "stdout": "json"}, "concurrency": 1}
+  },
+  "features": {
+    "inbox.status": {"type": "method", "handler": "reader", "description": "Read the inbox status.", "readOnly": true},
+    "inbox.export": {"type": "method", "handler": "export", "description": "Export the inbox.",
+                     "schema": {"input": {"type": "object", "required": ["format"]}}},
+    "inbox.changed": {"type": "event", "description": "The inbox changed.", "schema": {"data": {"type": "object"}}}
+  }
+}
+```
+
+Configure with `$.app.configure({manifest, baseVersion?})` (`baseVersion` is 0 for the first manifest) and read it with `$.app.manifest.get`. An APP is `unconfigured` until its first manifest, then `stopped`. Start and stop it with `$.lifecycle.start` and `$.lifecycle.stop`; `$.lifecycle.changed` reports `running`, `stopping`, `stopped` and `error`. A new manifest restarts a running APP. Calls to a stopped APP fail with `pappai.app_stopped`.
+
+## Handlers
+
+| Field | Meaning |
+| --- | --- |
+| `run` | `command` (a literal path), `args`, `env`, `cwd`, `stdin`, `stdout` (`json` or `text`: the result is the process output) and `tempFiles` |
+| `persistent` | One long-running process receives calls and events on descriptor 3. Otherwise each call or event starts a process |
+| `autorun` | Start the persistent process when the APP starts |
+| `subscriptions` | `{ID: {node?, events?}}`: events that wake the handler. The APP needs the `events` permission on the source |
+| `concurrency`, `queue` | Simultaneous calls (default 16 persistent, 4 per call) and waiting calls (default 100); a full queue fails with `pappai.queue_full` |
+| `timeoutMs` | Time limit of a call including the queue (default 5 minutes, `null` for none). A feature's `timeoutMs` overrides it |
+| `onFailure` | `"error"` moves the APP to `error` when a process fails; otherwise only the call fails |
+
+A per-call process returns its result with `pappai return JSON` or `pappai throw ERROR_JSON`, through `run.stdout`, or by its exit status: 0 gives `{}`, anything else `pappai.failed` with `data.exitCode`. A method cannot return an error code starting with `pappai.`. A result that does not match `schema.result` fails with `pappai.invalid_result`.
+
+A persistent process reads `{id, method, params: {input, call}}` lines on descriptor 3 and answers `{id, result}` or `{id, error}`. It also receives `{"method": "$.event", "params": {name, from, data, subscriptionIds}}` and `{"method": "$.cancel", "params": {id}}`. When it exits, its pending calls fail and a later call starts it again. On the same channel the process can send operations: `publish`, `call`, `update`, `fail` and others.
+
+Every handler process can use `/run/pappai/rpc.sock` as the APP. From there it may run `pappai update JSON` (change handlers and features until the APP restarts), `pappai fail REASON` (move the APP to `error`) and `pappai secret set KEY VALUE`.
+
+## Substitutions
+
+Substitutions work only in `run`. A string is a template: `"--name={{input.name}}"`. `{"$": "input.list", "spread": true}` passes a list as separate arguments, `join` joins it, `json` serializes a value and `default` covers a missing one. `{"$lit": …}` is taken literally, `{"$json": …}` builds a JSON value, and `{"$opt": [...]}` is a group of arguments that disappears when a value is missing. Namespaces: `input`, `call`, `event`, `app` and `secret`. Secrets cannot appear in `args`; pass them through `env`, `stdin` or `tempFiles`.
+
+## Secrets
+
+`$.secrets.set({key, value})` stores a secret and `null` deletes it. `$.secrets.list` returns keys and change times. Nothing reads a secret's value except a substitution at launch; a missing secret fails the launch with `reason: "secret_missing"`.
+
+## Calls, streams and events
+
+`call` runs a feature after checking the caller's `methods` permission and the input schema. A feature can declare `streams: {stdin, stdout}` as `optional` or `required`. The caller adds `streamKey` and `streams` to `call` and opens one connection per stream, as with [`run`](processes.md#pappai-run). A persistent process reaches the caller's stream by connecting to its socket with `{"stream": {"call": CALL_ID, "channel": "stdout"}}`. `pappai call` connects required streams always, and optional ones when the corresponding descriptor is redirected; `--result FILE` saves the result when stdout carries data. `cancel({id})` cancels an outstanding call with `pappai.cancelled`.
+
+An APP publishes an event of its contract with `publish({event, data, to?})`; the data must match `schema.data`, and `to` limits the receivers. `pappai publish EVENT [JSON]` and `pappai subscribe [NODE [PATTERN]]` do the same from the command line.

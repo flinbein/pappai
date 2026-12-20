@@ -21,7 +21,10 @@ export function serveConnections(server: Server, ctx: Context, identity: Connect
         socket.pause();
         const rest = head.subarray(nl + 1);
         if (rest.length) socket.unshift(rest);
-        if (!ctx.streams.accept(socket, identity, header.stream)) socket.destroy();
+        const accepted = header.stream.call !== undefined
+          ? ctx.apps?.acceptCallStream?.(socket, identity, header.stream) ?? false
+          : ctx.streams.accept(socket, identity, header.stream);
+        if (!accepted) socket.destroy();
         return;
       }
       serveProtocol(socket, ctx, identity, head, ops);

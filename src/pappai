@@ -13,7 +13,8 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai discover [--description]
   pappai help NODE
   pappai checkPermissions JSON|@FILE
-  pappai call NODE METHOD [JSON|@FILE]
+  pappai call NODE METHOD [JSON|@FILE] [--stdin|--no-stdin] [--stdout|--no-stdout] [--result FILE]
+  pappai subscribe [NODE [PATTERN]]
   pappai publish EVENT [JSON] [--to SELECTOR]
   pappai return JSON | throw ERROR_JSON | fail REASON | update JSON   (inside a handler process)
   pappai files ls|stat|read|write|mkdir|rm|mv|cp|access PATH...
@@ -100,10 +101,31 @@ def build_request(args):
     if op == 'files':
         return build_files(rest)
     if op == 'call':
-        if len(rest) not in (2, 3):
+        flags = {}
+        positional = []
+        it = iter(rest)
+        for a in it:
+            if a in ('--stdin', '--stdout'):
+                flags[a[2:]] = True
+            elif a in ('--no-stdin', '--no-stdout'):
+                flags[a[5:]] = False
+            elif a == '--result':
+                flags['result'] = next(it, None) or usage('--result requires FILE')
+            else:
+                positional.append(a)
+        if len(positional) not in (2, 3):
             usage('call requires NODE METHOD [JSON]')
-        params = {'node': rest[0], 'method': rest[1], 'input': parse_json(rest[2]) if len(rest) == 3 else {}}
-        return 'call', params
+        params = {'node': positional[0], 'method': positional[1], 'input': parse_json(positional[2]) if len(positional) == 3 else {}}
+        return 'call', dict(params, _flags=flags)
+    if op == 'subscribe':
+        if len(rest) > 2:
+            usage('subscribe takes [NODE [PATTERN]]')
+        sub = {'id': 'cli'}
+        if rest:
+            sub['node'] = rest[0]
+        if len(rest) == 2:
+            sub['events'] = rest[1]
+        return 'subscribe', {'subscriptions': [sub]}
     usage(f'unknown command: {op}')
 
 
@@ -226,6 +248,94 @@ def run_process(path, identity, params):
     return 128 + signals.get(result.get('signal'), 1)
 
 
+def call_with_streams(path, identity, params, flags):
+    """Calls a method, connecting the streams it declares (required always, optional when redirected)."""
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    conn.connect(path)
+    reader = Replies(conn)
+    if identity is not None:
+        send(conn, {'id': 0, 'method': 'as', 'params': {'node': identity}})
+        reply = reader.wait(0)
+        if reply is None or 'error' in reply:
+            return report(reply)
+    send(conn, {'id': 2, 'method': 'help', 'params': {'node': params['node']}})
+    info = reader.wait(2)
+    declared = {}
+    if info and 'result' in info:
+        declared = (info['result'].get('features', {}).get(params['method']) or {}).get('streams', {})
+    streams = []
+    for name, redirected in (('stdin', not sys.stdin.isatty()), ('stdout', not sys.stdout.isatty())):
+        level = declared.get(name)
+        wanted = flags.get(name)
+        if wanted is True or (wanted is None and (level == 'required' or (level == 'optional' and redirected))):
+            if not level:
+                usage(f'{params["method"]} does not declare a {name} stream')
+            streams.append(name)
+    if not streams:
+        send(conn, {'id': 1, 'method': 'call', 'params': params})
+        return finish_call(reader.wait(1), flags, printed=False)
+    key = uuid.uuid4().hex + uuid.uuid4().hex
+    send(conn, {'id': 1, 'method': 'call', 'params': dict(params, streamKey=key, streams=streams)})
+    threads = []
+    for name in streams:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.connect(path)
+        s.sendall((json.dumps({'stream': {'key': key, 'channel': name}}) + '\n').encode())
+        if name == 'stdin':
+            threads.append(threading.Thread(target=pump, args=(sys.stdin.buffer, s, lambda s=s: s.shutdown(socket.SHUT_WR)), daemon=True))
+        else:
+            threads.append(threading.Thread(target=pump, args=(s, sys.stdout.buffer)))
+    for t in threads:
+        t.start()
+    reply = reader.wait(1)
+    for t in threads:
+        if not t.daemon:
+            t.join(timeout=5)
+    return finish_call(reply, flags, printed='stdout' in streams)
+
+
+def finish_call(reply, flags, printed):
+    if reply is None or 'error' in reply:
+        return report(reply)
+    result = json.dumps(reply.get('result'), ensure_ascii=False) + '\n'
+    if flags.get('result'):
+        with open(flags['result'], 'w', encoding='utf-8') as f:
+            f.write(result)
+    elif not printed:
+        sys.stdout.write(result)
+    return 0
+
+
+def subscribe(path, identity, params):
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    conn.connect(path)
+    reader = Replies(conn)
+    if identity is not None:
+        send(conn, {'id': 0, 'method': 'as', 'params': {'node': identity}})
+        reply = reader.wait(0)
+        if reply is None or 'error' in reply:
+            return report(reply)
+    send(conn, {'id': 1, 'method': 'subscriptions.add', 'params': params})
+    reply = reader.wait(1)
+    if reply is None or 'error' in reply:
+        return report(reply)
+    threading.Thread(target=lambda: (sys.stdin.read(), os._exit(0)), daemon=True).start()
+    try:
+        while True:
+            while b'\n' in reader.buf:
+                line, reader.buf = reader.buf.split(b'\n', 1)
+                message = json.loads(line)
+                if message.get('method') == '$.event':
+                    sys.stdout.write(json.dumps(message['params'], ensure_ascii=False) + '\n')
+                    sys.stdout.flush()
+            chunk = conn.recv(65536)
+            if not chunk:
+                return 1
+            reader.buf += chunk
+    except KeyboardInterrupt:
+        return 0
+
+
 def choose_socket(explicit):
     if explicit:
         return explicit
@@ -258,6 +368,13 @@ def main(argv):
     if method == 'run':
         conn.close()
         return run_process(path, identity, params)
+    if method == 'call':
+        conn.close()
+        flags = params.pop('_flags', {})
+        return call_with_streams(path, identity, params, flags)
+    if method == 'subscribe':
+        conn.close()
+        return subscribe(path, identity, params)
     with conn:
         reader = Replies(conn)
         if identity is not None:

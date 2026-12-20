@@ -103,8 +103,8 @@ const as: Op = (params, conn) => {
   return me({}, conn);
 };
 
-const call: Op = (params, conn) => {
-  const {node, method, input} = object(params);
+const call: Op = async (params, conn) => {
+  const {node, method, input, streamKey, streams = []} = object(params);
   if (typeof node !== 'string' || typeof method !== 'string') throw new PappaiError('pappai.invalid_input', 'call requires string node and method');
   if (method.startsWith('$.')) return callSystem(conn, node, method, input ?? {});
   const target = conn.ctx.tree.get(node);
@@ -112,10 +112,23 @@ const call: Op = (params, conn) => {
   const data = input ?? {};
   if (authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method, data}, {owner: conn.identity.owner, isReadOnly}) !== 'allowed')
     throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
+  if (!Array.isArray(streams) || !streams.every(c => c === 'stdin' || c === 'stdout')) throw new PappaiError('pappai.invalid_input', 'streams lists stdin and stdout');
+  const requestId = conn.currentRequestId;
   const abort = new AbortController();
-  conn.onCancel(conn.currentRequestId, () => abort.abort(new PappaiError('pappai.cancelled', 'The call was cancelled')));
+  conn.onCancel(requestId, () => abort.abort(new PappaiError('pappai.cancelled', 'The call was cancelled')));
   conn.onClose(() => abort.abort(new PappaiError('pappai.cancelled', 'The connection closed')));
-  return conn.ctx.apps.call(node, method, data, {from: conn.identity.nodeId, signal: abort.signal});
+  const sockets = streams.length
+    ? await conn.ctx.streams.expect(streamKey as string, conn.identity.nodeId, streams as string[], conn.ctx.streamTimeoutMs ?? 10_000)
+    : new Map();
+  try {
+    const result = await conn.ctx.apps.call(node, method, data, {from: conn.identity.nodeId, signal: abort.signal,
+      stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout')}});
+    const out = sockets.get('stdout');
+    if (out) await new Promise(r => { out.end(); out.once('close', r); setTimeout(r, 2000); });
+    return result;
+  } finally {
+    for (const s of sockets.values()) s.destroy();
+  }
 };
 
 const STREAM_CHANNELS = new Set(['stdin', 'stdout', 'stderr']);
