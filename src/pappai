@@ -14,7 +14,8 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai help NODE
   pappai checkPermissions JSON|@FILE
   pappai call NODE METHOD [JSON|@FILE]
-  pappai return JSON | throw ERROR_JSON | fail REASON   (inside a handler process)
+  pappai publish EVENT [JSON] [--to SELECTOR]
+  pappai return JSON | throw ERROR_JSON | fail REASON | update JSON   (inside a handler process)
   pappai files ls|stat|read|write|mkdir|rm|mv|cp|access PATH...
   pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]"""
 
@@ -78,6 +79,24 @@ def build_request(args):
         if len(rest) != 1:
             usage('fail requires REASON')
         return 'fail', {'reason': rest[0]}
+    if op == 'update':
+        if len(rest) != 1:
+            usage('update requires JSON')
+        return 'update', parse_json(rest[0])
+    if op == 'publish':
+        to = None
+        if '--to' in rest:
+            i = rest.index('--to')
+            if i + 1 >= len(rest):
+                usage('--to requires a selector')
+            to = rest[i + 1]
+            rest = rest[:i] + rest[i + 2:]
+        if len(rest) not in (1, 2):
+            usage('publish requires EVENT [JSON]')
+        params = {'event': rest[0], 'data': parse_json(rest[1]) if len(rest) == 2 else {}}
+        if to is not None:
+            params['to'] = to
+        return 'publish', params
     if op == 'files':
         return build_files(rest)
     if op == 'call':

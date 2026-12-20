@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Readable, Writable } from 'node:stream';
+import type { Duplex, Readable, Writable } from 'node:stream';
 import { authorize } from './authorize.ts';
 import type { Context, Identity, Op } from './connection.ts';
 import { computeEnv } from './env.ts';
@@ -22,6 +22,8 @@ export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: b
   network?: boolean;            // overrides the network permit (only to remove it)
   trustedForward?: Forward[];   // controller-provided host paths, not checked against the identity's view
   callOps?: Map<string, Op>;    // extra operations on the process's RPC socket (return, throw, fail)
+  channel?: (socket: Duplex) => void;   // a controller channel on the process's descriptor 3
+  onSpawn?: (stop: () => void) => void; // lets the owner stop the process later
 };
 export type LaunchResult = {exitCode: number | null; signal: string | null; reason?: string};
 
@@ -110,7 +112,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     const command = leaf ? ['sh', '-c', 'echo $$ > "$1/cgroup.procs" || exit 125; shift; exec "$@"', 'sh', leaf, ...bwrap] : bwrap;
     let child;
     try {
-      child = spawn(command[0], command.slice(1), {stdio: [opts.stdio.stdin ? 'pipe' : 'ignore', opts.stdio.stdout ? 'pipe' : 'ignore', opts.stdio.stderr ? 'pipe' : 'ignore']});
+      child = spawn(command[0], command.slice(1), {stdio: [opts.stdio.stdin ? 'pipe' : 'ignore', opts.stdio.stdout ? 'pipe' : 'ignore', opts.stdio.stderr ? 'pipe' : 'ignore', ...(opts.channel ? ['pipe' as const] : [])]});
     } catch (e: any) {
       throw new PappaiError('pappai.failed', `Cannot start the sandbox: ${e.message}`, {reason: 'sandbox'});
     }
@@ -123,6 +125,8 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     };
     opts.signal?.addEventListener('abort', stop, {once: true});
     if (opts.signal?.aborted) stop();
+    if (opts.channel && child.stdio[3]) opts.channel(child.stdio[3] as Duplex);
+    opts.onSpawn?.(stop);
     return await new Promise<LaunchResult>((resolve, reject) => {
       child.once('error', e => reject(new PappaiError('pappai.failed', `Cannot start the sandbox: ${e.message}`, {reason: 'sandbox'})));
       child.once('close', (exitCode, signal) => {

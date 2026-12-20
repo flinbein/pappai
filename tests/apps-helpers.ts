@@ -12,7 +12,7 @@ export function appWorld() {
   const dir = mkdtempSync(join(tmpdir(), 'pappai-apps-'));
   writeFileSync(join(dir, 'c.json'), JSON.stringify({origin: 'http://localhost:3000', paths: {data: dir, sockets: join(dir, 's'), tmp: join(dir, 't')}}));
   const ctx = createContext(openDatabase(join(dir, 'pappai.sqlite')), {config: loadConfig(join(dir, 'c.json')).config});
-  ctx.apps = new AppsRuntime(ctx);
+  ctx.apps = new AppsRuntime(ctx, builtinOps);
   let n = 0;
   const open = (nodeId: string, owner = false) => {
     const out: any[] = [];
@@ -28,14 +28,17 @@ export function appWorld() {
     return {conn, out, req, call};
   };
   const owner = open('~', true);
+  const created: string[] = [];
+  const stopAll = () => { for (const id of created) { try { ctx.apps!.stop(id); } catch { /* already stopped */ } } };
   const app = async (manifest: unknown, extra: object = {}) => {
     const id = ctx.tree.create('~', 'app', {name: 'app', permissions: null, ...extra}).id;
+    created.push(id);
     const r = await owner.call(id, '$.app.configure', {manifest});
     if (r.error) throw new Error(JSON.stringify(r.error));
     await owner.call(id, '$.lifecycle.start');
     return id;
   };
-  return {dir, ctx, open, owner, app};
+  return {dir, ctx, open, owner, app, stopAll};
 }
 
 export const sh = (script: string, extra: object = {}) => ({run: {command: '/bin/sh', args: ['-c', script, 'sh'], ...extra}});

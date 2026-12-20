@@ -4,8 +4,9 @@ import { appWorld, method, sh } from './apps-helpers.ts';
 
 const linux = process.env.PAPPAI_TEST_BWRAP === '1';
 
-test('concurrency, queue and timeouts', {skip: !linux}, async () => {
+test('concurrency, queue and timeouts', {skip: !linux}, async (t) => {
   const w = appWorld();
+  t.after(() => w.stopAll());
   const id = await w.app({
     handlers: {
       serial: {...sh('sleep 0.4'), concurrency: 1, queue: 1},
@@ -24,8 +25,9 @@ test('concurrency, queue and timeouts', {skip: !linux}, async () => {
   assert.equal((await w.owner.call(id, 'x.quick')).error.code, 'pappai.timeout');
 });
 
-test('cancel and closing the connection', {skip: !linux}, async () => {
+test('cancel and closing the connection', {skip: !linux}, async (t) => {
   const w = appWorld();
+  t.after(() => w.stopAll());
   const marker = `pappai-cancel-${Date.now()}`;
   const id = await w.app({handlers: {slow: sh(`sleep 10; echo ${marker}`)}, features: {'x.slow': method('slow')}});
   const c = w.open('~', true);
@@ -49,8 +51,9 @@ test('cancel and closing the connection', {skip: !linux}, async () => {
   assert.ok(!running());
 });
 
-test('failures: onFailure moves the app to error, stop interrupts calls', {skip: !linux}, async () => {
+test('failures: onFailure moves the app to error, stop interrupts calls', {skip: !linux}, async (t) => {
   const w = appWorld();
+  t.after(() => w.stopAll());
   const id = await w.app({
     handlers: {crash: {...sh('exit 2'), onFailure: 'error'}, soft: sh('exit 2'), slow: sh('sleep 10')},
     features: {'x.crash': method('crash'), 'x.soft': method('soft'), 'x.slow': method('slow')},

@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { appWorld, method, sh } from './apps-helpers.ts';
+
+const linux = process.env.PAPPAI_TEST_BWRAP === '1';
+
+// A persistent handler: answers calls on fd 3, remembers the last event, exits on x.die.
+const SERVER = String.raw`
+import json, os, socket, time
+s = socket.socket(fileno=3)
+f = s.makefile('rwb', buffering=0)
+last = None
+token = os.urandom(8).hex()
+def send(m): f.write((json.dumps(m) + '\n').encode())
+for line in f:
+    m = json.loads(line)
+    method = m.get('method')
+    if method == '$.event':
+        last = m['params']
+        continue
+    if method == '$.cancel':
+        continue
+    if method == 'x.die':
+        os._exit(3)
+    if method == 'x.slow':
+        time.sleep(0.3)
+    if method == 'x.last':
+        send({'id': m['id'], 'result': last or {}})
+        continue
+    if method == 'x.bad':
+        send({'id': m['id'], 'error': {'code': 'x.nope', 'message': 'no'}})
+        continue
+    send({'id': m['id'], 'result': {'echo': m['params']['input'], 'method': method, 'pid': token}})
+`;
+
+const persistent = (extra: object = {}) => ({run: {command: '/usr/bin/python3', args: ['-c', SERVER]}, persistent: true, ...extra});
+
+test('a persistent handler answers calls on its channel', {skip: !linux}, async (t) => {
+  const w = appWorld();
+  t.after(() => w.stopAll());
+  const id = await w.app({
+    handlers: {srv: persistent()},
+    features: {'x.echo': method('srv'), 'x.slow': method('srv'), 'x.bad': method('srv'), 'x.die': method('srv')},
+  });
+  const r = (await w.owner.call(id, 'x.echo', {a: 1})).result;
+  assert.deepEqual([r.echo, r.method], [{a: 1}, 'x.echo']);
+  const r2 = (await w.owner.call(id, 'x.echo', {a: 2})).result;
+  assert.equal(r2.pid, r.pid, 'the same process serves later calls');
+  const t0 = Date.now();
+  const all = await Promise.all([1, 2, 3].map(() => w.owner.call(id, 'x.slow')));
+  assert.ok(all.every(x => x.result));
+  assert.deepEqual((await w.owner.call(id, 'x.bad')).error, {code: 'x.nope', message: 'no'});
+  assert.equal((await w.owner.call(id, 'x.die')).error.code, 'pappai.failed');
+  const r3 = (await w.owner.call(id, 'x.echo', {a: 3})).result;
+  assert.notEqual(r3.pid, r.pid, 'a later call wakes a new process');
+  void t0;
+});
+
+test('autorun and events to handlers', {skip: !linux}, async (t) => {
+  const w = appWorld();
+  t.after(() => w.stopAll());
+  const source = await w.app({handlers: {}, features: {'src.happened': {type: 'event', description: 'It happened.', schema: {data: {type: 'object', required: ['n']}}}}});
+  const id = await w.app({
+    handlers: {
+      srv: persistent({autorun: true, subscriptions: {s: {node: source, events: 'src.*'}}}),
+      once: {...sh('echo "{{event.name}} {{event.data.n}}" > /tmp/seen'), subscriptions: {e: {node: source, events: 'src.happened'}}},
+      peek: sh('cat /tmp/seen', {stdout: 'text'}),
+    },
+    features: {'x.last': method('srv'), 'x.peek': method('peek')},
+  }, {permissions: [{node: true, events: true, methods: true}]});
+  const pub = w.open(source);
+  assert.equal((await pub.req('publish', {event: 'src.happened', data: {}})).error.code, 'pappai.invalid_input');
+  assert.equal((await pub.req('publish', {event: 'src.unknown', data: {n: 1}})).error.code, 'pappai.invalid_input');
+  assert.deepEqual((await pub.req('publish', {event: 'src.happened', data: {n: 7}})).result, {});
+  await new Promise(r => setTimeout(r, 1500));
+  const last = (await w.owner.call(id, 'x.last')).result;
+  assert.equal(last.name, 'src.happened');
+  assert.deepEqual(last.data, {n: 7});
+  assert.equal((await w.owner.call(id, 'x.peek')).result.trim(), 'src.happened 7');
+});
+
+test('update changes the contract until restart', {skip: !linux}, async (t) => {
+  const w = appWorld();
+  t.after(() => w.stopAll());
+  const id = await w.app({handlers: {main: sh(`pappai update '{"features": {"x.extra": {"type": "method", "handler": "main", "description": "Added at run time."}}}'`)}, features: {'x.go': method('main')}});
+  await w.owner.call(id, 'x.go');
+  assert.ok('x.extra' in (await w.owner.req('help', {node: id})).result.features);
+  await w.owner.call(id, '$.lifecycle.stop');
+  await w.owner.call(id, '$.lifecycle.start');
+  assert.ok(!('x.extra' in (await w.owner.req('help', {node: id})).result.features));
+});

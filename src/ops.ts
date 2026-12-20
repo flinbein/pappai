@@ -2,7 +2,9 @@
 import type { Op } from './connection.ts';
 import { getNode } from './db.ts';
 import { validateSubscriptions } from './events.ts';
+import { Ajv } from 'ajv';
 import { PappaiError } from './protocol.ts';
+import { validateSelector } from './selectors.ts';
 import { authorize } from './authorize.ts';
 import { isAbsolutePath } from './files-format.ts';
 import { computeEnv } from './env.ts';
@@ -150,6 +152,22 @@ const cancel: Op = (params, conn) => {
   return {};
 };
 
+// publish: an application event of the connection's identity, checked against its contract.
+const publish: Op = (params, conn) => {
+  const {event, data = {}, to} = object(params);
+  if (typeof event !== 'string') throw new PappaiError('pappai.invalid_input', 'publish requires an event name');
+  const contract = conn.ctx.tree.snapshot().nodes.get(conn.identity.nodeId)?.contract ?? {};
+  const feature = contract[event] as {type?: string; schema?: {data?: object}} | undefined;
+  if (!feature || feature.type !== 'event') throw new PappaiError('pappai.invalid_input', `${event} is not an event in the contract`);
+  if (feature.schema?.data) {
+    const fn = eventAjv.compile(feature.schema.data);
+    if (!fn(data)) throw new PappaiError('pappai.invalid_input', `The event data does not match the schema: ${fn.errors![0].message}`);
+  }
+  if (to !== undefined && validateSelector(to)) throw new PappaiError('pappai.invalid_input', 'to must be a selector');
+  conn.ctx.bus.emit(conn.identity.nodeId, event, data, undefined, to as never);
+  return {};
+};
+
 const subscriptions: Record<string, Op> = {
   'subscriptions.add': (params, conn) => { conn.ctx.bus.add(conn, validateSubscriptions(object(params).subscriptions)); return {}; },
   'subscriptions.set': (params, conn) => { conn.ctx.bus.set(conn, validateSubscriptions(object(params).subscriptions)); return {}; },
@@ -162,5 +180,7 @@ const subscriptions: Record<string, Op> = {
   'subscriptions.get': (_params, conn) => ({subscriptions: conn.ctx.bus.get(conn)}),
 };
 
-export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['cancel', cancel], ['run', run],
+export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['cancel', cancel], ['publish', publish], ['run', run],
   ...FILE_OPS.map(op => [`files.${op}`, ((params, conn) => fileOperation(conn, op, object(params))) as Op] as [string, Op]), ...Object.entries(subscriptions)]);
+
+const eventAjv = new Ajv({strict: false, addUsedSchema: false, unicodeRegExp: false});

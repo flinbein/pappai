@@ -18,8 +18,9 @@ test('lifecycle', async () => {
   assert.deepEqual(w.owner.out.filter(m => m.method === '$.event' && m.params.name === '$.lifecycle.changed').map(m => m.params.data.status), ['running', 'stopping', 'stopped']);
 });
 
-test('per-call results', {skip: !linux}, async () => {
+test('per-call results', {skip: !linux}, async (t) => {
   const w = appWorld();
+  t.after(() => w.stopAll());
   const id = await w.app({
     handlers: {
       ret: sh('pappai return "{\\"echo\\": \\"$1\\"}"', {args: ['-c', 'pappai return "{\\"echo\\": \\"$1\\"}"', 'sh', '{{input.text}}']}),
@@ -56,8 +57,9 @@ test('per-call results', {skip: !linux}, async () => {
   assert.equal((await w.owner.call(id, 'x.zero')).error.code, 'pappai.app_stopped');
 });
 
-test('permissions and stopped apps', {skip: !linux}, async () => {
+test('permissions and stopped apps', {skip: !linux}, async (t) => {
   const w = appWorld();
+  t.after(() => w.stopAll());
   const id = await w.app({handlers: {zero: sh('true')}, features: {'x.zero': method('zero')}});
   const stranger = w.ctx.tree.create('~', 'app', {name: 's'}).id;
   assert.equal((await w.open(stranger).call(id, 'x.zero')).error.code, 'pappai.permission_denied');
