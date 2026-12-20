@@ -26,9 +26,9 @@ The terminal socket starts with a text frame `{"start": {rows, cols, argv?}}` (d
 
 ## Files over HTTP
 
-- `GET /api/files/<path>?as=ID` returns a file, with `Range` support, or a directory listing as JSON.
-- `PUT /api/files/<path>?as=ID&mode=create|replace` writes the body. It goes to a temporary file first and replaces the target in one move.
-- `GET /api/files-zip?as=ID&path=…&path=…` streams a zip of files and directories.
+- `GET /api/files/<path>?as=ID` returns a file, with `Range` support, or a directory listing as JSON. One range `bytes=A-B`, `A-` or `-N` answers 206; a range starting past the end answers 416; any other `Range` (several ranges, `B` before `A`) is ignored and the whole file is sent.
+- `PUT /api/files/<path>?as=ID&mode=create|replace` writes the body. It goes to a hidden temporary file (`.pappai-upload-…`) in the target's directory and replaces the target in one move. `create` answers 409 when the file exists, also when it appears during the upload; `replace` keeps the replaced file's permission bits. A failed or abandoned upload leaves nothing behind (unless the controller itself stops mid-upload).
+- `GET /api/files-zip?as=ID&path=…&path=…` streams a zip of files and directories (stored, not compressed; zip64 when an entry, the archive or the entry count needs it). Requested paths with the same name get `name (2)`, `name (3)`; a backslash in a name becomes `_`.
 
 Paths with `.`, `..` or empty segments are refused, also when percent-encoded. Responses carry `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. HTTP sees exactly what a process of the identity sees: a path outside its keys answers 404.
 

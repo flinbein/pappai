@@ -37,7 +37,9 @@ export async function* bodyChunks(ctx: Context, req: IncomingMessage): AsyncGene
     let timer: NodeJS.Timeout | undefined;
     const stalled = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new HttpError(408, 'The request body stopped arriving')), idle); });
     try {
-      const r = await Promise.race([it.next(), stalled]);
+      // A client that goes away mid-body is not a controller failure.
+      const next = it.next().catch(() => { throw new HttpError(400, 'The request body was cut off'); });
+      const r = await Promise.race([next, stalled]);
       if (r.done) return;
       yield r.value as Buffer;
     } finally { clearTimeout(timer); }
