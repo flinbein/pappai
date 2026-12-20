@@ -159,3 +159,54 @@ export function sessionOf(ctx: Context, cookieHeader: string | undefined): {hash
 export function endSession(ctx: Context, hash: string): void {
   ctx.db.prepare('DELETE FROM sessions WHERE hash = ?').run(hash);
 }
+
+// ---- Web identity and owner elevation ----
+
+// An elevation belongs to one session and one tab (its token); it lapses after 15 idle minutes.
+export function elevate(ctx: Context, sessionHash: string): {elevation: string; idleUntil: number} {
+  const t = token();
+  const idleUntil = Date.now() + ELEVATION_IDLE;
+  ctx.db.prepare('DELETE FROM elevations WHERE idle_until < ?').run(Date.now());
+  ctx.db.prepare('INSERT INTO elevations (hash, session_hash, idle_until) VALUES (?, ?, ?)').run(sha256(t), sessionHash, idleUntil);
+  return {elevation: t, idleUntil};
+}
+
+function elevated(ctx: Context, sessionHash: string, elevation: string | undefined): boolean {
+  if (!elevation) return false;
+  const hash = sha256(elevation);
+  const row = ctx.db.prepare('SELECT idle_until FROM elevations WHERE hash = ? AND session_hash = ?').get(hash, sessionHash) as {idle_until: number} | undefined;
+  if (!row || row.idle_until < Date.now()) { ctx.db.prepare('DELETE FROM elevations WHERE hash = ?').run(hash); return false; }
+  ctx.db.prepare('UPDATE elevations SET idle_until = ? WHERE hash = ?').run(Date.now() + ELEVATION_IDLE, hash);
+  return true;
+}
+
+// The identity of a web connection or request: checked on every connection and every request.
+// `as` is one of the account's USER nodes, a LEASE held by one of them, or (for an elevated owner) `~`.
+export function resolveWebIdentity(ctx: Context, req: {cookie?: string; as?: string | null; elevation?: string}): import('./connection.ts').Identity {
+  const session = sessionOf(ctx, req.cookie);
+  if (!session) throw new PappaiError('pappai.invalid_request', 'Not signed in');
+  const denied = () => new PappaiError('pappai.permission_denied', 'This identity is not available to your account');
+  const as = req.as ?? '';
+  const base = {account: session.account, session: session.hash};
+  const account = getAccount(ctx, session.account);
+  if (!account) throw new PappaiError('pappai.invalid_request', 'Not signed in');
+  if (as === '~') {
+    if (!account.owner || !elevated(ctx, session.hash, req.elevation)) throw denied();
+    return {nodeId: '~', owner: true, ...base};
+  }
+  const node = ctx.tree.get(as);
+  const usable = (id: string) => {
+    const r = ctx.db.prepare("SELECT account, status FROM nodes WHERE id = ? AND type = 'user'").get(id) as {account: string; status: string | null} | undefined;
+    return !!r && r.account === session.account && r.status !== 'error';
+  };
+  if (node?.type === 'user' && usable(as)) return {nodeId: as, owner: false, ...base};
+  if (node?.type === 'lease') {
+    const row = ctx.leases.get(as);
+    const holder = row?.holders.find(h => usable(h.node));
+    if (row && holder) {
+      ctx.leases.check(as);
+      return {nodeId: as, owner: false, lease: {id: as, lessor: row.lessor, holder: holder.node}, ...base};
+    }
+  }
+  throw denied();
+}

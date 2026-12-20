@@ -1,0 +1,52 @@
+# Accounts and sign-in
+
+> This page describes pappai v2. The panel pages and the web socket that use these routes are planned and not implemented yet.
+
+An account is a person outside the tree: an ID, an email address, passkeys, sessions and an `owner` flag. It has no rights of its own. A person signs in to the account and then acts as one of its USER nodes, which carry the rights. A USER is bound to one account for good: `$.new.user` needs an existing `account`, and the binding never changes.
+
+## Signing in
+
+There are no passwords and no self-registration.
+
+1. **Email me a code.** `POST /api/auth/code {email}` sends a six-digit code when the address belongs to an account. The answer is the same either way. A code lasts 10 minutes, works once and burns after five wrong attempts; an address gets at most five codes an hour. Without SMTP in the [configuration](dev/v2.md#configuration) the answer is `Email is not configured. Contact the operator`.
+2. **Register a passkey.** `POST /api/auth/code/verify {email, code}` returns WebAuthn registration options and a `challengeId`; `POST /api/auth/passkey/register {challengeId, response, name?}` stores the passkey and opens a session.
+3. **Sign in with a passkey.** `POST /api/auth/passkey/options` and `POST /api/auth/passkey/login {challengeId, response}`.
+
+A session is the `pappai_session` cookie (`HttpOnly`, `SameSite=Strict`, `Secure` on https). It lasts 30 days and ends after 7 idle days. `GET /api/auth/session` returns the account and its USER nodes; `POST /api/auth/logout` ends the session. Every request that changes state must carry the configured `Origin`.
+
+Nobody receives a code or sign-in link on behalf of someone else, not even an owner.
+
+## Choosing an identity
+
+Each tab picks its identity with `?as=ID`, checked on every connection and request (`GET /api/auth/identity?as=ID` shows the result):
+
+- one of the account's USER nodes, unless it is in `error`;
+- a [lease](leases.md) held by one of those USER nodes: the tab works through the lease;
+- `~` for an owner who elevated this tab.
+
+**Elevation.** An owner confirms a passkey again (`POST /api/auth/elevate/options`, then `POST /api/auth/elevate {challengeId, response}`) and receives a token for this tab. The tab sends it as `X-Pappai-Elevation` (or `elevation=`) together with `as=~`. The token belongs to the session and lapses after 15 idle minutes.
+
+## Your own account
+
+A signed-in web connection manages its account without permits:
+
+| Operation | Effect |
+| --- | --- |
+| `account.get` | The account and its USER nodes |
+| `account.passkeys.list`, `rename({id, name})`, `delete({id})` | Own passkeys |
+| `account.passkeys.add`, `register({challengeId, response, name?})` | Add a passkey from a signed-in session |
+| `account.sessions.list`, `end({id})` | Own sessions; `current` marks this one |
+| `account.email.change({email})`, `confirm({email, code})` | A code goes to the new address; after confirmation the old address is told |
+
+Nobody can delete their own account.
+
+## Administering accounts
+
+`$.accounts.list`, `get({account})`, `create({email, owner?})`, `delete({account})`, `revoke({account})`, `setEmail({account, email})` and `setOwner({account, owner})` are methods of `~`. Only a USER, under its permits, or an owner connection (the administrator socket or an elevated owner) may call them; an APP, a LEASE or a TEAM is refused whatever its permits say.
+
+- `create` sends no email; the person signs in with a code. Only owners create owner accounts.
+- `revoke` removes every passkey and session of the account.
+- `delete` removes the account; its USER nodes stay, in `error` with the reason `account deleted`.
+- `setEmail` and `setOwner` are for owners only. An owner account is deleted or revoked only by an owner, and the last owner can be neither removed nor deleted.
+
+`$.accounts.changed {account}` is published by `~`.

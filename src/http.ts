@@ -2,8 +2,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { accountView, getAccount } from './accounts.ts';
 import {
-  authenticationOptions, createSession, endSession, registerPasskey, registrationOptions, requestCode, sessionOf, SESSION_TTL, verifyCode, verifyPasskey,
+  authenticationOptions, createSession, elevate, endSession, registerPasskey, registrationOptions, requestCode, resolveWebIdentity, sessionOf, SESSION_TTL, verifyCode, verifyPasskey,
 } from './auth.ts';
+import { getNode } from './db.ts';
 import type { Context } from './context.ts';
 import { PappaiError } from './protocol.ts';
 
@@ -63,12 +64,42 @@ export const AUTH_ROUTES: Record<string, Route> = {
     const s = signedIn(ctx, req);
     send(res, 200, {account: accountView(ctx, getAccount(ctx, s.account)!)});
   },
+  // Owner elevation for one tab: a fresh passkey confirmation gives a token the tab sends as X-Pappai-Elevation.
+  'POST /api/auth/elevate/options': async (ctx, req, res) => {
+    const s = signedIn(ctx, req);
+    if (!getAccount(ctx, s.account)?.owner) throw new HttpError(403, 'Only owners can act as the workspace');
+    send(res, 200, await authenticationOptions(ctx, 'elevate', s.account));
+  },
+  'POST /api/auth/elevate': async (ctx, req, res, body) => {
+    const s = signedIn(ctx, req);
+    const account = await verifyPasskey(ctx, body.challengeId, body.response, 'elevate');
+    if (account !== s.account || !getAccount(ctx, account)?.owner) throw new HttpError(403, 'Only owners can act as the workspace');
+    send(res, 200, elevate(ctx, s.hash));
+  },
+  // The identity a tab gets for ?as= (the same check runs on every connection and request).
+  'GET /api/auth/identity': (ctx, req, res) => {
+    const id = webIdentity(ctx, req);
+    const node = getNode(ctx.db, id.lease ? id.lease.lessor : id.nodeId)!;
+    send(res, 200, {id: node.id, type: node.type, name: node.name, ...(id.lease ? {lease: id.lease.id, holder: id.lease.holder} : {})});
+  },
   'POST /api/auth/logout': (ctx, req, res) => {
     const s = sessionOf(ctx, req.headers.cookie);
     if (s) endSession(ctx, s.hash);
     send(res, 200, {}, {'set-cookie': cookie(ctx, '', 0)});
   },
 };
+
+export function webIdentity(ctx: Context, req: IncomingMessage) {
+  const url = new URL(req.url ?? '/', 'http://x');
+  const elevation = (req.headers['x-pappai-elevation'] as string | undefined) ?? url.searchParams.get('elevation') ?? undefined;
+  try {
+    return resolveWebIdentity(ctx, {cookie: req.headers.cookie, as: url.searchParams.get('as'), elevation});
+  } catch (e) {
+    if (e instanceof PappaiError && e.code === 'pappai.invalid_request') throw new HttpError(401, e.message ?? 'Not signed in');
+    if (e instanceof PappaiError) throw new HttpError(403, e.message ?? 'Not allowed');
+    throw e;
+  }
+}
 
 export function createHttpServer(ctx: Context, routes: Record<string, Route> = AUTH_ROUTES): Server {
   return createServer(async (req, res) => {
