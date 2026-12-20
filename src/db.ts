@@ -28,6 +28,9 @@ const migrations: string[] = [
     PRIMARY KEY (group_id, member_id)
   );
   CREATE INDEX members_member ON members(member_id);`,
+  `ALTER TABLE nodes ADD COLUMN files TEXT NOT NULL DEFAULT '{"open":[]}';
+  ALTER TABLE nodes ADD COLUMN files_version INTEGER NOT NULL DEFAULT 1;
+  UPDATE nodes SET files = '{"open":[],"keys":{"workspace":{"path":"/workspace","access":"RW"}}}' WHERE id = '~';`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {
