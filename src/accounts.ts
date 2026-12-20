@@ -55,6 +55,13 @@ export function setEmail(ctx: Context, id: string, email: string): void {
   const holder = accountByEmail(ctx, e);
   if (holder && holder.id !== id) throw new PappaiError('pappai.conflict', 'An account with this email exists');
   ctx.db.prepare('UPDATE accounts SET email = ? WHERE id = ?').run(e, id);
+  dropPending(ctx, id);
+}
+
+// Codes and passkey challenges issued for the account stop working (after revoke or an email change).
+function dropPending(ctx: Context, id: string) {
+  ctx.db.prepare('DELETE FROM email_codes WHERE account_id = ?').run(id);
+  ctx.db.prepare('DELETE FROM challenges WHERE account_id = ?').run(id);
 }
 
 export function setOwner(ctx: Context, id: string, owner: boolean): void {
@@ -68,6 +75,7 @@ export function revokeAccount(ctx: Context, id: string): void {
   requireAccount(ctx, id);
   ctx.db.prepare('DELETE FROM sessions WHERE account_id = ?').run(id);
   ctx.db.prepare('DELETE FROM passkeys WHERE account_id = ?').run(id);
+  dropPending(ctx, id);
 }
 
 // The account's USER nodes stay, in error for good.

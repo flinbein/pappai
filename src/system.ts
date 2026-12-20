@@ -8,6 +8,7 @@ import { computeEnv, validateEnv } from './env.ts';
 import { validateFiles } from './files-format.ts';
 import { contractOf, validateManifest } from './manifest.ts';
 import { listSecrets, setSecret } from './secrets.ts';
+import { mailer } from './mail.ts';
 import { accountView, createAccount, deleteAccount, getAccount, requireAccount, revokeAccount, setEmail, setOwner } from './accounts.ts';
 import { filesState } from './files-state.ts';
 import { computeKeys } from './keys.ts';
@@ -172,7 +173,15 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.accounts.revoke': {readOnly: false, types: ['workspace'], schema: obj({account: id}, ['account']), access: ownerProtected,
     handler: (conn, _node, {account}) => { revokeAccount(conn.ctx, account); conn.ctx.bus.emit('~', '$.accounts.changed', {account}); return {}; }},
   '$.accounts.setEmail': {readOnly: false, types: ['workspace'], schema: obj({account: id, email: {type: 'string'}}, ['account', 'email']), access: ownersOnly,
-    handler: (conn, _node, {account, email}) => { setEmail(conn.ctx, account, email); conn.ctx.bus.emit('~', '$.accounts.changed', {account}); return {}; }},
+    handler: (conn, _node, {account, email}) => {
+      const old = requireAccount(conn.ctx, account).email;
+      setEmail(conn.ctx, account, email);
+      // The old address is told (in the background; no SMTP means no notice).
+      mailer(conn.ctx)?.({to: old, subject: 'Your pappai email changed', text: `An owner changed the email address of your pappai account to ${requireAccount(conn.ctx, account).email}.`})
+        .catch(e => console.error('[pappai] cannot send a notice:', e?.message ?? e));
+      conn.ctx.bus.emit('~', '$.accounts.changed', {account});
+      return {};
+    }},
   '$.accounts.setOwner': {readOnly: false, types: ['workspace'], schema: obj({account: id, owner: {type: 'boolean'}}, ['account', 'owner']), access: ownersOnly,
     handler: (conn, _node, {account, owner}) => { setOwner(conn.ctx, account, owner); conn.ctx.bus.emit('~', '$.accounts.changed', {account}); return {}; }},
   '$.new.lease': {readOnly: false, types: ['app', 'user'], plus: true, schema: LEASE_SCHEMA,

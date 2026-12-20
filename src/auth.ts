@@ -35,7 +35,9 @@ export async function requestCode(ctx: Context, address: unknown, opts: {purpose
   const text = purpose === 'signin'
     ? `Your pappai sign-in code is ${code}. It expires in 10 minutes. If you did not ask for it, ignore this message.`
     : `Your pappai code to confirm this email address is ${code}. It expires in 10 minutes.`;
-  await send({to: email, subject: purpose === 'signin' ? 'pappai sign-in code' : 'Confirm your pappai email', text});
+  // Sent in the background: waiting for SMTP would tell a known address from an unknown one.
+  send({to: email, subject: purpose === 'signin' ? 'pappai sign-in code' : 'Confirm your pappai email', text})
+    .catch(e => console.error('[pappai] cannot send a code:', e?.message ?? e));
   return {sent: true};
 }
 

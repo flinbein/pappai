@@ -2,7 +2,7 @@
 
 > This page describes pappai v2. The panel pages and the web socket that use these routes are planned and not implemented yet.
 
-An account is a person outside the tree: an ID, an email address, passkeys, sessions and an `owner` flag. It has no rights of its own. A person signs in to the account and then acts as one of its USER nodes, which carry the rights. A USER is bound to one account for good: `$.new.user` needs an existing `account`, and the binding never changes.
+An account is a person outside the tree: an ID, an email address, passkeys, sessions and an `owner` flag. It has no rights of its own. A person signs in to the account and then acts as one of its USER nodes, which carry the rights. A USER is bound to one account for good: `$.new.user` needs an existing `account`, and the binding never changes. A USER of a deleted account stays in `error` and its leases are suspended.
 
 ## Signing in
 
@@ -45,8 +45,8 @@ Nobody can delete their own account.
 `$.accounts.list`, `get({account})`, `create({email, owner?})`, `delete({account})`, `revoke({account})`, `setEmail({account, email})` and `setOwner({account, owner})` are methods of `~`. Only a USER, under its permits, or an owner connection (the administrator socket or an elevated owner) may call them; an APP, a LEASE or a TEAM is refused whatever its permits say.
 
 - `create` sends no email; the person signs in with a code. Only owners create owner accounts.
-- `revoke` removes every passkey and session of the account.
+- `revoke` removes every passkey and session of the account and cancels its pending codes and passkey registrations.
 - `delete` removes the account; its USER nodes stay, in `error` with the reason `account deleted`.
-- `setEmail` and `setOwner` are for owners only. An owner account is deleted or revoked only by an owner, and the last owner can be neither removed nor deleted.
+- `setEmail` and `setOwner` are for owners only. `setEmail` cancels codes sent to the old address and tells the old address about the change. An owner account is deleted or revoked only by an owner, and the last owner can be neither removed nor deleted.
 
 `$.accounts.changed {account}` is published by `~`.

@@ -88,6 +88,8 @@ export class LeasesRuntime {
     if (row.suspended) throw new PappaiError('pappai.lease_suspended', 'The lease is suspended');
     const lessor = this.ctx.tree.get(row.lessor);
     if (lessor?.type === 'app' && this.ctx.tree.app(row.lessor).status !== 'running') throw new PappaiError('pappai.lease_suspended', 'The lessor is not running');
+    // A USER of a deleted account stays in error and lends nothing.
+    if (lessor?.type === 'user' && this.ctx.tree.app(row.lessor).status === 'error') throw new PappaiError('pappai.lease_suspended', 'The lessor is unavailable');
     return row;
   }
 
