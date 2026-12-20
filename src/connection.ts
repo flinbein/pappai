@@ -1,9 +1,9 @@
 // One protocol connection: an identity, a line reader and the dispatch of built-in operations.
-import type { DatabaseSync } from 'node:sqlite';
+import type { Context } from './context.ts';
 import { encode, LineReader, PappaiError, parseMessage, type Id, type Message } from './protocol.ts';
 
 export type Identity = {nodeId: string; owner: boolean};
-export type Context = {db: DatabaseSync};
+export type { Context };
 export type Op = (params: unknown, conn: Connection) => unknown | Promise<unknown>;
 
 export class Connection {
@@ -38,7 +38,11 @@ export class Connection {
     this.#send(params === undefined ? {method} : {method, params});
   }
 
-  close(): void { this.#closed = true; }
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.ctx.bus?.detach(this);
+  }
 
   #send(message: Message) {
     if (this.#closed) return;

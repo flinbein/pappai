@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { listenAdminSocket } from './admin-socket.ts';
 import { ConfigError, DEFAULT_CONFIG_PATH, loadConfig } from './config.ts';
+import { createContext } from './context.ts';
 import { openDatabase } from './db.ts';
 
 const ADMIN_SOCKET = '/run/pappai-admin/rpc.sock';
@@ -25,7 +26,7 @@ async function main() {
   mkdirSync(config.paths.data, {recursive: true});
   const db = openDatabase(join(config.paths.data, 'pappai.sqlite'));
   const adminPath = values['admin-socket'] ?? ADMIN_SOCKET;
-  const admin = await listenAdminSocket(adminPath, {db});
+  const admin = await listenAdminSocket(adminPath, createContext(db));
   process.stderr.write(`pappai controller listening on ${adminPath}\n`);
   const stop = () => {
     admin.close();

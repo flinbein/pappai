@@ -14,6 +14,7 @@ export function serveConnections(server: Server, ctx: Context, identity: Connect
         socket.once('drain', () => socket.resume());
       }
     }, builtinOps);
+    ctx.bus.attach(conn);
     socket.on('data', chunk => {
       conn.receive(chunk);
       if (conn.closed) socket.destroySoon();

@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Connection, type Op } from '../src/connection.ts';
+import { createContext } from '../src/context.ts';
 import { openDatabase } from '../src/db.ts';
 import { builtinOps } from '../src/ops.ts';
 
-const ctx = () => ({db: openDatabase(join(mkdtempSync(join(tmpdir(), 'pappai-conn-')), 'pappai.sqlite'))});
+const ctx = () => createContext(openDatabase(join(mkdtempSync(join(tmpdir(), 'pappai-conn-')), 'pappai.sqlite')));
 const admin = {nodeId: '~', owner: true};
 
 function setup(ops: Map<string, Op> = builtinOps) {

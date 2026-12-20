@@ -1,6 +1,7 @@
 // Built-in operations of a pappai connection.
 import type { Op } from './connection.ts';
 import { getNode, listNodes } from './db.ts';
+import { validateSubscriptions } from './events.ts';
 import { PappaiError } from './protocol.ts';
 
 const object = (params: unknown): Record<string, unknown> => {
@@ -30,4 +31,16 @@ const call: Op = (params, conn) => {
   throw new PappaiError('pappai.not_found', 'Unknown method');
 };
 
-export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['call', call]]);
+const subscriptions: Record<string, Op> = {
+  'subscriptions.add': (params, conn) => { conn.ctx.bus.add(conn, validateSubscriptions(object(params).subscriptions)); return {}; },
+  'subscriptions.set': (params, conn) => { conn.ctx.bus.set(conn, validateSubscriptions(object(params).subscriptions)); return {}; },
+  'subscriptions.delete': (params, conn) => {
+    const ids = object(params).ids;
+    if (!Array.isArray(ids) || !ids.every(i => typeof i === 'string')) throw new PappaiError('pappai.invalid_input', 'ids must be an array of strings');
+    conn.ctx.bus.remove(conn, ids);
+    return {};
+  },
+  'subscriptions.get': (_params, conn) => ({subscriptions: conn.ctx.bus.get(conn)}),
+};
+
+export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['call', call], ...Object.entries(subscriptions)]);

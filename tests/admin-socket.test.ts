@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { listenAdminSocket } from '../src/admin-socket.ts';
+import { createContext } from '../src/context.ts';
 import { openDatabase } from '../src/db.ts';
 import { request } from './helpers.ts';
 
@@ -11,7 +12,7 @@ const skip = process.platform === 'win32';
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'pappai-admin-'));
-  return {dir, path: join(dir, 'admin', 'rpc.sock'), ctx: {db: openDatabase(join(dir, 'pappai.sqlite'))}};
+  return {dir, path: join(dir, 'admin', 'rpc.sock'), ctx: createContext(openDatabase(join(dir, 'pappai.sqlite')))};
 }
 
 test('administrator socket answers me as the workspace', {skip}, async () => {

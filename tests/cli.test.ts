@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { listenAdminSocket } from '../src/admin-socket.ts';
+import { createContext } from '../src/context.ts';
 import { openDatabase } from '../src/db.ts';
 
 const skip = process.platform === 'win32';
@@ -12,7 +13,7 @@ const skip = process.platform === 'win32';
 async function withSocket(fn: (path: string, dir: string) => Promise<void> | void) {
   const dir = mkdtempSync(join(tmpdir(), 'pappai-cli-'));
   const path = join(dir, 'admin', 'rpc.sock');
-  const server = await listenAdminSocket(path, {db: openDatabase(join(dir, 'pappai.sqlite'))});
+  const server = await listenAdminSocket(path, createContext(openDatabase(join(dir, 'pappai.sqlite'))));
   try { await fn(path, dir); } finally { server.close(); }
 }
 

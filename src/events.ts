@@ -1,0 +1,60 @@
+// Event delivery to connection subscriptions.
+import { authorize } from './authorize.ts';
+import type { Connection } from './connection.ts';
+import { PappaiError } from './protocol.ts';
+import { matchesName, type NameSelector } from './rules.ts';
+import { selects, validateSelector, type Selector } from './selectors.ts';
+import type { Tree } from './tree.ts';
+
+export type Subscription = {id: string; node?: Selector; events?: NameSelector};
+
+const invalid = (message: string) => new PappaiError('pappai.invalid_input', message);
+
+export function validateSubscriptions(value: unknown): Subscription[] {
+  if (!Array.isArray(value)) throw invalid('subscriptions must be an array');
+  const ids = new Set<string>();
+  return value.map(s => {
+    if (typeof s !== 'object' || s === null || typeof s.id !== 'string' || !s.id) throw invalid('A subscription needs a string id');
+    for (const key of Object.keys(s)) if (!['id', 'node', 'events'].includes(key)) throw invalid(`Unknown subscription field: ${key}`);
+    if ('node' in s) { const err = validateSelector(s.node); if (err) throw invalid(err); }
+    if (ids.has(s.id)) throw invalid(`Duplicate subscription id: ${s.id}`);
+    ids.add(s.id);
+    return s as Subscription;
+  });
+}
+
+export class EventBus {
+  #tree: Tree;
+  #subs = new Map<Connection, Subscription[]>();
+  constructor(tree: Tree) { this.#tree = tree; }
+
+  attach(conn: Connection): void { if (!this.#subs.has(conn)) this.#subs.set(conn, []); }
+  detach(conn: Connection): void { this.#subs.delete(conn); }
+
+  get(conn: Connection): Subscription[] { return this.#subs.get(conn) ?? []; }
+  set(conn: Connection, list: Subscription[]): void { this.#subs.set(conn, list); }
+
+  add(conn: Connection, list: Subscription[]): void {
+    const current = this.get(conn);
+    for (const s of list) if (current.some(c => c.id === s.id)) throw invalid(`Duplicate subscription id: ${s.id}`);
+    this.#subs.set(conn, [...current, ...list]);
+  }
+
+  remove(conn: Connection, ids: string[]): void {
+    this.#subs.set(conn, this.get(conn).filter(s => !ids.includes(s.id)));
+  }
+
+  emit(from: string, name: string, data: unknown = {}): void {
+    if (!this.#subs.size) return;
+    const snap = this.#tree.snapshot();
+    for (const [conn, list] of this.#subs) {
+      if (conn.closed) { this.#subs.delete(conn); continue; }
+      const me = conn.identity.nodeId;
+      const ids = list.filter(s => (s.node === undefined || selects(snap, s.node, me, from, me)) &&
+        (s.events === undefined || matchesName(s.events, name))).map(s => s.id);
+      if (!ids.length) continue;
+      const decision = authorize(snap, me, {type: 'event', node: from, event: name, data}, {owner: conn.identity.owner, isReadOnly: () => false});
+      if (decision === 'allowed') conn.notify('$.event', {name, from, data, subscriptionIds: ids});
+    }
+  }
+}
