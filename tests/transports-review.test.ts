@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { request } from 'node:http';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
 import test from 'node:test';
@@ -14,10 +15,15 @@ import { listen, wsClient } from './ws-helpers.ts';
 const linux = process.env.PAPPAI_TEST_BWRAP === '1';
 const ORIGIN = 'http://localhost:3000';
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const hostRequest = (port: number, host: string, method: string, body?: string) => new Promise<{status: number}>((resolve, reject) => {
+  const req = request({host: '127.0.0.1', port, path: '/', method, headers: {host}}, res => { res.resume(); res.on('end', () => resolve({status: res.statusCode!})); });
+  req.on('error', reject);
+  req.end(body);
+});
 const until = async (f: () => boolean, ms = 5000) => { for (let i = 0; i < ms / 20 && !f(); i++) await sleep(20); };
 
 async function world(t: any) {
-  const w = appWorld();
+  const w = appWorld({apps: {host: 'pappai-app-{id}.localhost:3000'}});
   w.ctx.httpWaitMs = 1500;
   w.ctx.webCheckMs = 300;
   const acc = createAccount(w.ctx, 'ana@example.test', false, null);
@@ -37,45 +43,17 @@ test('a symlinked http.sock never reaches another socket', {skip: !linux}, async
   t.after(() => server.close());
   const victim = w.ctx.tree.create('~', 'team', {name: 'victim'}).id;
   const evil = await w.app({handlers: {web: {run: {command: '/bin/sh', args: ['-c', 'sleep 30']}, persistent: true, http: true}}, features: {}}, {permissions: [{http: true}]});
-  await w.owner.call(evil, '$.app.http.set', {http: {name: 'evil'}});
   // The handler's /run/pappai is a host directory; plant the link from outside to stand in for the APP.
   const {symlinkSync, mkdirSync} = await import('node:fs');
-  void (await fetch(`http://127.0.0.1:${w.port}/apps/evil/`).catch(() => null));
+  void (await hostRequest(w.port, `pappai-app-${evil}.localhost:3000`, 'GET').catch(() => null));
   const dir = join(w.dir, 's', 'http', evil);
   mkdirSync(dir, {recursive: true});
   try { symlinkSync(admin, join(dir, 'http.sock')); } catch { /* already there */ }
   const body = `\n${JSON.stringify({id: 1, method: 'call', params: {node: victim, method: '$.node.set', input: {name: 'pwned'}}})}\n`;
-  const r = await fetch(`http://127.0.0.1:${w.port}/apps/evil/`, {method: 'POST', body});
+  const r = await hostRequest(w.port, `pappai-app-${evil}.localhost:3000`, 'POST', body);
   assert.equal(r.status, 503);
   await sleep(300);
   assert.equal(w.ctx.tree.get(victim)!.name, 'victim');
-});
-
-test('app responses are sandboxed and cannot set cookies', {skip: !linux}, async t => {
-  const w = await world(t);
-  const SERVER = String.raw`
-import http.server, socketserver
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header('set-cookie', 'pappai_session=attacker; Path=/api')
-        self.send_header('content-type', 'text/html')
-        self.send_header('content-length', '2')
-        self.end_headers()
-        self.wfile.write(b'hi')
-    def log_message(self, *a): pass
-class S(socketserver.UnixStreamServer):
-    def get_request(self):
-        r, _ = super().get_request(); return r, ('local', 0)
-S('/run/pappai/http.sock', H).serve_forever()
-`;
-  const app = await w.app({handlers: {web: {run: {command: '/usr/bin/python3', args: ['-c', SERVER]}, persistent: true, http: true}}, features: {}}, {permissions: [{http: true}]});
-  await w.owner.call(app, '$.app.http.set', {http: {name: 'page'}});
-  const r = await fetch(`http://127.0.0.1:${w.port}/apps/page/`);
-  assert.equal(r.status, 200);
-  assert.equal(r.headers.get('set-cookie'), null);
-  assert.match(r.headers.get('content-security-policy') ?? '', /sandbox/);
-  assert.doesNotMatch(r.headers.get('content-security-policy') ?? '', /allow-same-origin/);
 });
 
 test('a web socket and a web terminal close soon after the session ends', {skip: !linux}, async t => {

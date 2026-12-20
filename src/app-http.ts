@@ -1,31 +1,29 @@
-// /apps/NAME/…: public HTTP to an APP's HTTP handler over its http.sock. A stopped APP, or a socket that does not
-// appear within 10 s, answers 503. The panel's session cookie and credentials never reach the APP.
+// Public HTTP of an APP on its own host, apps.host with {id} replaced by the APP's node ID (pappai-app-{id}.example.eu).
+// Each APP is its own origin, apart from the panel and from other APPs. A stopped APP, or a socket that does not appear
+// within 10 s, answers 503; no node, not an APP or no http permit answer the same 404. The panel's session cookie and
+// credentials never reach the APP.
 import { existsSync, lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { request, type IncomingMessage, type ServerResponse } from 'node:http';
-import { authorize } from './authorize.ts';
+import { connect } from 'node:net';
+import type { Duplex } from 'node:stream';
 import type { Context } from './context.ts';
 import { HttpError } from './http.ts';
+import { httpAllowed } from './app-host.ts';
+
+export { appHostId, appUrl } from './app-host.ts';
 
 const isLink = (p: string) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
+const isSocket = (p: string) => { try { return lstatSync(p).isSocket(); } catch { return false; } };
 
-function stripPanelCookies(cookie: string | undefined): string | undefined {
-  const kept = (cookie ?? '').split(';').map(c => c.trim()).filter(c => c && !c.startsWith('pappai_session='));
-  return kept.length ? kept.join('; ') : undefined;
-}
-
-export async function proxyApp(ctx: Context, req: IncomingMessage, res: ServerResponse) {
-  const raw = req.url ?? '/';
-  const m = /^\/apps\/([a-z0-9][a-z0-9-]{0,62})(\/[^]*)?$/.exec(raw);
-  if (!m) throw new HttpError(404, 'Not found');
-  const row = ctx.db.prepare("SELECT id FROM nodes WHERE type = 'app' AND json_extract(http, '$.name') = ?").get(m[1]) as {id: string} | undefined;
-  if (!row || authorize(ctx.tree.snapshot(), row.id, {type: 'http'}, {isReadOnly: () => false}) !== 'allowed') throw new HttpError(404, 'Not found');
+// The host path of the socket the controller connects to, after taking it over from the APP.
+async function appSocket(ctx: Context, id: string): Promise<string> {
+  if (!httpAllowed(ctx, id)) throw new HttpError(404, 'Not found');
   let offered: string;
-  try { offered = await ctx.apps!.httpSocket!(row.id); } catch { throw new HttpError(503, 'The app is not running'); }
+  try { offered = await ctx.apps!.httpSocket!(id); } catch { throw new HttpError(503, 'The app is not running'); }
   // The APP controls the directory of the socket it offers and could put a link there. The controller moves the entry
   // into its own directory first (rename never follows a link), then checks that what it moved is a socket.
-  const live = join(ctx.apps!.httpDirs!(row.id).live, 'http.sock');
-  const isSocket = (p: string) => { try { return lstatSync(p).isSocket(); } catch { return false; } };
+  const live = join(ctx.apps!.httpDirs!(id).live, 'http.sock');
   const deadline = Date.now() + (ctx.httpWaitMs ?? 10_000);
   while (!isSocket(live)) {
     if (existsSync(offered) || isLink(offered)) {
@@ -37,19 +35,29 @@ export async function proxyApp(ctx: Context, req: IncomingMessage, res: ServerRe
     if (Date.now() > deadline) throw new HttpError(503, 'The app did not open its HTTP socket');
     await new Promise(r => setTimeout(r, 50));
   }
-  const socket = live;
-  const headers = {...req.headers};
-  delete headers.authorization;
-  delete headers['x-pappai-elevation'];
+  return live;
+}
+
+function stripPanelCookies(cookie: string | undefined): string | undefined {
+  const kept = (cookie ?? '').split(';').map(c => c.trim()).filter(c => c && !/^(__Host-)?pappai_session=/.test(c));
+  return kept.length ? kept.join('; ') : undefined;
+}
+
+const DROPPED = new Set(['authorization', 'x-pappai-elevation', 'cookie']);
+
+function forwardedHeaders(req: IncomingMessage): Record<string, string | string[]> {
+  const headers: Record<string, any> = {};
+  for (const [k, v] of Object.entries(req.headers)) if (!DROPPED.has(k) && v !== undefined) headers[k] = v;
   const cookie = stripPanelCookies(req.headers.cookie);
-  if (cookie) headers.cookie = cookie; else delete headers.cookie;
+  if (cookie) headers.cookie = cookie;
+  return headers;
+}
+
+export async function proxyApp(ctx: Context, req: IncomingMessage, res: ServerResponse, id: string) {
+  const socket = await appSocket(ctx, id);
   await new Promise<void>((resolve, reject) => {
-    const up = request({socketPath: socket, method: req.method, path: m[2] || '/', headers}, upstream => {
-      // The APP's pages must not act as the panel: no cookies, and a sandbox that gives them an opaque origin.
-      const headers = {...upstream.headers};
-      delete headers['set-cookie'];
-      headers['content-security-policy'] = 'sandbox allow-scripts allow-forms allow-popups allow-downloads';
-      res.writeHead(upstream.statusCode ?? 502, headers);
+    const up = request({socketPath: socket, method: req.method, path: req.url ?? '/', headers: forwardedHeaders(req)}, upstream => {
+      res.writeHead(upstream.statusCode ?? 502, upstream.headers);
       upstream.pipe(res);
       upstream.on('end', resolve);
       upstream.on('error', resolve);
@@ -57,4 +65,24 @@ export async function proxyApp(ctx: Context, req: IncomingMessage, res: ServerRe
     up.on('error', () => reject(new HttpError(503, 'The app did not answer')));
     req.pipe(up);
   });
+}
+
+// An upgrade (WebSocket) to an APP host: the request goes to the APP's socket as written, then bytes flow both ways.
+export async function proxyAppUpgrade(ctx: Context, req: IncomingMessage, client: Duplex, head: Buffer, id: string) {
+  const path = await appSocket(ctx, id);
+  const upstream = connect(path);
+  await new Promise<void>((resolve, reject) => {
+    upstream.once('connect', resolve);
+    upstream.once('error', () => reject(new HttpError(503, 'The app did not answer')));
+  });
+  const lines = [`${req.method} ${req.url ?? '/'} HTTP/1.1`];
+  for (const [k, v] of Object.entries(forwardedHeaders(req))) for (const one of [v].flat()) lines.push(`${k}: ${one}`);
+  upstream.write(lines.join('\r\n') + '\r\n\r\n');
+  if (head.length) upstream.write(head);
+  upstream.on('error', () => client.destroy());
+  client.on('error', () => upstream.destroy());
+  upstream.on('close', () => client.destroy());
+  client.on('close', () => upstream.destroy());
+  upstream.pipe(client);
+  client.pipe(upstream);
 }

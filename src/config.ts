@@ -8,6 +8,7 @@ export type Config = {
   paths: {data: string; sockets: string; tmp: string; web: string};
   smtp?: {host: string; port?: number; tls?: 'tls' | 'starttls'; user: string; password: string; from: string};
   limits?: {memory?: string; cpu?: number; processes?: number; tmp?: string};
+  apps?: {host: string};
 };
 
 export const DEFAULT_CONFIG_PATH = '/run/secrets/pappai';
@@ -44,6 +45,11 @@ const schema = {
     limits: {
       type: 'object', additionalProperties: false,
       properties: {memory: size, cpu: {type: 'number', exclusiveMinimum: 0}, processes: {type: 'integer', minimum: 1}, tmp: size},
+    },
+    // The host of an APP's public HTTP: {id} in the first label stands for the APP's node ID.
+    apps: {
+      type: 'object', additionalProperties: false, required: ['host'],
+      properties: {host: {type: 'string', pattern: '^[a-z0-9-]*\\{id\\}[a-z0-9-]*(\\.[a-z0-9-]+)+(:[0-9]+)?$'}},
     },
   },
 };

@@ -1,11 +1,49 @@
 import assert from 'node:assert/strict';
+import { connect } from 'node:net';
+import { request } from 'node:http';
 import test from 'node:test';
+import { appHostId, appUrl } from '../src/app-http.ts';
 import { createHttpServer } from '../src/http.ts';
 import { validateManifest } from '../src/manifest.ts';
+import { attachWebSockets } from '../src/web-socket.ts';
 import { appWorld, method } from './apps-helpers.ts';
 import { listen } from './ws-helpers.ts';
 
 const linux = process.env.PAPPAI_TEST_BWRAP === '1';
+const ID = '0a1b2c3d-0000-4000-8000-000000000000';
+const PROD = {config: {origin: 'https://pappai.flinbein.eu', apps: {host: 'pappai-app-{id}.flinbein.eu'}}} as any;
+
+test('an APP host names the APP by its ID; anything else is not an APP host', () => {
+  assert.equal(appHostId(PROD, `pappai-app-${ID}.flinbein.eu`), ID);
+  assert.equal(appHostId(PROD, `PAPPAI-APP-${ID.toUpperCase()}.FLINBEIN.EU`), ID);
+  assert.equal(appHostId(PROD, `pappai-app-${ID}.flinbein.eu:443`), ID);
+  for (const host of ['pappai.flinbein.eu', `evil-pappai-app-${ID}.flinbein.eu`, `pappai-app-${ID}.flinbein.eu.evil.com`, 'pappai-app-a.b.flinbein.eu',
+    'pappai-app-.flinbein.eu', 'pappai-app-~.flinbein.eu', undefined]) {
+    assert.equal(appHostId(PROD, host), null, String(host));
+  }
+  assert.equal(appHostId({config: {origin: 'https://pappai.flinbein.eu'}} as any, `pappai-app-${ID}.flinbein.eu`), null);
+  const dev = {config: {origin: 'http://localhost:3000', apps: {host: 'pappai-app-{id}.localhost:3000'}}} as any;
+  assert.equal(appHostId(dev, `pappai-app-${ID}.localhost:3000`), ID);
+  assert.equal(appHostId(dev, `pappai-app-${ID}.localhost:4000`), null);
+});
+
+test('the URL of an APP follows the template and the panel scheme', () => {
+  assert.equal(appUrl(PROD, ID), `https://pappai-app-${ID}.flinbein.eu/`);
+  assert.equal(appUrl({config: {origin: 'http://localhost:3000', apps: {host: 'pappai-app-{id}.localhost:3000'}}} as any, ID), `http://pappai-app-${ID}.localhost:3000/`);
+  assert.equal(appUrl({config: {origin: 'https://pappai.flinbein.eu'}} as any, ID), null);
+});
+
+test('$.app.http.get shows the URL while the APP holds the http permit; there is no name to set', async () => {
+  const w = appWorld({apps: {host: 'pappai-app-{id}.localhost:3000'}});
+  const app = w.ctx.tree.create('~', 'app', {name: 'web', permissions: [{http: true}]}).id;
+  const quiet = w.ctx.tree.create('~', 'app', {name: 'quiet', permissions: []}).id;
+  assert.deepEqual((await w.owner.call(app, '$.app.http.get')).result, {url: `http://pappai-app-${app}.localhost:3000/`});
+  assert.deepEqual((await w.owner.call(quiet, '$.app.http.get')).result, {url: null});
+  assert.ok((await w.owner.call(app, '$.app.http.set', {http: {name: 'demo'}})).error);
+  const off = appWorld();
+  const other = off.ctx.tree.create('~', 'app', {name: 'web', permissions: [{http: true}]}).id;
+  assert.deepEqual((await off.owner.call(other, '$.app.http.get')).result, {url: null});
+});
 
 const SERVER = String.raw`
 import http.server, os, socketserver
@@ -13,6 +51,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = (self.path + '|' + self.headers.get('Cookie', '')).encode()
         self.send_response(200)
+        self.send_header('set-cookie', 'app=1; Path=/')
         self.send_header('content-length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -25,40 +64,86 @@ class S(socketserver.UnixStreamServer):
 S('/run/pappai/http.sock', H).serve_forever()
 `;
 
+// Answers an upgrade with 101 and echoes what follows.
+const ECHO = String.raw`
+import socket, os
+s = socket.socket(socket.AF_UNIX)
+s.bind('/run/pappai/http.sock'); s.listen(4)
+while True:
+    c, _ = s.accept()
+    head = b''
+    while b'\r\n\r\n' not in head:
+        head += c.recv(1024)
+    c.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+    while True:
+        d = c.recv(1024)
+        if not d: break
+        c.sendall(d)
+    c.close()
+`;
+
 async function world(t: any) {
-  const w = appWorld();
+  const w = appWorld({apps: {host: 'pappai-app-{id}.localhost:3000'}});
   w.ctx.httpWaitMs = 1500;
   const server = createHttpServer(w.ctx);
+  attachWebSockets(server, w.ctx);
   const port = await listen(server);
   t.after(() => { server.closeAllConnections(); server.close(); w.stopAll(); });
-  const get = (path: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${port}${path}`, {headers});
-  return {...w, get};
+  const get = (host: string, path: string, headers: Record<string, string> = {}) => new Promise<{status: number; headers: any; body: string}>((resolve, reject) => {
+    const req = request({host: '127.0.0.1', port, path, headers: {host, ...headers}}, res => {
+      let body = '';
+      res.on('data', d => { body += d; });
+      res.on('end', () => resolve({status: res.statusCode!, headers: res.headers, body}));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  return {...w, port, get, host: (id: string) => `pappai-app-${id}.localhost:3000`};
 }
 
-test('requests to /apps/NAME wake the http handler and reach its socket without panel cookies', {skip: !linux}, async t => {
+test('requests to the APP host wake the http handler and reach its socket without panel cookies', {skip: !linux}, async t => {
   const w = await world(t);
   const app = await w.app({handlers: {web: {run: {command: '/usr/bin/python3', args: ['-c', SERVER]}, persistent: true, http: true}}, features: {}},
     {permissions: [{http: true}]});
-  assert.deepEqual((await w.owner.call(app, '$.app.http.set', {http: {name: 'demo'}})).result, {});
-  assert.deepEqual((await w.owner.call(app, '$.app.http.get')).result, {http: {name: 'demo'}});
-  const r = await w.get('/apps/demo/hello?x=1', {cookie: 'pappai_session=secret; other=1'});
+  const r = await w.get(w.host(app), '/hello?x=1', {cookie: 'pappai_session=secret; __Host-pappai_session=secret; other=1'});
   assert.equal(r.status, 200);
-  assert.equal(await r.text(), '/hello?x=1|other=1');
+  assert.equal(r.body, '/hello?x=1|other=1');
+  // The APP has its own origin: its cookies stay and no sandbox is imposed.
+  assert.deepEqual(r.headers['set-cookie'], ['app=1; Path=/']);
+  assert.equal(r.headers['content-security-policy'], undefined);
+  // The panel host never reaches the APP.
+  assert.notEqual((await w.get('localhost:3000', '/hello')).body, '/hello|');
   await w.owner.call(app, '$.lifecycle.stop');
-  assert.equal((await w.get('/apps/demo/hello')).status, 503);
+  assert.equal((await w.get(w.host(app), '/hello')).status, 503);
 });
 
-test('no permit, no published name; a handler without a socket answers 503', {skip: !linux}, async t => {
+test('no permit, not an APP or no node: the same 404; a handler without a socket answers 503', {skip: !linux}, async t => {
   const w = await world(t);
   const quiet = await w.app({handlers: {web: {run: {command: '/bin/sleep', args: ['30']}, persistent: true, http: true}}, features: {}}, {permissions: [{http: true}]});
-  await w.owner.call(quiet, '$.app.http.set', {http: {name: 'quiet'}});
   const t0 = Date.now();
-  assert.equal((await w.get('/apps/quiet/')).status, 503);
+  assert.equal((await w.get(w.host(quiet), '/')).status, 503);
   assert.ok(Date.now() - t0 >= 1000);
   const hidden = await w.app({handlers: {web: {run: {command: '/bin/sleep', args: ['30']}, persistent: true, http: true}}, features: {}}, {permissions: []});
-  await w.owner.call(hidden, '$.app.http.set', {http: {name: 'hidden'}});
-  assert.equal((await w.get('/apps/hidden/')).status, 404);
-  assert.equal((await w.owner.call(quiet, '$.app.http.set', {http: {name: 'hidden'}})).error.code, 'pappai.conflict');
+  const team = w.ctx.tree.create('~', 'team', {name: 't'}).id;
+  const answers = await Promise.all([w.get(w.host(hidden), '/'), w.get(w.host(team), '/'), w.get(w.host(ID), '/')]);
+  assert.deepEqual(answers.map(a => a.status), [404, 404, 404]);
+  assert.equal(new Set(answers.map(a => a.body)).size, 1);
+});
+
+test('a web socket to the APP host reaches the APP', {skip: !linux}, async t => {
+  const w = await world(t);
+  const app = await w.app({handlers: {web: {run: {command: '/usr/bin/python3', args: ['-c', ECHO]}, persistent: true, http: true}}, features: {}},
+    {permissions: [{http: true}]});
+  const sock = connect(w.port, '127.0.0.1');
+  t.after(() => sock.destroy());
+  let got = '';
+  sock.on('data', d => { got += d; });
+  sock.write(`GET /ws HTTP/1.1\r\nHost: ${w.host(app)}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nCookie: pappai_session=secret\r\n\r\n`);
+  for (let i = 0; i < 150 && !got.includes('\r\n\r\n'); i++) await new Promise(r => setTimeout(r, 20));
+  assert.match(got, /^HTTP\/1\.1 101/);
+  sock.write('ping');
+  for (let i = 0; i < 100 && !got.endsWith('ping'); i++) await new Promise(r => setTimeout(r, 20));
+  assert.ok(got.endsWith('ping'));
 });
 
 test('manifest: http needs a persistent handler and only one', () => {

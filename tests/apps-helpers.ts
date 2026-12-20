@@ -8,9 +8,9 @@ import { createContext } from '../src/context.ts';
 import { openDatabase } from '../src/db.ts';
 import { builtinOps } from '../src/ops.ts';
 
-export function appWorld() {
+export function appWorld(extraConfig: object = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'pappai-apps-'));
-  writeFileSync(join(dir, 'c.json'), JSON.stringify({origin: 'http://localhost:3000', paths: {data: dir, sockets: join(dir, 's'), tmp: join(dir, 't')}}));
+  writeFileSync(join(dir, 'c.json'), JSON.stringify({origin: 'http://localhost:3000', paths: {data: dir, sockets: join(dir, 's'), tmp: join(dir, 't')}, ...extraConfig}));
   const ctx = createContext(openDatabase(join(dir, 'pappai.sqlite')), {config: loadConfig(join(dir, 'c.json')).config});
   ctx.apps = new AppsRuntime(ctx, builtinOps);
   let n = 0;

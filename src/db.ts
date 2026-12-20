@@ -119,6 +119,9 @@ const migrations: string[] = [
     client_id TEXT NOT NULL, expires INTEGER NOT NULL);`,
   `ALTER TABLE nodes ADD COLUMN http TEXT;
   CREATE UNIQUE INDEX nodes_http_name ON nodes (json_extract(http, '$.name')) WHERE http IS NOT NULL;`,
+  // An APP's public host is named by its ID; there is no name to store.
+  `DROP INDEX nodes_http_name;
+  ALTER TABLE nodes DROP COLUMN http;`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

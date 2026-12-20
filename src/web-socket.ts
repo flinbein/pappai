@@ -4,6 +4,7 @@
 import type { IncomingMessage, Server } from 'node:http';
 import { Duplex, PassThrough, Writable } from 'node:stream';
 import { createWebSocketStream, WebSocketServer, type WebSocket } from 'ws';
+import { appHostId, proxyAppUpgrade } from './app-http.ts';
 import { resolveWebIdentity } from './auth.ts';
 import { Connection, type Identity } from './connection.ts';
 import type { Context } from './context.ts';
@@ -24,6 +25,12 @@ export function attachWebSockets(server: Server, ctx: Context, routes: Record<st
   const wss = new WebSocketServer({noServer: true, maxPayload: 16 * 1024 * 1024});
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => socket.destroy());
+    // An APP host: the APP's own origin, so the upgrade goes to the APP as it is.
+    const appId = appHostId(ctx, req.headers.host);
+    if (appId !== null) {
+      proxyAppUpgrade(ctx, req, socket, head, appId).catch(e => reject(socket, e instanceof HttpError ? e.status : 502, e instanceof HttpError && e.status === 404 ? 'Not Found' : 'Service Unavailable'));
+      return;
+    }
     const path = new URL(req.url ?? '/', 'http://x').pathname;
     const route = routes[path];
     if (!route) return reject(socket, 404, 'Not Found');

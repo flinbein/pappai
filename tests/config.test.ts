@@ -39,3 +39,13 @@ test('unknown or invalid field names the field', () => {
 test('missing file', () => assert.throws(() => loadConfig('/nonexistent/pappai'), /\/nonexistent\/pappai/));
 
 test('invalid json', () => assert.throws(() => loadConfig(writeRaw('{')), /JSON/));
+
+test('apps.host is a host template with {id} in its first label', () => {
+  const host = (h: string) => loadConfig(write({origin: 'https://x.example', apps: {host: h}})).config.apps!.host;
+  assert.equal(host('pappai-app-{id}.flinbein.eu'), 'pappai-app-{id}.flinbein.eu');
+  assert.equal(host('pappai-app-{id}.localhost:3000'), 'pappai-app-{id}.localhost:3000');
+  assert.equal(host('{id}.apps.example.org'), '{id}.apps.example.org');
+  for (const bad of ['pappai.flinbein.eu', 'a.{id}.flinbein.eu', '{id}-{id}.x.eu', 'https://{id}.x.eu', '{id}', 'App-{id}.x.eu', 'a-{id}.x.eu/path']) {
+    assert.throws(() => host(bad), /\/apps\/host/, bad);
+  }
+});
