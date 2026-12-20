@@ -17,9 +17,11 @@ const CONTROLLERS = '+memory +cpu +pids';
 
 export class Cgroups {
   readonly root: string;
-  private constructor(root: string) { this.root = root; }
+  readonly base: string;
+  private constructor(root: string, base: string) { this.root = root; this.base = base; }
 
-  static init(root = '/sys/fs/cgroup'): Cgroups | null {
+  // base names the group under the root that mirrors the tree ("pappai"; tests use their own).
+  static init(root = '/sys/fs/cgroup', base = 'pappai'): Cgroups | null {
     try {
       if (process.platform !== 'linux' || !existsSync(join(root, 'cgroup.controllers'))) throw new Error('cgroup v2 is not mounted');
       try { accessSync(join(root, 'cgroup.subtree_control'), constants.W_OK); writeFileSync(join(root, 'cgroup.subtree_control'), CONTROLLERS); } catch {
@@ -36,10 +38,10 @@ export class Cgroups {
           if (attempt >= 20) throw e;
         }
       }
-      const base = join(root, 'pappai');
-      mkdirSync(base, {recursive: true});
-      writeFileSync(join(base, 'cgroup.subtree_control'), CONTROLLERS);
-      return new Cgroups(root);
+      const dir = join(root, base);
+      mkdirSync(dir, {recursive: true});
+      writeFileSync(join(dir, 'cgroup.subtree_control'), CONTROLLERS);
+      return new Cgroups(root, base);
     } catch (e: any) {
       console.warn(`[pappai] resource limits are disabled: ${e.message}`);
       return null;
@@ -47,7 +49,7 @@ export class Cgroups {
   }
 
   pathFor(chain: string[]): string {
-    return join(this.root, 'pappai', ...chain.map(id => id === '~' ? 'workspace' : id));
+    return join(this.root, this.base, ...chain.map(id => id === '~' ? 'workspace' : id));
   }
 
   procPath(chain: string[]): string {

@@ -41,7 +41,7 @@ test('$.limits methods', async () => {
 });
 
 test('a node group kills a process over its memory limit', {skip: !cgroup}, () => {
-  const groups = Cgroups.init()!;
+  const groups = Cgroups.init('/sys/fs/cgroup', `pappai-test-${Date.now()}`)!;
   assert.ok(groups, 'cgroups available');
   const chain = ['~', 'team-x', 'app-y'];
   groups.apply(chain, {memory: '30MiB', processes: 16});

@@ -21,7 +21,7 @@ function world(limits?: object) {
   writeFileSync(join(dir, 'c.json'), JSON.stringify({origin: 'http://localhost:3000', paths: {data: dir, sockets: join(dir, 's'), tmp: join(dir, 't')}, ...(limits ? {limits} : {})}));
   const config = loadConfig(join(dir, 'c.json')).config;
   writeFileSync(join(dir, 'secret-db'), 'DBCONTENT');
-  const ctx = createContext(openDatabase(join(dir, 'pappai.sqlite')), {config, cgroups: cgroup ? Cgroups.init() : null});
+  const ctx = createContext(openDatabase(join(dir, 'pappai.sqlite')), {config, cgroups: cgroup ? Cgroups.init('/sys/fs/cgroup', `pappai-test-${Date.now()}-${Math.random().toString(36).slice(2)}`) : null});
   const base = `/workspace/sr-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   mkdirSync(join(base, 'data', 'sub', 'secrets'), {recursive: true});
   writeFileSync(join(base, 'data', 'sub', 'secrets', 'pw'), 'SECRETPW');
@@ -95,7 +95,7 @@ test('memory kills are reported and workspace defaults stay applied', {skip: !cg
   w.ctx.tree.setLimits(w.app, {memory: '30MiB'});
   const r: any = await w.run(['sh', '-c', `x=$(head -c 104857600 /dev/zero | tr '\\0' a); echo survived`]);
   assert.equal(r.reason, 'memory');
-  assert.equal(readFileSync('/sys/fs/cgroup/pappai/workspace/memory.max', 'utf8').trim(), String(900 * 1024 * 1024));
+  assert.equal(readFileSync(join(w.ctx.cgroups!.pathFor(['~']), 'memory.max'), 'utf8').trim(), String(900 * 1024 * 1024));
 });
 
 test('the tmp limit bounds a node\'s /tmp', {skip: !cgroup || !linux}, async () => {
