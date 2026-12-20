@@ -5,6 +5,8 @@ export type Scope = {input?: unknown; call?: unknown; event?: unknown; app?: unk
 
 const MISSING = Symbol('missing');
 const fail = (reason: string, message: string) => new PappaiError('pappai.failed', message, {reason});
+// A missing value: the only failure that makes an optional group vanish (a wrong type still fails the launch).
+const missing = (message: string) => new PappaiError('pappai.failed', message, {reason: 'substitution', missing: true});
 const isObject = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 function lookup(scope: Scope, path: string): unknown {
@@ -37,9 +39,16 @@ function template(text: string, scope: Scope, only?: Record<string, unknown>): s
       return scalar(only[path.trim()], path);
     }
     const v = lookup(scope, path);
-    if (v === MISSING) throw fail('substitution', `No value for {{${path.trim()}}}`);
-    return scalar(v, `{{${path.trim()}}}`);
+    if (v === MISSING) throw missing(`No value for {{${path.trim()}}}`);
+    return templateValue(v, `{{${path.trim()}}}`);
   });
+}
+
+// A template takes strings and numbers only (spec 8.4); other values go through the {"$": …} form.
+function templateValue(v: unknown, what: string): string {
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number') return String(v);
+  throw fail('substitution', typeof v === 'object' && v !== null ? `${what} is an object or array; use json or join` : `${what} is not a string or a number`);
 }
 
 // Resolves one value keeping its type; MISSING when an optional group should vanish.
@@ -62,7 +71,7 @@ function resolve(value: unknown, scope: Scope): unknown {
     let v = lookup(scope, value.$);
     if (v === MISSING) {
       if ('default' in value) v = value.default;
-      else throw fail('substitution', `No value for ${value.$}`);
+      else throw missing(`No value for ${value.$}`);
     }
     if (value.json) return JSON.stringify(v);
     if (typeof value.join === 'string') {
@@ -85,7 +94,7 @@ export function resolveArgs(args: unknown[], scope: Scope): string[] {
   for (const a of args) {
     if (isObject(a) && Array.isArray(a.$opt)) {
       try { out.push(...resolveArgs(a.$opt, scope)); } catch (e: any) {
-        if (e?.data?.reason !== 'substitution') throw e;
+        if (!e?.data?.missing) throw e;
       }
       continue;
     }
