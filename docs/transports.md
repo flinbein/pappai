@@ -1,7 +1,5 @@
 # Transports
 
-> This page describes pappai v2. The panel pages that use these endpoints are planned in the `pappai-web` repository.
-
 Every transport carries the same protocol: `{id, method, params}` answered with `{id, result}` or `{id, error}`. MCP clients speak JSON-RPC 2.0 to an adapter that translates it.
 
 | Transport | Who | Identity |

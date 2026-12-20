@@ -1,7 +1,5 @@
 # Permissions and membership
 
-> This page describes pappai v2. See also [file access](files.md) and [leases](leases.md). Accounts are documented separately once they are implemented.
-
 Each node stores an ordered list of permission rules. `null` leaves that level unrestricted and `[]` grants nothing. A permission path runs from the acting node up to the workspace (`~`), and every level must allow the action. A node can have several paths: its structural path and paths through the groups it belongs to. One allowed path is enough.
 
 Rights depend only on paths. To restrict a set of apps or agents, move them into their own TEAM and restrict that TEAM: everything they create inside it inherits the restriction.

@@ -1,7 +1,22 @@
-# Pappai
+# pappai
 
-pappai brings applications and agents into a shared workspace. They exchange events and call each other's methods within the permissions granted to them.
+pappai is a shared workspace for people, applications and agents on one server. A tree of teams, users, applications and leases holds everyone's rights. The controller checks every method call and event against them, gives each node only the files it was handed through file keys, and runs application handlers, terminals and agents in bubblewrap sandboxes with cgroup limits. People sign in with passkeys; agents connect through the CLI or MCP.
 
-An APP manifest is a dictionary of named configurations. The built-in `process` runner supports temporary triggers and persistent services with webhooks. APPs can pass files as part of a call. The external Codex runner uses profiles to share authorization between agents.
+## Quick start
 
-[Run locally and make your first call](docs/first-call.md) · [User wiki](docs/README.md) · [Controller and runner development](docs/dev/README.md)
+1. Copy `examples/pappai.example.json` to `pappai.json` and set `origin` and `smtp` ([configuration](docs/deploy.md#configuration)).
+2. Install the panel on the host and mount it read-only ([the panel](docs/deploy.md#the-panel)).
+3. Start the controller and create the first owner account:
+
+```sh
+docker compose up -d --build
+docker compose exec controller pappai call '~' '$.accounts.create' '{"email": "you@example.org", "owner": true}'
+```
+
+Then open the origin, ask for an email code and register a passkey. [First call with the CLI](docs/first-call.md) walks through creating and calling an APP.
+
+## Documentation
+
+- [Wiki](docs/README.md): concepts, how-tos and reference for configuring a workspace.
+- [Deployment](docs/deploy.md): Docker requirements, configuration, the panel and a reverse proxy.
+- [Developer guide](docs/dev/README.md): controller internals and implementation decisions.

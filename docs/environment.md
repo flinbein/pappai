@@ -1,7 +1,5 @@
 # Environment variables
 
-> This page describes pappai v2.
-
 Every node except a lease has environment variables: `env: {inherit, vars}`. A node starts from the computed variables of its parent (`inherit`, default `true`) and applies its own `vars`. The workspace sets `HOME=/workspace`.
 
 ```json

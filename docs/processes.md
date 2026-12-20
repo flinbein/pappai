@@ -1,7 +1,5 @@
 # Processes and sandboxes
 
-> This page describes pappai v2. Application handlers and terminals are documented separately once they are implemented.
-
 Every process of a node runs in a bubblewrap sandbox built from the node's [open file keys](files.md):
 
 - each open key is mounted at its own path with its effective mode, and an exclusion is an empty directory;
@@ -37,4 +35,4 @@ Over the protocol, `run` takes `{argv, cwd?, env?, rpc?, forward?, streamKey, st
 
 ## Resource limits
 
-`$.limits.get`, `$.limits.set({limits, baseVersion?})` and `$.limits.state` manage `{memory, cpu, processes, tmp}` of a TEAM, USER, APP or LEASE, for example `{"memory": "1GiB", "cpu": 1.5, "processes": 256}`. The controller mirrors the node tree in cgroup v2, so a node's limit covers the node and everything below it. The workspace has no `$.limits`: its defaults come from the [service configuration](dev/v2.md#configuration). `memory`, `cpu` and `processes` apply at once to processes that are already running; `tmp` applies at the next launch. Deleting a node removes its group once its last process has exited. Each process runs in its own leaf group, and a process killed for exceeding its memory limit reports `reason: "memory"` (its exit status is 137). `tmp` makes the node's `/tmp` a tmpfs of that size; the nearest ancestor's value applies when the node sets none. The controller image runs `tini` as PID 1 to reap sandbox processes.
+`$.limits.get`, `$.limits.set({limits, baseVersion?})` and `$.limits.state` manage `{memory, cpu, processes, tmp}` of a TEAM, USER, APP or LEASE, for example `{"memory": "1GiB", "cpu": 1.5, "processes": 256}`. The controller mirrors the node tree in cgroup v2, so a node's limit covers the node and everything below it. The workspace has no `$.limits`: its defaults come from the [service configuration](deploy.md#configuration). `memory`, `cpu` and `processes` apply at once to processes that are already running; `tmp` applies at the next launch. Deleting a node removes its group once its last process has exited. Each process runs in its own leaf group, and a process killed for exceeding its memory limit reports `reason: "memory"` (its exit status is 137). `tmp` makes the node's `/tmp` a tmpfs of that size; the nearest ancestor's value applies when the node sets none. The controller image runs `tini` as PID 1 to reap sandbox processes.

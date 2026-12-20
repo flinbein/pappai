@@ -1,21 +1,67 @@
-# Configure an APP
+# An APP from a manifest
 
-Choose an APP in the tree. Its details include lifecycle controls, the runner configuration and the authentication profile. The profile can be changed independently of the manifest.
+pappai does not install code. You create the APP, give it permits and file keys, put its code somewhere it can read, and configure it with a manifest. This page walks through an APP with its own directory and a persistent handler. The manifest format is described in [applications](apps.md).
 
-Under **Manifest**, choose a file, select **Custom JSON** to edit the manifest directly, or open a template advertised by an installed runner. The manifest editor shows known fields as a form and supports switching to the full JSON document. A file picker displays paths available to the signed-in USER. The APP also needs access to the source and to its working directory. Relative working directories in a file manifest resolve from the containing directory.
+## 1. Create the APP with a file key
 
-A form template can prefill values from the current manifest. Read the warnings before applying a replacement. Generating a preview leaves the APP unchanged. Applying it requires permission to set the manifest. On a running APP, check whether a restart is needed to pick up the new configuration. Where several runner configurations match, choose the desired pair.
+The APP below gets a key on `/workspace/apps/counter`, derived from the workspace key, and outgoing network access:
 
-The built-in process runner provides **Event handler**, **Command methods** and **Persistent process**. Installations of the Codex runner can add **Persistent agent** and **Agent tasks**. Configure event routing in the manifest. The autorun option starts a persistent process.
+```sh
+pappai call '~/+' '$.new.app' '{"name": "counter", "permissions": [{"network": true}],
+  "files": {"open": [], "keys": {"code": {"origin": "~", "key": "workspace", "path": "/apps/counter", "access": "RW"}}}}'
+```
 
-## Write a manifest through RPC
+A new APP is `unconfigured`. Change keys later with `$.files.set` and rights with `$.permissions.set`; see [file access](files.md) and [permissions](permissions.md).
 
-Create the APP on its parent with `$.children.createApp({name})`. On the stopped APP, call `$.app.manifest.getSettingsSchema({runner:"process"})`. Replace `process` with the installed runner name. The method is available before the APP has a manifest or a selected configuration and requires a permit on the APP.
+## 2. Put the code in place
 
-Use the returned `schema` to validate the `settings` of one configuration. Follow `doc` for field semantics and examples. Configurations are entries at the manifest root, for example `{"main":{"settings":{...},"options":{...}}}`. Options use the platform's common declaration format.
+Use any means: `git clone`, `npm install`, an upload through the panel or `pappai files write`. A persistent handler reads calls as JSON lines on descriptor 3 and answers each with `{id, result}`:
 
-Call `$.app.manifest.set` on the APP. Pass `{source:{manifest}}` for inline JSON or `{source:{file}}` with an absolute filename. A file manifest uses APP options for local values. After saving, call `$.app.runnerConfiguration.list` to check compatible configuration and runner pairs.
+```python
+# /workspace/apps/counter/counter.py
+import json, socket
 
-Use **Options** to supply values declared by the manifest. Saved secrets appear as set or unset. Apply multiple edits and removals together. Removing a stored override restores the declared default where available. Missing required options and invalid saved values prevent execution.
+chan = socket.socket(fileno=3).makefile('rw')
+count = 0
+for line in chan:
+    msg = json.loads(line)
+    if msg.get('method') == 'counter.next':
+        count += 1
+        chan.write(json.dumps({'id': msg['id'], 'result': {'count': count}}) + '\n')
+        chan.flush()
+```
 
-To follow APP diagnostics, open the pipe method `$.app.stderr` with `{}`. It streams stderr from the APP's executors and runner errors for that APP, including launch failures. The stream starts at connection time. Readers can see anything the application writes to stderr, including sensitive values.
+Lines without `id` are notifications such as `$.event` and `$.cancel`.
+
+## 3. Configure and start
+
+```json
+{"manifest": {
+  "handlers": {"main": {"run": {"command": "/usr/bin/python3", "args": ["/workspace/apps/counter/counter.py"]}, "persistent": true}},
+  "features": {"counter.next": {"type": "method", "handler": "main", "description": "Return the next number."}}
+}}
+```
+
+```sh
+pappai call APP_ID '$.app.configure' @counter.json
+pappai call APP_ID '$.lifecycle.start'
+pappai call APP_ID counter.next
+```
+
+Configuring a running APP restarts it with the new manifest. `$.app.configure` accepts `baseVersion` (0 for the first manifest) to refuse a concurrent change. An agent can write the manifest itself from the schema in [applications](apps.md) and call `$.app.configure` directly.
+
+## Setup sessions
+
+A configurator program can do steps 2 and 3 on behalf of whoever runs it, without the right to change the APP's rights. `pappai setup APP -- PROGRAM [ARG...]` opens a setup session (`$.app.setup`, which needs the right to call `$.app.configure`) and runs PROGRAM with `PAPPAI_SETUP` set to the ID of a setup [lease](leases.md). Through it the configurator reaches the APP's files and `/tmp`, writes secrets and submits the manifest:
+
+```sh
+echo '{"x": 1}' | pappai --as "$PAPPAI_SETUP" files write /workspace/apps/bot/config.json
+pappai --as "$PAPPAI_SETUP" secret set token "$TOKEN"
+pappai --as "$PAPPAI_SETUP" submit @manifest.json
+```
+
+PROGRAM runs as a child of the CLI, with the caller's own view of the files. A configurator that is itself an APP may use the setup lease from its own socket: through the lease, `secret set` and `secret list` reach the APP being set up, not the configurator's own secrets. The setup lease works while the APP is unconfigured or stopped. `submit` configures the APP and ends the session; a session closed without `submit` changes nothing. `pappai setup` prints `{"configured": true|false}`.
+
+## Secrets
+
+Store a secret with `$.secrets.set({key, value})` (or `pappai secret set` in a setup session) and use it in the manifest as `{{secret.token}}` in `run.env`, `run.stdin` or `run.tempFiles`. Nothing reads a secret back. See [secrets](apps.md#secrets).

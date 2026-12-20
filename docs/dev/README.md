@@ -1,32 +1,34 @@
 # Developing pappai
 
-The controller owns the node tree, permissions, queues and call state. A runner manages workers, enforces isolation and provides the controller with the APP's method and event contract. One runner can serve several APPs.
+The controller owns the node tree, permissions, file keys, accounts, leases and APPs. It runs every handler, terminal and helper in a bubblewrap sandbox under cgroup v2 limits and serves the protocol over unix sockets, web sockets and MCP. The panel lives in a separate repository, [`pappai-web`](https://github.com/flinbein/pappai-web).
 
-- [First end-to-end build](first-milestone.md) lists the steps and expected results.
-- [Web terminal internals](web-terminal.md) describes WebSocket authentication, the PTY and process cleanup.
-- [Serving and updating the web interface](web-interface.md) covers the bundled release, live upgrades and rollback.
-- [Restoring both volumes](restore.md) covers backups, restoration and verification.
-- [Roadmap](roadmap.md) lists the stages after the first build and links to acceptance criteria.
-- [Controller design](architecture-review.md) explains call ownership, configuration changes and trust in package publishers.
-- [Changing a system service](architecture-review.md#changing-a-system-service) describes catalog versions, dispatch, event ownership and contract tests.
-- [Node service contract upgrades](catalog-upgrade.md) covers the read-only inventory of existing permissions, subscriptions and manifest sources.
-- [The process runner](runners/process.md) describes stdin delivery and the call lifecycle.
-- [Workspace and APPs](../workspace.md) explains how to configure the platform.
+## Internals
+
+- [Core](v2.md): protocol, configuration, administrator socket, tree and permissions, file keys.
+- [Sandboxes and processes](sandbox.md): mount plans, seccomp, cgroups, soft stop, streams, the file helper and batches.
+- [Leases](leases.md): lease identities, what a revocation closes, pinned forwards.
+- [Web](web.md): panel files, accounts and sign-in, HTTP limits, web sockets, files over HTTP, MCP, OAuth, the APP HTTP proxy.
+- [Applications](apps.md): manifest validation, the runtime, queues, persistent handlers, substitutions.
+
+Operators: [deployment](../deploy.md).
+
+## Source layout
+
+| Area | Files |
+|---|---|
+| Entry point, configuration | `src/server.ts`, `src/config.ts`, `src/context.ts`, `src/db.ts` |
+| Protocol and connections | `src/protocol.ts`, `src/connection.ts`, `src/ops.ts`, `src/admin-socket.ts`, `src/process-sockets.ts`, `src/streams.ts`, `src/events.ts` |
+| Tree and permissions | `src/tree.ts`, `src/rules.ts`, `src/selectors.ts`, `src/authorize.ts`, `src/system.ts` |
+| Files | `src/grants.ts`, `src/keys.ts`, `src/files-state.ts`, `src/mount-plan.ts`, `src/files-api.ts`, `src/files-batch.ts`, `src/files-helper.py` |
+| Sandboxes | `src/sandbox.ts`, `src/process.ts`, `src/cgroups.ts`, `src/env.ts`, `src/terminal.ts`, `src/terminal-pty.py` |
+| Applications | `src/manifest.ts`, `src/apps.ts`, `src/substitute.ts`, `src/secrets.ts`, `src/app-http.ts`, `src/app-host.ts` |
+| Leases | `src/leases.ts` |
+| Accounts and web | `src/accounts.ts`, `src/account-ops.ts`, `src/auth.ts`, `src/mail.ts`, `src/http.ts`, `src/http-files.ts`, `src/web-socket.ts`, `src/web-static.ts` |
+| MCP and OAuth | `src/mcp.ts`, `src/oauth.ts` |
+| CLI | `src/pappai` (Python, no dependencies) |
+
+Source files run through Node.js type stripping, so they avoid TypeScript features that need a compiler: parameter properties, enums and namespaces.
 
 ## Build verification
 
-Run `npm ci`, `npm run typecheck` and `npm test` to check the server-side TypeScript and local scenarios. Enable Linux bubblewrap tests with `PAPPAI_TEST_BWRAP=1` on a host that allows the required namespaces. Run `node tests/browser-acceptance.mjs` to check the local Docker build in Chromium with a virtual authenticator. Set `PAPPAI_CHROME_BIN` to provide the browser path if necessary.
-
-The optional Codex browser scenario uses a real runner and CLI with a local model response fixture. Before running `node tests/browser-acceptance.mjs`, set `PAPPAI_BROWSER_RUNNER_MODULES` to a host `node_modules` directory containing the installed runner and its dependencies, and `PAPPAI_BROWSER_CODEX_DIST` to the native Linux musl distribution directory containing `bin/codex`. Docker mounts both read-only. The test registers the runner, creates a TEAM and PROFILE, imports synthetic credentials, grants an APP access, sends a message and reads its history through the panel.
-
-To test changes across both repositories before publishing, build the frontend and set `PAPPAI_BROWSER_WEB_PACKAGE` to the absolute path of its checkout before running `node tests/browser-acceptance.mjs`. The disposable controller serves that build from a temporary release directory. Without the override, the suite uses the frontend pinned in the controller.
-
-## Protocols
-
-- [Runner registry](runners/registry.md)
-- [Installing the Codex runner and CLI](runners/codex.md)
-- [Runner profiles](runners/profiles.md) and [MCP connections](runners/mcp.md)
-- [Manifest sources and HTTP](manifest-http.md)
-- [File transfers](runners/files.md)
-
-[External MCP connections](http-mcp.md)
+Run `npm ci`, `npm run typecheck` and `npm test`. Tests that need Linux namespaces and cgroups are skipped elsewhere; run them with `npm run test:linux`, which builds `Dockerfile.test` and runs it with `SYS_ADMIN`, an unconfined seccomp profile and a private cgroup namespace.

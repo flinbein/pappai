@@ -1,7 +1,5 @@
 # Applications
 
-> This page describes pappai v2. Terminal methods, HTTP handlers and setup sessions are planned and documented when implemented.
-
 An APP is configured with a manifest of the built-in controller: named **handlers** that run processes and the **features** they serve. The features are the APP's contract.
 
 ```json
@@ -51,7 +49,7 @@ Every handler process can use `/run/pappai/rpc.sock` as the APP. From there it m
 
 ## Substitutions
 
-Substitutions work only in `run`. A string is a template: `"--name={{input.name}}"`; a template takes strings and numbers only, and any other value fails the launch with `reason: "substitution"`. `{"$": "input.list", "spread": true}` passes a list as separate arguments, `join` joins it, `json` serializes a value and `default` covers a missing one. `{"$lit": …}` is taken literally, `{"$json": …}` builds a JSON value, and `{"$opt": [...]}` is a group of arguments that disappears when a value is missing (a value of the wrong type still fails the launch). Namespaces: `input`, `call`, `event`, `app` and `secret`. Secrets cannot appear in `args`; pass them through `env`, `stdin` or `tempFiles`.
+Substitutions work only in `run`. A string is a template: `"--name={{input.name}}"`; a template takes strings and numbers only, and any other value fails the launch with `reason: "substitution"`. `{"$": "input.list", "spread": true}` passes a list as separate arguments, `join` joins it, `json` serializes a value and `default` covers a missing one. `{"$lit": …}` is taken literally (with `replace: {NAME: substitution}` it fills only the `{{NAME}}` placeholders of its text), `{"$json": …}` builds a JSON value, and `{"$opt": [...]}` is a group of arguments that disappears when a value is missing (a value of the wrong type still fails the launch). Namespaces: `input`, `call`, `event`, `app` (`id`, `name`), `manifest` (the effective manifest, including `update` layers) and `secret`. Secrets cannot appear in `args`; pass them through `env`, `stdin` or `tempFiles`.
 
 ## Secrets
 
@@ -65,20 +63,14 @@ An APP publishes an event of its contract with `publish({event, data, to?})`; th
 
 ## Terminals
 
-A feature with `streams: {terminal: "optional" | "required"}` can run on a terminal. The caller adds `terminal: {rows, cols}` and the `terminal` stream to `call`; the handler process then runs on a PTY whose bytes travel on that stream, and `call.terminal` holds the size. `resize({id, rows, cols})` with the request ID changes the size. A required terminal without one fails with `pappai.terminal_required`. A terminal call has no default time limit. `pappai call … --tty` uses the current terminal. Terminals for persistent handlers are planned and not implemented yet.
+A feature with `streams: {terminal: "optional" | "required"}` can run on a terminal. The caller adds `terminal: {rows, cols}` and the `terminal` stream to `call`; the handler process then runs on a PTY whose bytes travel on that stream, and `call.terminal` holds the size. `resize({id, rows, cols})` with the request ID changes the size. A required terminal without one fails with `pappai.terminal_required`. A terminal call has no default time limit. `pappai call … --tty` uses the current terminal. See [terminals](terminal.md).
+
+Planned: terminals for persistent handlers (a terminal call to one fails with `pappai.invalid_input`), MCP servers as streaming methods (`"protocol": "mcp"`) and methods shown in the panel as a sandboxed iframe (`display: "iframe"`).
 
 ## Setup sessions
 
-`pappai setup APP -- PROGRAM [ARG...]` opens a setup session (`$.app.setup`, which needs the right to call `$.app.configure`) and runs PROGRAM with `PAPPAI_SETUP` set to the ID of a setup [lease](leases.md). Through it the configurator reaches the APP's files and `/tmp`, writes secrets and submits the manifest:
-
-```sh
-pappai --as "$PAPPAI_SETUP" files write /workspace/apps/bot/config.json '{"x":1}'
-pappai --as "$PAPPAI_SETUP" secret set token "$TOKEN"
-pappai --as "$PAPPAI_SETUP" submit @manifest.json
-```
-
-A configurator that is itself an APP may use the setup lease from its own socket: through the lease, `secret set` and `secret list` reach the APP being set up, not the configurator's own secrets. The setup lease works while the APP is unconfigured or stopped. `submit` configures the APP and ends the session; a session closed without `submit` changes nothing. `pappai setup` prints `{"configured": true|false}`.
+`pappai setup APP -- PROGRAM` runs a configurator with a setup lease that reaches the APP's files and secrets and can submit its manifest. See [setup sessions](app-setup.md#setup-sessions).
 
 ## HTTP
 
-One persistent handler may declare `http: true`. It creates and listens on the unix socket `/run/pappai/http.sock`. While the APP holds the `http` permit, it is published on its own host: `apps.host` from the [configuration](dev/v2.md#configuration) with `{id}` replaced by the APP's node ID, for example `https://pappai-app-0a1b2c3d-….example.eu/`. `$.app.http.get` returns that `url`, or `null` without the permit or without `apps.host`. The address follows the node ID: a clone gets a new one, a move keeps it. A request wakes the handler of a running APP and waits up to 10 seconds for the socket; a stopped APP or a missing socket answers 503. A host that names no APP, a node that is not an APP, or an APP without the permit all answer the same 404; an APP with the permit but no HTTP handler answers 404 saying so. A client that goes away cancels the request to the APP; an APP that fails after sending its headers cuts the client's response. Deleting the APP removes its socket directories. Access is public: the panel's session cookie and `Authorization` are removed before the request reaches the APP. Each APP is its own origin, so its cookies, storage and WebSockets work as on any site, and its pages cannot act as the panel or as another APP. The controller moves the socket the handler created into a directory the APP cannot reach before connecting, and refuses anything that is not a socket.
+One persistent handler may declare `http: true`. It creates and listens on the unix socket `/run/pappai/http.sock`. While the APP holds the `http` permit, it is published on its own host: `apps.host` from the [configuration](deploy.md#configuration) with `{id}` replaced by the APP's node ID, for example `https://pappai-app-0a1b2c3d-….example.eu/`. `$.app.http.get` returns that `url`, or `null` without the permit or without `apps.host`. The address follows the node ID: a clone gets a new one, a move keeps it. A request wakes the handler of a running APP and waits up to 10 seconds for the socket; a stopped APP or a missing socket answers 503. A host that names no APP, a node that is not an APP, or an APP without the permit all answer the same 404; an APP with the permit but no HTTP handler answers 404 saying so. A client that goes away cancels the request to the APP; an APP that fails after sending its headers cuts the client's response. Deleting the APP removes its socket directories. Access is public: the panel's session cookie and `Authorization` are removed before the request reaches the APP. Each APP is its own origin, so its cookies, storage and WebSockets work as on any site, and its pages cannot act as the panel or as another APP. The controller moves the socket the handler created into a directory the APP cannot reach before connecting, and refuses anything that is not a socket.

@@ -1,7 +1,5 @@
 # File access
 
-> This page describes pappai v2. Process sandboxes that apply this access are described with the process runtime.
-
 A node reaches files only through **file keys**. A key points to a directory or a file and carries a mode, `R` or `RW`. Paths are the same for every process; pappai does not translate them.
 
 A node receives the keys its parent opened and the keys of the groups it belongs to. A received key grants nothing until the node opens it. Opening a key lets the node use it and passes it on to the node's children and to the members of the node when it is a group. Keys a node creates are always open. A node's access is the union of its open keys; where keys overlap, the higher mode wins.

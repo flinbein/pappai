@@ -1,7 +1,5 @@
 # Leases
 
-> This page describes pappai v2. Leases granted through OAuth Connect and terminals through a lease are planned and not implemented yet.
-
 A lease lends part of an APP's or USER's rights to other apps or users, its holders. It is a LEASE node under the lessor. Its rights are the lessor's rights narrowed by the lease, because the permission path of a lease runs through the lessor.
 
 ## Creating a lease
@@ -25,7 +23,7 @@ Call `$.new.lease` on `LESSOR/+`:
 
 The lessor may create its own leases. Anyone else needs the right to call `$.new.lease` on `LESSOR/+`. Either way the lessor's rules need a `lease` permit on every holder, `true` or a JSON Schema the lease must match. A connection through a lease never creates a lease.
 
-`$.lease.get` shows `to`, `exec`, `delegate`, `expires`, `bind` and `createdBy`. The lessor and administrators change `rpc` with `$.permissions.set`, `files` with `$.files.set` (`true` lends every key and the whole `/tmp` again; any other value withdraws the whole `/tmp`) and the rest with `$.lease.set({exec?, delegate?, expires?})`, except `delegate`, which only the lessor (or an owner) changes; a holder may only move `expires` earlier. A holder adds another holder with `$.lease.holders.add({node})` when `delegate` allows it and its own rules give a `lease` permit on the new holder; a JSON Schema permit is matched against the lease in the shape of `$.new.lease` input (`exec` is `false` when absent, `rpc` is `true` for all rights). Holders cannot be removed: close the lease instead.
+`$.lease.get` shows `to`, `exec`, `delegate`, `expires`, `bind`, `createdBy`, `suspended`, `tmp` (whether it lends the lessor's whole `/tmp`) and `clientHost` (the redirect host of an [OAuth client](transports.md#connecting-an-mcp-client), fixed at creation). The lessor and administrators change `rpc` with `$.permissions.set`, `files` with `$.files.set` (`true` lends every key and the whole `/tmp` again; any other value withdraws the whole `/tmp`) and the rest with `$.lease.set({exec?, delegate?, expires?})`, except `delegate`, which only the lessor (or an owner) changes; a holder may only move `expires` earlier. A holder adds another holder with `$.lease.holders.add({node})` when `delegate` allows it and its own rules give a `lease` permit on the new holder; a JSON Schema permit is matched against the lease in the shape of `$.new.lease` input (`exec` is `false` when absent, `rpc` is `true` for all rights). Holders cannot be removed: close the lease instead.
 
 The lessor, the holders and administrators who may discover the node see a lease in `discover`. Cloning a lessor does not copy its leases.
 

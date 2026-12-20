@@ -1,14 +1,12 @@
 # Accounts and sign-in
 
-> This page describes pappai v2. The panel pages and the web socket that use these routes are planned and not implemented yet.
-
 An account is a person outside the tree: an ID, an email address, passkeys, sessions and an `owner` flag. It has no rights of its own. A person signs in to the account and then acts as one of its USER nodes, which carry the rights. A USER is bound to one account for good: `$.new.user` needs an existing `account`, and the binding never changes. A USER of a deleted account stays in `error` and its leases are suspended.
 
 ## Signing in
 
 There are no passwords and no self-registration.
 
-1. **Email me a code.** `POST /api/auth/code {email}` sends a six-digit code when the address belongs to an account. The answer is the same either way. A code lasts 10 minutes and works once; a newer code replaces it. An address gets at most five codes an hour, and at most 25 wrong attempts an hour count against it whatever the number of codes: a new code does not reset them, and wrong attempts do not burn the code already in the holder's inbox. Without per-client limits (behind a proxy the client address is unreliable), someone who keeps guessing 25 times an hour can still delay a person's sign-in by code; a passkey sign-in is unaffected. The controller also caps pending entries of these unauthenticated routes (10 000 code requests in the last hour, 10 000 open passkey challenges) and drops expired ones; while a cap is full, new codes are silently not sent and passkey options answer `Too many sign-ins are in progress`. Without SMTP in the [configuration](dev/v2.md#configuration) the answer is `Email is not configured. Contact the operator`.
+1. **Email me a code.** `POST /api/auth/code {email}` sends a six-digit code when the address belongs to an account. The answer is the same either way. A code lasts 10 minutes and works once; a newer code replaces it. An address gets at most five codes an hour, and at most 25 wrong attempts an hour count against it whatever the number of codes: a new code does not reset them, and wrong attempts do not burn the code already in the holder's inbox. Without per-client limits (behind a proxy the client address is unreliable), someone who keeps guessing 25 times an hour can still delay a person's sign-in by code; a passkey sign-in is unaffected. The controller also caps pending entries of these unauthenticated routes (10 000 code requests in the last hour, 10 000 open passkey challenges) and drops expired ones; while a cap is full, new codes are silently not sent and passkey options answer `Too many sign-ins are in progress`. Without SMTP in the [configuration](deploy.md#configuration) the answer is `Email is not configured. Contact the operator`.
 2. **Register a passkey.** `POST /api/auth/code/verify {email, code}` returns WebAuthn registration options and a `challengeId`; `POST /api/auth/passkey/register {challengeId, response, name?}` stores the passkey and opens a session.
 3. **Sign in with a passkey.** `POST /api/auth/passkey/options` and `POST /api/auth/passkey/login {challengeId, response}`.
 

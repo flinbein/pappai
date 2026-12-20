@@ -1,27 +1,32 @@
 # pappai wiki
 
-> **pappai v2 is under construction on this branch.** Pages that have not been rewritten describe v1. See [the v2 developer notes](dev/v2.md).
+pappai is a shared workspace for people, applications and agents. A tree of nodes holds everyone's rights; the controller checks every call against them and runs application handlers in sandboxes that see only the files they were given. This wiki is for people and agents configuring a workspace. Operators start with [deployment](deploy.md); controller developers with the [developer guide](dev/README.md).
 
-Use this guide to configure a workspace for applications and agents. Permissions control which operations each participant may perform. Methods and events let participants communicate.
+## Concepts
 
-| Task | Guide |
+| Page | What it covers |
 |---|---|
-| Build the container and call a method from the panel | [First call](first-call.md) |
-| Register a passkey or recover administrator access | [Accounts and recovery](passkeys.md) |
-| Choose a team, runner and execution mode | [Workspace and APPs](workspace.md) |
-| Find the services available on a node and read their arguments and results | [Browse a node's contract](workspace.md#browse-a-nodes-contract) |
-| Stop an APP, inspect its queue or replace its manifest | [Manage an APP](manage-app.md) |
-| Configure an APP from a runner template or manifest file | [APP setup](app-setup.md) |
-| Configure permissions and team membership | [Permissions](permissions.md) |
-| Subscribe to events and connect two processes | [Events and calls](app-exchange.md) |
-| Start a persistent service with a public endpoint | [Webhooks](webhook.md) |
-| Lend rights and files to another app or user (v2) | [Leases](leases.md) |
-| Sign in, choose an identity and administer accounts (v2) | [Accounts and sign-in](accounts.md) |
-| Web sockets, terminals, files over HTTP, MCP and Connect (v2) | [Transports](transports.md) |
-| Pass a file with a method call | [Delegated file access](delegated-files.md) |
-| Browse files as a USER | [File browser](user-files.md) |
-| Open a container shell as a USER | [Web terminal](web-terminal.md) |
-| Configure a Codex profile and run a task | [Codex APPs](codex.md) |
-| Work on the controller or build a runner | [Developer guide](dev/README.md) |
+| [Workspace and nodes](workspace.md) | The tree, node types, creating, moving, cloning and deleting nodes, `discover` and `help` |
+| [Permissions and membership](permissions.md) | Rules, node selectors, groups, `checkPermissions` |
+| [File access](files.md) | File keys, opening received keys, exclusions, the files API and batches |
+| [Leases](leases.md) | Lending part of an APP's or USER's rights and files to others |
+| [Accounts and sign-in](accounts.md) | Accounts, passkeys, email codes, choosing an identity, owners |
+| [Applications](apps.md) | Manifests, handlers, substitutions, secrets, calls, events, terminals, HTTP |
+| [Processes and sandboxes](processes.md) | What a sandbox sees, `pappai run`, resource limits |
+| [Environment variables](environment.md) | Inherited and computed variables of a node |
 
-To connect an external MCP client, see [Transports](transports.md#connecting-an-mcp-client).
+## How-tos
+
+- [First call with the CLI](first-call.md): create an APP, configure it and call its method.
+- [An APP from a manifest](app-setup.md): give an APP its files, write the manifest, use a setup session.
+- [Open a terminal](terminal.md) in the panel, from the CLI or as an APP method.
+- [Connect an MCP client](transports.md#connecting-an-mcp-client) through OAuth Connect, or locally with `pappai mcp`.
+- [Serve HTTP from an APP](apps.md#http) on its own host (`apps.host`); the proxy side is in [deployment](deploy.md#reverse-proxy).
+
+## Reference
+
+- [Protocol](protocol.md): messages, errors, built-in operations and system interfaces.
+- [CLI](cli.md): the `pappai` command.
+- [Files API](files.md#file-operations), including [batches](files.md#batches) and [files over HTTP](transports.md#files-over-http).
+- [Transports](transports.md): sockets, web sockets, HTTP files, MCP and OAuth.
+- [Configuration file](deploy.md#configuration).

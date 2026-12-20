@@ -1,47 +1,65 @@
-# Make your first method call
+# First call with the CLI
 
-Before starting, copy the bundled example into the workspace from an administrator terminal with `cp -R /opt/pappai/examples/extract-text /workspace/extract-text` on a fresh installation.
+This walk-through runs pappai locally with Docker Compose, creates an APP from the container's root shell, configures it with a small manifest and calls its method. The root shell uses the administrator socket and acts as the workspace with owner rights.
 
-You need Docker with Linux containers, Compose and a browser with passkey support. Run these commands from the repository root.
+## Start the controller
+
+From the repository root, copy `examples/pappai.example.json` to `pappai.json`, adjust it (see [configuration](deploy.md#configuration)) and start the container:
 
 ```sh
-docker compose up --build -d
-docker compose exec controller node src/admin.ts admin owner@example.org
+docker compose up -d --build
+docker compose exec controller pappai me
 ```
 
-Open `http://localhost:3000`. In the passkey registration form, enter the one-time code from the terminal. Confirm creation of the key on your device. Subsequent sign-ins use the passkey without asking for an email address. [Registration and recovery](passkeys.md)
+`pappai me` prints `{"id": "~", "type": "workspace", ...}`.
 
-Open **Console** in the panel menu, select **RPC**, choose `call`, switch **Parameters** to **JSON** and send the following request. It creates a stopped APP directly under the workspace. You can also enter the same values in **Form** mode. The example script is included in the image.
+## Create and configure an APP
 
-```json
-{
-  "node": "~",
-  "method": "$.children.createApp",
-  "data": {"name":"extract-text"}
-}
+Open a shell in the container and create an APP under the workspace:
+
+```sh
+docker compose exec controller sh
+APP=$(pappai call '~/+' '$.new.app' '{"name": "hello"}' | jq -r .id)
 ```
 
-Use the returned APP ID to call `$.permissions.set` with `{"permissions":[{"read":"/workspace/extract-text"}]}`. Then set its manifest to the bundled file:
+Write the manifest. The `greet` handler starts a process for every call; the input arrives through a [substitution](apps.md#substitutions) and the process's stdout is the result:
 
-```json
-{
-  "node": "APP_ID",
-  "method": "$.app.manifest.set",
-  "data": {
-    "source": {"file": "/workspace/extract-text/manifest.json"}
+```sh
+cat > /tmp/hello.json <<'EOF'
+{"manifest": {
+  "handlers": {
+    "greet": {"run": {"command": "/bin/sh", "args": ["-c", "printf 'Hello, %s' \"$1\"", "sh", "{{input.name}}"], "stdout": "text"}}
+  },
+  "features": {
+    "hello.greet": {"type": "method", "handler": "greet", "description": "Greet someone.",
+      "schema": {"input": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}}}
   }
-}
+}}
+EOF
+pappai call "$APP" '$.app.configure' @/tmp/hello.json
+pappai call "$APP" '$.lifecycle.start'
 ```
 
-Replace `APP_ID` with the returned `id` and submit these requests through the same form. The file declares one named configuration, `extract`. The process runner uses a method trigger to start `extract.cjs`, passes the arguments as JSON on stdin and returns the JSON value written to stdout. [Example manifest](../examples/extract-text/manifest.json)
+The APP needs no file keys or permits for this: `/bin`, `/usr` and the other system directories are visible read-only in every sandbox.
 
-| Operation | JSON parameters | Result |
-|---|---|---|
-| `call` | `{"node":"APP_ID","method":"$.lifecycle.start"}` | The APP enters `working`. |
-| `discover` | `{}` | Visible APPs include their status. |
-| `help` | `{"node":"APP_ID","features":"message.**","schema":true}` | Method description, version and schema. |
-| `call` | `{"node":"APP_ID","method":"message.extractText","version":"1","data":{"text":"  Hello  "}}` | The string `"Hello"`. |
+## Call the method
 
-To create a TEAM or USER, call `$.children.createTeam` or `$.children.createUser` on the parent. Supply a `name` for the USER. A recovery email is optional and can be set later through `$.user.recovery.email.set`. Set permissions on the new USER (default `[]`). Start it with `$.lifecycle.start` and issue a code with `docker compose exec controller node src/admin.ts otp --user-id USER_ID`. For example, `[{"discover":true}]` allows discovery but denies `message.extractText`. Try signing in as that USER in a separate browser profile. [TEAM defaults and delegated creation](permissions.md#delegate-a-team-branch)
+```sh
+pappai help "$APP"
+pappai call "$APP" hello.greet '{"name": "Ann"}'
+```
 
-Run `docker compose stop` to stop the local installation. The `platform` volume stores settings and accounts. The `workspace` volume stores user files. The local Compose configuration grants the container `SYS_ADMIN` and disables the outer seccomp profile so bubblewrap can create nested namespaces. Validate the host configuration separately before deploying with least privilege.
+The call prints `"Hello, Ann"`. An input without `name` fails with `pappai.invalid_input` before any process starts.
+
+## Sign in to the panel
+
+The panel needs SMTP in the configuration: the first sign-in is an email code, after which you register a passkey. Create an owner account and a USER for yourself:
+
+```sh
+ACCOUNT=$(pappai call '~' '$.accounts.create' '{"email": "you@example.org", "owner": true}' | jq -r .id)
+pappai call '~/+' '$.new.user' "{\"name\": \"you\", \"account\": \"$ACCOUNT\", \"permissions\": null, \"files\": {\"open\": [{\"action\": \"open\"}]}}"
+```
+
+`permissions: null` and opening every received key give this USER full access; see [permissions](permissions.md) and [file access](files.md) for narrower setups. Open the panel's origin, choose **Email me a code**, enter the code and register a passkey. See [accounts and sign-in](accounts.md).
+
+Next: [an APP from a manifest](app-setup.md) with its own files, secrets and a persistent handler.

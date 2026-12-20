@@ -1,73 +1,45 @@
-# Workspace and APPs
+# Workspace and nodes
 
-The workspace is the root of the tree. TEAM nodes group nodes and define access boundaries. USER represents an account. A MEMBERSHIP is a separate node under a TEAM that links to a target for permission delegation. A PROFILE holds runner connections for the APPs in its scope. An APP has an address, permissions and subscriptions. For example, a Telegram bot integration and its chat agent can be separate APPs. The agent can receive permission to send messages while the integration retains the bot token.
+The workspace is a tree of nodes. Rights, file keys, environment variables and resource limits are set on nodes and flow down the tree, much like folders: whoever administers a TEAM sees and changes everything inside it, and siblings are isolated unless access is given explicitly.
 
-- **Runner and mode.** Choose `process` for a script or `codex` for a Codex agent. A persistent executor suits a bot that holds an open connection. A one-shot executor handles an incoming event or call and then exits.
-- **Permissions and subscriptions.** Permissions determine which operations are available. Subscriptions select events within those permissions. A subscription to incoming messages does not grant the right to send a reply.
-- **Startup.** A new APP is stopped. After starting, `working` means it can accept work, even when no process has launched yet. A bot that needs to connect immediately can subscribe to its own transition to `working`.
+| Type | What it is |
+|---|---|
+| WORKSPACE (`~`) | The root. It owns the `workspace` file key on `/workspace` and sets `HOME=/workspace` |
+| TEAM | A space for other nodes; it can also act as a group with `members` ([membership](permissions.md#membership)) |
+| USER | A person's identity in the tree, bound for good to one [account](accounts.md) |
+| APP | An application: a [manifest](apps.md), handlers, secrets |
+| LEASE | Part of an APP's or USER's rights lent to others ([leases](leases.md)) |
 
-Use `discover` to list visible nodes and `help` to inspect methods and events. The controller checks permissions when a method is called. See the [process runner contract](dev/runners/process.md) and [APP events and subscriptions](app-exchange.md).
+Only the workspace and TEAMs have TEAM, USER and APP children; a LEASE lives under its APP or USER. Accounts are outside the tree.
 
-### Browse a node's contract
+## Creating nodes
 
-Open **Features** on a node to browse its documents, methods and events, with the version shown on each row. TTY and pipe-only methods have separate icons. The refresh button also works with the tree collapsed. The panel refreshes the contract automatically when it receives `$.node.contractChanged` from the open node.
+Every node that can have children has a virtual child `+`. Create a node by calling a `$.new.*` method on it, so the right to create is an ordinary `methods` permit on `TEAM/+`:
 
-`help({node})` returns an object keyed by feature name. It shows entries with no registered ancestor. Each entry has a type (`method`, `event` or `document`), a version and a short description. A feature with descendants also has `provides`, counting descendants by type. Zero counts are omitted. Any feature may have children.
-
-System services appear as documents whose names begin with `$.`. Each node of a supported type implements the whole service. If an agent knows the name and version of a system service from one node, it can use that same interface on another node advertising the same pair. The caller still needs permission for the operation and its arguments.
-
-| Target | System services shown in HELP | Additional features |
-|---|---|---|
-| WORKSPACE (`~`) | `$.node`, `$.workspace`, `$.children`, `$.runners` | Installed runners can publish administrative methods under `runners.<name>` |
-| TEAM | `$.node`, `$.permissions`, `$.effectivePermissions`, `$.children`, `$.memberships` | |
-| MEMBERSHIP | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.membership` | |
-| USER | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.memberships`, `$.user` | |
-| APP | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.memberships`, `$.app` | Methods, events and documents in the applied manifest |
-| PROFILE | `$.node`, `$.lifecycle`, `$.permissions`, `$.effectivePermissions`, `$.memberships`, `$.profile` | Installed runners can publish connection methods and interactive CLI features |
-
-Pass `features: true` for the complete catalog, an exact name for one entry or an array to combine selections. A trailing `.*` selects one level and `.**` selects every level below the named group. For example, request the manifest manual, its methods and the event together.
-
-```json
-{"node":"APP_ID","features":["$.app.manifest","$.app.manifest.**"],"schema":true,"doc":true}
+```sh
+pappai call 'TEAM_ID/+' '$.new.team' '{"name": "Sales"}'
+pappai call 'TEAM_ID/+' '$.new.app' '{"name": "mailer", "permissions": [{"network": true}]}'
+pappai call 'TEAM_ID/+' '$.new.user' '{"name": "Ann", "account": "ACCOUNT_ID"}'
 ```
 
-Method schemas use `input` and `output`, event schemas use `data`. Read a document through `help`, invoke a JSON method through `call`, subscribe to an event or open a method that advertises `terminal:true` or `pipe:true`. Set `description: false` for a compact index. An empty selection or an undiscoverable node returns `{}`. These options work through HTTP, WebSocket and executor requests.
+`$.new.team`, `$.new.app` and `$.new.user` take `name` and optional `icon`, `description`, `permissions`, `files` and `env`. Without them the node gets the safest settings: `permissions: []` (no rights), `files: {open: []}` (no files) and inherited environment variables. `$.new.user` needs an existing `account`. The reply is `{id}`. Node IDs are UUIDs. Templates such as "Full access" or "Local administration" are presets of the panel, not of the server.
 
-## Start and stop nodes
+## Reading and changing a node
 
-Call `$.lifecycle.get({})` on an APP, USER, PROFILE or MEMBERSHIP for its current status. Use `$.lifecycle.start({})` and `$.lifecycle.stop({})` on that same node. A successful command returns `{}`. The node publishes `$.lifecycle.statusChanged` with `previousStatus` and `status` when it changes state.
+`$.node.get` returns `id`, `type`, `name`, `icon`, `description`, `parentId` and `version`, plus `account` for a USER. `$.node.set({name?, icon?, description?, baseVersion?})` changes them; `description` is plain text, `icon` an emoji or `null` for the default. Each settings interface (`$.permissions`, `$.files`, `$.env`, `$.limits`, `$.members`) follows the same pattern: `get` returns the value and its `version`, `set({..., baseVersion?})` replaces it as a whole and fails with `pappai.conflict` when `baseVersion` is stale, and `state` returns the computed result. See the [protocol reference](protocol.md#system-interfaces).
 
-| Target | Stop | Start |
-|---|---|---|
-| APP | Clear pending work and retire executors. Status can remain `stopping` until the last process exits. | Accept new work. A stopping APP must finish its transition first. Runner or manifest errors can prevent startup. |
-| USER | Revoke web sessions and close terminals, including shared tabs and CLI sessions. Registered passkeys survive. | Allow a new sign-in. The user opens a new session and new terminals. |
-| PROFILE | Revoke the use of credentials by executors and retain the saved connection. | Allow new executors from APPs matching the current scope. |
-| MEMBERSHIP | Disable permission delegation through this link. | Enable delegation if the target and its structural ancestors accept the link. |
+## Moving, cloning and deleting
 
-The common `$.node.get({})` summary includes `id`, `type`, `name`, `parentId` and `status`. The newly created child publishes `$.node.created` with its initial status. TEAM starts in `working`. APP, USER, PROFILE and MEMBERSHIP start in `stopped`. See [APP restart and recovery](manage-app.md).
+- **Move**: `$.new.move({node})` on the destination's `+`; the caller also needs `$.node.move` on the node. The node keeps its ID.
+- **Clone**: `$.new.clone({node, name?})` on the destination's `+`, with `$.node.clone` on the source. The copy gets new IDs and copies names, icons, descriptions, permissions, file settings, environment variables and group member lists. A cloned USER is bound to the same account. Leases are not copied, and neither are APP manifests and secrets or resource limits: a cloned APP starts `unconfigured`.
+- **Delete**: `$.node.delete` on the node removes its subtree. Running APPs in it are stopped first, leases in it are revoked, and the deleted nodes leave every group that listed them. The workspace cannot be deleted.
 
-## USER recovery
+## Finding nodes and features
 
-Create a USER by name. Open **Recovery email** on that USER to set or remove its optional address. Several USERs can share an address, and each keeps its own passkeys and sessions.
+`discover({node?, description?, home?})` lists the nodes the caller may discover under `node` (default `~`), with their ancestors so the result is a tree: `{nodes: [{id, parentId, type, name, icon, description?, home?}]}`. `home: true` adds each node's computed `HOME`. A root the caller cannot see answers `pappai.not_found`, as for a missing node.
 
-Read or change the address through `$.user.recovery.email.get({})` and `$.user.recovery.email.set({email})`. Pass `null` to clear it. Reading and writing require separate permits. When the saved address changes, `$.user.recovery.email.changed({configured})` reports whether there is an address. See [sign-in and account recovery](passkeys.md).
+`help({node})` returns `{node, methods, features}`: the system methods that apply to the node's type with their JSON Schemas and `readOnly` marks, and, for an APP, the features of its contract. `help` of `NODE/+` lists the `$.new.*` methods. It needs the `discover` permit on the node.
 
-## File permissions
+## Events
 
-Use absolute container paths in `read` and `write`. On Linux the controller checks each existing component when saving permissions. A symbolic link, including a dangling link, rejects the whole change. You can specify a missing name in advance. Create the files and directories needed for mounts before launching the executor. The runner checks mount points again at launch.
-
-Keep the names and locations of hidden objects and individually mounted files or directories stable while the executor runs. A writable file can be modified in place. Inside an allowed directory the sandbox resolves ordinary symbolic links. [Process mounts and limits](dev/runners/process.md) · [File browser](user-files.md)
-
-## Organize the workspace
-
-Use **Change icon** in the node's context menu or select the icon in its overview. Paste a single emoji and save it, or select **Use default icon**. Families, flags and emoji with skin tones count as one when they are listed by Unicode. Anyone who can see the node in the workspace tree can see its icon.
-
-Open a node's context menu with the secondary mouse button or the adjacent menu button. Actions are available according to its type and your permits. Drag a row over a destination to preview the action. Hold Ctrl to clone, or Ctrl+Shift to create a stopped MEMBERSHIP in the receiving TEAM. Its tree row opens the link's own settings. Expand the row to reveal the link to a visible target. Selecting that link reveals and selects the target in its actual location. See [membership and permissions](permissions.md#manage-membership).
-
-A move retains the node ID. A MEMBERSHIP moves between TEAMs with its target intact, and the controller reevaluates whether the target accepts it in the new location. Deleting a node requires confirmation. When you delete a node or branch, the controller also deletes memberships that point to any deleted node, even when those links are stopped or stored elsewhere. Deleting a MEMBERSHIP alone leaves its target in place.
-
-A clone gets new node IDs, starts nodes with lifecycles in `stopped` and keeps custom icons and copied settings. A TEAM clone includes its USER and MEMBERSHIP nodes. Copied links follow copied targets within the same operation and preserve references to external targets. A USER copy keeps its recovery email and starts with its own account identity. Register a passkey for it separately. The copy excludes CLIENTs, credentials, secret values, sessions and recovery codes. A cloned APP keeps a binding to an external PROFILE, subject to that profile's scope.
-
-For automation, call `$.node.rename` or `$.node.delete` on the node. Call `$.children.move` or `$.children.clone` on the nearest common structural ancestor. The tree refreshes on `$.node.nameChanged`, `$.node.deleted` and `$.node.created`. A move emits deletion and creation snapshots using the respective old and new branches.
-
-For icon changes, call `$.node.setIcon({icon})` with an emoji string or `null` to restore the default. The method requires its own permit and returns the saved value. The controller normalizes known Unicode variants and emits `$.node.iconChanged({icon})` after an actual change. `discover` and `$.node.get` omit `icon` when the node uses its default.
+A node emits `$.node.created {parentId}`, `$.node.changed {fields}` (a move reports `parentId`) and `$.node.deleted`. Settings changes emit `<interface>.changed`, for example `$.permissions.changed`. `$.access.changed` tells a node that its effective rights or file keys may have changed and should be recomputed. Subscribe with the `subscriptions.*` operations or `pappai subscribe NODE PATTERN`; receiving an event needs the `events` permit on its source.
