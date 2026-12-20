@@ -17,6 +17,17 @@ const migrations: string[] = [
   );
   CREATE INDEX nodes_parent ON nodes(parent_id);
   INSERT INTO nodes (id, parent_id, type, name, created_at) VALUES ('~', NULL, 'workspace', 'Workspace', 0);`,
+  `ALTER TABLE nodes ADD COLUMN permissions TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE nodes ADD COLUMN permissions_version INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE nodes ADD COLUMN members_version INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE nodes ADD COLUMN account TEXT;
+  UPDATE nodes SET permissions = 'null' WHERE id = '~';
+  CREATE TABLE members (
+    group_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    member_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    PRIMARY KEY (group_id, member_id)
+  );
+  CREATE INDEX members_member ON members(member_id);`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

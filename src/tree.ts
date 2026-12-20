@@ -1,0 +1,213 @@
+// The node tree: nodes, permission rules and group members, changed in transactions.
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import type { NodeRow, NodeType } from './db.ts';
+import { normalizeIcon } from './icons.ts';
+import { PappaiError } from './protocol.ts';
+
+export type Rules = unknown[] | null;
+export type TreeNode = NodeRow & {permissions: Rules; account: string | null};
+export type Snapshot = {
+  nodes: Map<string, TreeNode>;
+  children: Map<string, string[]>;
+  members: Map<string, string[]>;
+  groupsOf: Map<string, string[]>;
+};
+type Fields = {name?: string; icon?: string | null; description?: string | null};
+
+const invalid = (message: string, path?: string) => new PappaiError('pappai.invalid_input', message, path ? {path} : undefined);
+const conflict = () => new PappaiError('pappai.conflict', 'The value changed since it was read');
+const notFound = (id: string) => new PappaiError('pappai.not_found', `No node ${id}`);
+
+function checkName(name: unknown) {
+  if (typeof name !== 'string' || !name.trim() || name.length > 200 || /[\u0000-\u001f\u007f]/.test(name)) throw invalid('Name must be 1-200 characters without control characters', '/name');
+}
+function checkDescription(description: unknown) {
+  if (description !== null && (typeof description !== 'string' || description.length > 2000)) throw invalid('Description must be text of at most 2000 characters', '/description');
+}
+
+export class Tree {
+  readonly db: DatabaseSync;
+  constructor(db: DatabaseSync) { this.db = db; }
+
+  #tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  snapshot(): Snapshot {
+    const nodes = new Map<string, TreeNode>();
+    const children = new Map<string, string[]>();
+    for (const r of this.db.prepare('SELECT id, parent_id, type, name, icon, description, version, permissions, account FROM nodes ORDER BY created_at, rowid').all() as any[]) {
+      nodes.set(r.id, {id: r.id, parentId: r.parent_id, type: r.type, name: r.name, icon: r.icon, description: r.description, version: r.version, permissions: JSON.parse(r.permissions), account: r.account});
+      children.set(r.id, []);
+    }
+    for (const n of nodes.values()) if (n.parentId) children.get(n.parentId)?.push(n.id);
+    const members = new Map<string, string[]>();
+    const groupsOf = new Map<string, string[]>();
+    for (const r of this.db.prepare('SELECT group_id, member_id FROM members ORDER BY rowid').all() as any[]) {
+      (members.get(r.group_id) ?? members.set(r.group_id, []).get(r.group_id)!).push(r.member_id);
+      (groupsOf.get(r.member_id) ?? groupsOf.set(r.member_id, []).get(r.member_id)!).push(r.group_id);
+    }
+    return {nodes, children, members, groupsOf};
+  }
+
+  get(id: string): NodeRow | undefined {
+    const r = this.db.prepare('SELECT id, parent_id AS parentId, type, name, icon, description, version FROM nodes WHERE id = ?').get(id);
+    return r ? {...r} as NodeRow : undefined;
+  }
+
+  #require(id: string): NodeRow {
+    const n = this.get(id);
+    if (!n) throw notFound(id);
+    return n;
+  }
+
+  ancestors(id: string): string[] {
+    const out: string[] = [];
+    for (let p = this.#require(id).parentId; p; p = this.get(p)!.parentId) out.push(p);
+    return out;
+  }
+
+  create(parentId: string, type: 'team' | 'user' | 'app', fields: Fields & {name: string; permissions?: Rules; account?: string}): NodeRow {
+    const parent = this.#require(parentId);
+    if (parent.type !== 'workspace' && parent.type !== 'team') throw invalid('Only the workspace and teams have children');
+    checkName(fields.name);
+    checkDescription(fields.description ?? null);
+    const icon = normalizeIcon(fields.icon ?? null);
+    const id = randomUUID();
+    this.db.prepare('INSERT INTO nodes (id, parent_id, type, name, icon, description, permissions, account, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, parentId, type, fields.name, icon, fields.description ?? null, JSON.stringify(fields.permissions === undefined ? [] : fields.permissions), fields.account ?? null, Date.now());
+    return this.get(id)!;
+  }
+
+  update(id: string, fields: Fields, baseVersion?: number): NodeRow {
+    return this.#tx(() => {
+      const n = this.#require(id);
+      if (baseVersion !== undefined && baseVersion !== n.version) throw conflict();
+      if ('name' in fields) checkName(fields.name);
+      if ('description' in fields) checkDescription(fields.description);
+      const icon = 'icon' in fields ? normalizeIcon(fields.icon ?? null) : n.icon;
+      this.db.prepare('UPDATE nodes SET name = ?, icon = ?, description = ?, version = version + 1 WHERE id = ?')
+        .run(fields.name ?? n.name, icon, 'description' in fields ? fields.description ?? null : n.description, id);
+      return this.get(id)!;
+    });
+  }
+
+  #subtree(snap: Snapshot, id: string): string[] {
+    const out = [id];
+    for (let i = 0; i < out.length; i++) out.push(...(snap.children.get(out[i]) ?? []));
+    return out;
+  }
+
+  remove(id: string): string[] {
+    if (id === '~') throw invalid('The workspace cannot be deleted');
+    return this.#tx(() => {
+      this.#require(id);
+      const ids = this.#subtree(this.snapshot(), id);
+      const del = this.db.prepare('DELETE FROM nodes WHERE id = ?');
+      for (const x of [...ids].reverse()) del.run(x);
+      return ids;
+    });
+  }
+
+  // A group must not be a descendant of its member (membership in one's own descendant).
+  #checkGroups(snap: Snapshot) {
+    const isAncestor = (a: string, of: string) => {
+      for (let p = snap.nodes.get(of)?.parentId; p; p = snap.nodes.get(p)?.parentId ?? null) if (p === a) return true;
+      return false;
+    };
+    for (const [group, list] of snap.members) for (const m of list) {
+      if (m === group || isAncestor(m, group)) throw invalid('A node cannot be a member of itself or of its descendant');
+    }
+  }
+
+  move(id: string, parentId: string): void {
+    if (id === '~') throw invalid('The workspace cannot be moved');
+    this.#tx(() => {
+      const n = this.#require(id);
+      const parent = this.#require(parentId);
+      if (n.type === 'lease') throw invalid('A lease cannot be moved');
+      if (parent.type !== 'workspace' && parent.type !== 'team') throw invalid('Only the workspace and teams have children');
+      if (parentId === id || this.ancestors(parentId).includes(id)) throw invalid('A node cannot move into its own subtree');
+      this.db.prepare('UPDATE nodes SET parent_id = ?, version = version + 1 WHERE id = ?').run(parentId, id);
+      this.#checkGroups(this.snapshot());
+    });
+  }
+
+  clone(id: string, parentId: string, name?: string): NodeRow {
+    if (id === '~') throw invalid('The workspace cannot be cloned');
+    return this.#tx(() => {
+      const snap = this.snapshot();
+      if (!snap.nodes.has(id)) throw notFound(id);
+      const parent = this.#require(parentId);
+      if (parent.type !== 'workspace' && parent.type !== 'team') throw invalid('Only the workspace and teams have children');
+      if (name !== undefined) checkName(name);
+      const mapping = new Map<string, string>();
+      const insert = this.db.prepare('INSERT INTO nodes (id, parent_id, type, name, icon, description, permissions, account, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      const copy = (src: string, dest: string, rename?: string) => {
+        const n = snap.nodes.get(src)!;
+        if (n.type === 'lease') return;
+        const nid = randomUUID();
+        mapping.set(src, nid);
+        insert.run(nid, dest, n.type, rename ?? n.name, n.icon, n.description, JSON.stringify(n.permissions), n.account, Date.now());
+        for (const c of snap.children.get(src) ?? []) copy(c, nid);
+      };
+      copy(id, parentId, name);
+      const addMember = this.db.prepare('INSERT INTO members (group_id, member_id) VALUES (?, ?)');
+      for (const [src, nid] of mapping) for (const m of snap.members.get(src) ?? []) addMember.run(nid, m);
+      this.#checkGroups(this.snapshot());
+      return this.get(mapping.get(id)!)!;
+    });
+  }
+
+  permissions(id: string): {permissions: Rules; version: number} {
+    const r = this.db.prepare('SELECT permissions, permissions_version FROM nodes WHERE id = ?').get(id) as any;
+    if (!r) throw notFound(id);
+    return {permissions: JSON.parse(r.permissions), version: r.permissions_version};
+  }
+
+  setPermissions(id: string, permissions: Rules, baseVersion?: number): number {
+    return this.#tx(() => {
+      const {version} = this.permissions(id);
+      if (baseVersion !== undefined && baseVersion !== version) throw conflict();
+      this.db.prepare('UPDATE nodes SET permissions = ?, permissions_version = permissions_version + 1 WHERE id = ?').run(JSON.stringify(permissions), id);
+      return version + 1;
+    });
+  }
+
+  members(id: string): {members: string[]; version: number} {
+    const r = this.db.prepare('SELECT members_version FROM nodes WHERE id = ?').get(id) as any;
+    if (!r) throw notFound(id);
+    const members = (this.db.prepare('SELECT member_id FROM members WHERE group_id = ? ORDER BY rowid').all(id) as any[]).map(m => m.member_id);
+    return {members, version: r.members_version};
+  }
+
+  setMembers(id: string, members: string[], baseVersion?: number): number {
+    return this.#tx(() => {
+      const group = this.#require(id);
+      if (group.type !== 'team') throw invalid('Only teams have members');
+      const {version} = this.members(id);
+      if (baseVersion !== undefined && baseVersion !== version) throw conflict();
+      const unique = [...new Set(members)];
+      for (const m of unique) {
+        const n = this.get(m);
+        if (!n) throw notFound(m);
+        if (n.type === 'workspace' || n.type === 'lease') throw invalid('Members are apps, users and teams', '/members');
+      }
+      this.db.prepare('DELETE FROM members WHERE group_id = ?').run(id);
+      const add = this.db.prepare('INSERT INTO members (group_id, member_id) VALUES (?, ?)');
+      for (const m of unique) add.run(id, m);
+      this.#checkGroups(this.snapshot());
+      this.db.prepare('UPDATE nodes SET members_version = members_version + 1 WHERE id = ?').run(id);
+      return version + 1;
+    });
+  }
+}
