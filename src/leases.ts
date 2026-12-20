@@ -4,7 +4,7 @@
 import { authorize } from './authorize.ts';
 import type { Connection, Context } from './connection.ts';
 import { validateFiles, type FilesSettings } from './files-format.ts';
-import { PappaiError } from './protocol.ts';
+import { atField, PappaiError } from './protocol.ts';
 import { validateRules, type Rules } from './rules.ts';
 import { selects, validateSelector, type Selector } from './selectors.ts';
 
@@ -118,9 +118,9 @@ export class LeasesRuntime {
   // opts.ephemeral: a lease for the duration of one call, hidden from the tree; with files only it needs no lend permit.
   create(conn: Connection, lessor: string, input: any, opts: {ephemeral?: boolean; noPermit?: boolean} = {}): {id: string} {
     const lessorNode = this.ctx.tree.get(lessor)!;
-    const rpc: Rules = input.rpc === undefined ? [] : input.rpc === true ? null : validateRules(input.rpc);
+    const rpc: Rules = input.rpc === undefined ? [] : input.rpc === true ? null : atField('rpc', () => validateRules(input.rpc));
     const tmp = input.files === true;
-    const files: FilesSettings = input.files === undefined ? {open: []} : tmp ? {open: [{action: 'open'}]} : validateFiles(input.files, {lease: true});
+    const files: FilesSettings = input.files === undefined ? {open: []} : tmp ? {open: [{action: 'open'}]} : atField('files', () => validateFiles(input.files, {lease: true}));
     const exec = validateExec(input.exec);
     if (exec && input.files === undefined) throw invalid('exec requires files', '/exec');
     const delegate = validateDelegate(input.delegate);

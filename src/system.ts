@@ -4,7 +4,7 @@ import { activeMemberships, authorize } from './authorize.ts';
 import { appUrl, httpAllowed } from './app-host.ts';
 import type { Connection } from './connection.ts';
 import type { NodeType } from './db.ts';
-import { PappaiError } from './protocol.ts';
+import { atField, PappaiError } from './protocol.ts';
 import { computeEnv, validateEnv } from './env.ts';
 import { validateFiles } from './files-format.ts';
 import { contractOf, validateManifest } from './manifest.ts';
@@ -58,8 +58,10 @@ function affected(snap: Snapshot, roots: Iterable<string>): Set<string> {
   return out;
 }
 
-// Runs a change and emits $.memberships.changed and $.access.changed for what it affected.
-function change<T>(conn: Connection, roots: string[], fn: () => T): T {
+// Runs a change and emits $.memberships.changed and $.access.changed for what it affected. A structural change
+// (move, delete, clone, members) can change what selectors such as `&`, `^`, `G/*` or an ID select in rules
+// anywhere in the tree, so it notifies every node: correctness over precision.
+function change<T>(conn: Connection, roots: string[], fn: () => T, structural = false): T {
   const before = allMemberships(conn);
   const result = fn();
   const after = allMemberships(conn);
@@ -71,7 +73,7 @@ function change<T>(conn: Connection, roots: string[], fn: () => T): T {
     for (const g of was) if (!now.has(g) && tree.get(member)) { bus.emit(member, '$.memberships.changed', {group: g, action: 'removed'}); touched.add(member); }
   }
   const snap = tree.snapshot();
-  for (const n of affected(snap, touched)) bus.emit(n, '$.access.changed', {});
+  for (const n of structural ? snap.nodes.keys() : affected(snap, touched)) bus.emit(n, '$.access.changed', {}, snap);
   return result;
 }
 
@@ -83,9 +85,9 @@ function nodeView(conn: Connection, node: string) {
 
 function create(type: 'team' | 'app' | 'user'): Handler {
   return (conn, parent, input) => {
-    const permissions = 'permissions' in input ? validateRules(input.permissions) : undefined;
-    const files = 'files' in input ? validateFiles(input.files) : undefined;
-    const env = 'env' in input ? validateEnv(input.env) : undefined;
+    const permissions = 'permissions' in input ? atField('permissions', () => validateRules(input.permissions)) : undefined;
+    const files = 'files' in input ? atField('files', () => validateFiles(input.files)) : undefined;
+    const env = 'env' in input ? atField('env', () => validateEnv(input.env)) : undefined;
     const node = conn.ctx.tree.create(parent, type, {...input, permissions, files, env});
     conn.ctx.bus.emit(node.id, '$.node.created', {parentId: parent});
     return {id: node.id};
@@ -147,7 +149,7 @@ export const SYSTEM_METHODS: Record<string, Method> = {
       const gone = new Set(removed);
       for (const g of new Set(removed.flatMap(r => before.groupsOf.get(r) ?? []))) if (!gone.has(g)) conn.ctx.bus.emit(g, '$.members.changed', {});
       return {};
-    })},
+    }, true)},
   '$.node.move': {readOnly: false, types: ALL, schema: obj(), handler: viaNew},
   '$.node.clone': {readOnly: false, types: ALL, schema: obj(), handler: viaNew},
   '$.new.team': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation(), handler: create('team')},
@@ -205,7 +207,7 @@ export const SYSTEM_METHODS: Record<string, Method> = {
         conn.ctx.tree.move(node, dest);
         conn.ctx.bus.emit(node, '$.node.changed', {fields: ['parentId']});
         return {};
-      });
+      }, true);
     }},
   '$.new.clone': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: obj({node: id, name: {type: 'string'}}, ['node']),
     handler: (conn, dest, {node, name}) => {
@@ -214,12 +216,12 @@ export const SYSTEM_METHODS: Record<string, Method> = {
         const copy = conn.ctx.tree.clone(node, dest, name);
         conn.ctx.bus.emit(copy.id, '$.node.created', {parentId: dest});
         return {id: copy.id};
-      });
+      }, true);
     }},
   '$.permissions.get': {readOnly: true, types: [...SETTABLE, 'lease'], schema: obj(), access: byParties('lessor'), handler: (conn, node) => conn.ctx.tree.permissions(node)},
   '$.permissions.set': {readOnly: false, types: [...SETTABLE, 'lease'], access: byParties('lessor'), schema: obj({permissions: {}, baseVersion: version}, ['permissions']),
     handler: (conn, node, {permissions, baseVersion}) => change(conn, [node], () => {
-      const v = conn.ctx.tree.setPermissions(node, validateRules(permissions), baseVersion);
+      const v = conn.ctx.tree.setPermissions(node, atField('permissions', () => validateRules(permissions)), baseVersion);
       conn.ctx.bus.emit(node, '$.permissions.changed', {});
       return {version: v};
     })},
@@ -228,7 +230,7 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     handler: (conn, node, {files, baseVersion}) => change(conn, [node], () => {
       const isLease = conn.ctx.tree.get(node)!.type === 'lease';
       const whole = isLease && files === true;
-      const v = conn.ctx.tree.setFiles(node, whole ? {open: [{action: 'open'}]} : validateFiles(files, {lease: isLease}), baseVersion);
+      const v = conn.ctx.tree.setFiles(node, whole ? {open: [{action: 'open'}]} : atField('files', () => validateFiles(files, {lease: isLease})), baseVersion);
       if (isLease) conn.ctx.leases.filesChanged(node, whole);
       // Exclusions may have changed: forget the remembered directories of this subtree.
       const subtree = [node];
@@ -281,7 +283,7 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.env.get': {readOnly: true, types: FILE_NODES, schema: obj(), handler: (conn, node) => conn.ctx.tree.env(node)},
   '$.env.set': {readOnly: false, types: FILE_NODES, schema: obj({env: {}, baseVersion: version}, ['env']),
     handler: (conn, node, {env, baseVersion}) => {
-      const v = conn.ctx.tree.setEnv(node, validateEnv(env), baseVersion);
+      const v = conn.ctx.tree.setEnv(node, atField('env', () => validateEnv(env)), baseVersion);
       conn.ctx.bus.emit(node, '$.env.changed', {});
       return {version: v};
     }},
@@ -306,7 +308,11 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.members.add': {readOnly: false, types: ['team'], schema: obj({node: id}, ['node']),
     handler: (conn, group, {node}) => setMembers(conn, group, [...conn.ctx.tree.members(group).members, node])},
   '$.members.remove': {readOnly: false, types: ['team'], schema: obj({node: id}, ['node']),
-    handler: (conn, group, {node}) => setMembers(conn, group, conn.ctx.tree.members(group).members.filter(m => m !== node))},
+    handler: (conn, group, {node}) => {
+      const current = conn.ctx.tree.members(group);
+      // Removing a node that is not listed changes nothing: no new version, no events.
+      return current.members.includes(node) ? setMembers(conn, group, current.members.filter(m => m !== node)) : current;
+    }},
   '$.members.set': {readOnly: false, types: ['team'], schema: obj({members: {type: 'array', items: id}, baseVersion: version}, ['members']),
     handler: (conn, group, {members, baseVersion}) => setMembers(conn, group, members, baseVersion)},
   '$.memberships.list': {readOnly: true, types: SETTABLE, schema: obj(),
@@ -325,7 +331,7 @@ function setMembers(conn: Connection, group: string, members: string[], baseVers
     conn.ctx.tree.setMembers(group, members, baseVersion);
     conn.ctx.bus.emit(group, '$.members.changed', {});
     return conn.ctx.tree.members(group);
-  });
+  }, true);
 }
 
 export function isReadOnly(_node: string, method: string): boolean {

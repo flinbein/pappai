@@ -5,7 +5,7 @@ import { validateSubscriptions } from './events.ts';
 import { validatorFor } from './apps.ts';
 import { PappaiError } from './protocol.ts';
 import { validateSelector } from './selectors.ts';
-import { authorize, levelOf } from './authorize.ts';
+import { acceptsMembership, authorize, levelOf } from './authorize.ts';
 import { isAbsolutePath } from './files-format.ts';
 import { computeEnv } from './env.ts';
 import { accessOf, computeKeys } from './keys.ts';
@@ -37,7 +37,8 @@ const discover: Op = (params, conn) => {
   const {node: root = '~', description, home} = object(params);
   if (typeof root !== 'string') throw new PappaiError('pappai.invalid_input', 'node must be a string');
   const snap = conn.ctx.tree.snapshot();
-  if (!snap.nodes.has(root)) throw new PappaiError('pappai.not_found', `No node ${root}`);
+  const missing = () => new PappaiError('pappai.not_found', `No node ${root}`);
+  if (!snap.nodes.has(root)) throw missing();
   const inTree: string[] = [root];
   for (let i = 0; i < inTree.length; i++) inTree.push(...(snap.children.get(inTree[i]) ?? []));
   // Discoverable nodes are shown with their ancestors; descriptions only of the discoverable ones.
@@ -55,6 +56,8 @@ const discover: Op = (params, conn) => {
     discoverable.add(id);
     for (let p: string | null = id; p && !visible.has(p); p = snap.nodes.get(p)?.parentId ?? null) visible.add(p);
   }
+  // A root the caller cannot see answers as a missing node, so discover is not an existence oracle.
+  if (root !== '~' && !visible.has(root)) throw missing();
   const keys = home ? computeKeys(snap) : undefined;
   const nodes = [...snap.nodes.values()].filter(n => visible.has(n.id)).map(n => ({
     id: n.id, parentId: n.parentId, type: n.type, name: n.name, icon: n.icon,
@@ -104,6 +107,9 @@ const checkPermissions: Op = (params, conn) => {
   if (fileAction) {
     const fileMode = owner ? 'RW' : accessOf(computeKeys(snap).get(subject)!, (a as any).path).mode;
     decision = (a as any).type === 'read' ? (fileMode !== 'none' ? 'allowed' : 'denied') : (fileMode === 'RW' ? 'allowed' : 'denied');
+  } else if (a.type === 'membership' && !owner) {
+    // As for active memberships: every level of the structural path must accept the group.
+    decision = acceptsMembership(snap, subject, (a as any).node, isReadOnly) ? 'allowed' : 'denied';
   } else decision = authorize(snap, subject, a, {owner, withoutData: mode === 'withoutData', isReadOnly});
   return mode === 'exact' ? {allowed: decision === 'allowed'} : {decision};
 };

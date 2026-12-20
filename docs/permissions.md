@@ -56,7 +56,9 @@ For example, `./**` is everything inside the rule owner, `../*` its siblings and
 
 Every workspace, TEAM, USER and APP has a virtual child `+`. Create nodes by calling `$.new.team`, `$.new.app` or `$.new.user` on `TEAM/+`, so a permission on `TEAM/+` is a permission to create there. `+` is part of `*` and `**`, so `{"node": "./**", "methods": true}` lets members of a TEAM create nodes anywhere inside it.
 
-Move a node with `$.new.move({node})` on the destination's `+`; the caller also needs `$.node.move` on the node itself. Copy a subtree with `$.new.clone({node, name?})`, which needs `$.node.clone` on the source.
+Errors in rules name the offending field from the method input in `data.path`, for example `/permissions/0/node`.
+
+Move a node with `$.new.move({node})` on the destination's `+`; the caller also needs `$.node.move` on the node itself. Copy a subtree with `$.new.clone({node, name?})`, which needs `$.node.clone` on the source. A lease cannot be cloned. `discover({node})` of a node the caller cannot see answers `pappai.not_found`, as for a missing node.
 
 ## Membership
 
@@ -64,7 +66,7 @@ A TEAM can act as a group. Its `members` list holds node IDs; manage it with `$.
 
 On that path the member's own rules and its ancestors' rules do not apply, so accepting a group trusts its current and future rights. A rule such as `{"node": true, "membership": true}` on an ancestor lets any group lift that ancestor's restrictions for its descendants.
 
-A membership is active only when the member and each of its ancestors allow it with a rule such as `{"node": "GROUP_ID", "membership": true}`; `null` accepts any group. A node cannot be a member of itself or of one of its descendants, and the workspace has no members. Group cycles are allowed. `$.memberships.list` returns the active memberships of a node.
+A membership is active only when the member and each of its ancestors allow it with a rule such as `{"node": "GROUP_ID", "membership": true}`; `null` accepts any group. `checkPermissions` with `{"type": "membership", "node": GROUP_ID}` answers the same way and ignores group paths. A node cannot be a member of itself or of one of its descendants, and the workspace has no members. Group cycles are allowed. `$.memberships.list` returns the active memberships of a node.
 
 ## Checking permissions
 
@@ -78,4 +80,4 @@ Action types: `call` (`node`, `method`, `data?`), `event` (`node`, `event`, `dat
 
 ## Changes
 
-Subscribe to `$.permissions.changed` on a node to learn about rule changes, `$.members.changed` on a group and `$.memberships.changed` (`{group, action}`) on a member. `$.access.changed` tells a node that its effective rights may have changed.
+Subscribe to `$.permissions.changed` on a node to learn about rule changes, `$.members.changed` on a group and `$.memberships.changed` (`{group, action}`) on a member. `$.access.changed` tells a node that its effective rights may have changed. A rule change notifies the node's subtree and members of groups there; a move, delete, clone or members change notifies every node, since selectors elsewhere may now select differently. Removing a node a group does not list changes nothing and emits nothing.

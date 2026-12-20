@@ -156,6 +156,8 @@ export class Tree {
     return this.#tx(() => {
       const snap = this.snapshot();
       if (!snap.nodes.has(id)) throw notFound(id);
+      // A lease belongs to its lessor and holders; a copy would have neither (leases inside a cloned subtree are skipped).
+      if (snap.nodes.get(id)!.type === 'lease') throw invalid('A lease cannot be cloned');
       const parent = this.#require(parentId);
       if (parent.type !== 'workspace' && parent.type !== 'team') throw invalid('Only the workspace and teams have children');
       if (name !== undefined) checkName(name);

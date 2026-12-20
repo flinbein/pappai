@@ -22,6 +22,15 @@ export class PappaiError extends Error {
   }
 }
 
+// Runs a validator of one input field and reports error paths from the method input (/permissions/0/node).
+export function atField<T>(field: string, fn: () => T): T {
+  try { return fn(); } catch (e) {
+    if (e instanceof PappaiError && e.code === 'pappai.invalid_input' && typeof (e.data as any)?.path === 'string')
+      e.data = {...(e.data as object), path: '/' + field + (e.data as any).path};
+    throw e;
+  }
+}
+
 export type Id = string | number;
 export type Request = {id: Id; method: string; params?: unknown};
 export type Notification = {method: string; params?: unknown};

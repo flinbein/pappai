@@ -26,12 +26,16 @@ function level(snap: Snapshot, id: string, action: Action, opts: Parameters<type
   return levelDecision(snap, rules, ruleOwner(snap, id), action, opts);
 }
 
+// Whether every level of the member's structural path accepts membership in the group (group paths do not count).
+export function acceptsMembership(snap: Snapshot, member: string, group: string, isReadOnly: ReadOnly): boolean {
+  if (!snap.nodes.has(member)) return false;
+  return structural(snap, member).every(n => level(snap, n, {type: 'membership', node: group}, {isReadOnly}) === 'allowed');
+}
+
 // A membership is active when the group lists the member and every level of the member's structural path accepts it.
 export function activeMemberships(snap: Snapshot, member: string, isReadOnly: ReadOnly): string[] {
-  const path = structural(snap, member);
   return (snap.groupsOf.get(member) ?? []).filter(group =>
-    snap.nodes.get(group)?.type === 'team' &&
-    path.every(n => level(snap, n, {type: 'membership', node: group}, {isReadOnly}) === 'allowed'));
+    snap.nodes.get(group)?.type === 'team' && acceptsMembership(snap, member, group, isReadOnly));
 }
 
 const RANK: Record<Decision, number> = {denied: 0, dependsOnData: 1, allowed: 2};
