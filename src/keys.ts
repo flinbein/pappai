@@ -153,7 +153,7 @@ function markCycles(snap: Snapshot, state: Map<string, NodeKeys>) {
     const seen = new Set<string>();
     for (let at = next(node, name); at; at = next(at[0], at[1])) {
       if (at[0] === node && at[1] === name) { keys.own[name] = {...keys.own[name], error: 'cycle'}; break; }
-      const id = `${at[0]} ${at[1]}`;
+      const id = `${at[0]}\0${at[1]}`;
       if (seen.has(id) || !state.get(at[0])?.own[at[1]]?.error) break;
       seen.add(id);
     }
