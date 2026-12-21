@@ -41,6 +41,8 @@ The adapter offers these tools:
 - `pappai_stream_read({streamId, waitMs})`, a long poll of up to 25 seconds;
 - `pappai_stream_write`, `pappai_stream_resize`, `pappai_stream_close_input` and `pappai_stream_cancel`.
 
+`pappai_help({node, features?, schema?, doc?, description?})` returns the [catalog](workspace.md#browse-a-nodes-contract): its description tells the agent to start from the compact index and drill down with `features`. `pappai_call` takes an optional `version`.
+
 `pappai_exec` is marked `destructiveHint`; `pappai_discover`, `pappai_help` and `pappai_subscribe` are marked `readOnlyHint`. An error is returned as `isError: true` with the error object as text. A stream buffers up to 1000 events or 4 MiB of output and reports what it dropped as `{"dropped": N}`. Output is decoded as UTF-8, each channel apart, so a character split between reads stays whole; invalid bytes become U+FFFD. A finished stream is released after the read that returns `closed: true`, or 10 minutes after it finished if nobody reads it; later reads answer `pappai.not_found`.
 
 `pappai mcp` serves MCP on stdio with the identity of its socket; `pappai --as LEASE mcp` works through a lease.

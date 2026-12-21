@@ -18,7 +18,19 @@ An APP is configured with a manifest of the built-in controller: named **handler
 }
 ```
 
-Configure with `$.app.configure({manifest, baseVersion?})` (`baseVersion` is 0 for the first manifest) and read it with `$.app.manifest.get`. An APP is `unconfigured` until its first manifest, then `stopped` (reported by `$.lifecycle.changed`). Start and stop it with `$.lifecycle.start` and `$.lifecycle.stop`; `$.lifecycle.changed` reports `running`, `stopping`, `stopped` and `error`. A new manifest restarts a running APP. Calls to a stopped APP fail with `pappai.app_stopped`.
+Configure with `$.app.configure({manifest, baseVersion?})` (`baseVersion` is 0 for the first manifest) and read it with `$.app.manifest.get`. `$.app.contract.changed` reports a new contract: after `configure`, `pappai update`, and a stop that drops the run-time `update` layer. An APP is `unconfigured` until its first manifest, then `stopped` (reported by `$.lifecycle.changed`). Start and stop it with `$.lifecycle.start` and `$.lifecycle.stop`; `$.lifecycle.changed` reports `running`, `stopping`, `stopped` and `error`. A new manifest restarts a running APP. Calls to a stopped APP fail with `pappai.app_stopped`.
+
+## Features and documents
+
+Each feature has a `type` and a one-line `description`, and may have a `version` (a string; `help` shows `"1"` without one) and `doc` (markdown shown by `help` with `doc: true`):
+
+| Type | Fields |
+| --- | --- |
+| `method` | `handler`, `readOnly`, `timeoutMs`, `streams`, `schema: {input?, result?}` |
+| `event` | `schema: {data?}` |
+| `document` | Only `description`, `doc` and `version`: a section of the APP's help |
+
+Names are dotted, and any feature may have children: a document `deploy` can introduce `deploy.run` and `deploy.finished`, and `help` shows only `deploy` until asked for `deploy.*`. A caller may pass `version` to `call`, and an APP to `publish`; a different version fails with `pappai.version_mismatch`. Change the version when a method's input, result or meaning changes incompatibly. See [browsing a contract](workspace.md#browse-a-nodes-contract).
 
 ## Handlers
 

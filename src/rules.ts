@@ -47,7 +47,7 @@ function compile(schema: unknown): ValidateFunction {
 
 const invalid = (message: string, path: string) => new PappaiError('pappai.invalid_input', message, {path});
 
-function validPattern(p: string): boolean {
+export function validPattern(p: string): boolean {
   return p.split('.').every((part, i, parts) => /^[\w$-]+$/.test(part) || part === '*' || (part === '**' && i === parts.length - 1));
 }
 

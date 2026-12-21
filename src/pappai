@@ -11,7 +11,7 @@ import uuid
 USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai me
   pappai discover [--description]
-  pappai help NODE
+  pappai help NODE [FEATURE...] [--schema] [--doc] [--no-description]
   pappai checkPermissions JSON|@FILE
   pappai call NODE METHOD [JSON|@FILE] [--read PATH]... [--write PATH]... [--lease JSON|ID] [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]
   pappai subscribe [NODE [PATTERN]]
@@ -63,9 +63,17 @@ def build_request(args):
             usage('discover takes only --description')
         return op, {'description': True} if rest else {}
     if op == 'help':
-        if len(rest) != 1:
-            usage('help requires NODE')
-        return op, {'node': rest[0]}
+        flags = {'--schema': ('schema', True), '--doc': ('doc', True), '--no-description': ('description', False)}
+        params = dict(flags[a] for a in rest if a in flags)
+        names = [a for a in rest if a not in flags]
+        if not names or any(a.startswith('--') for a in names):
+            usage('help NODE [FEATURE...] [--schema] [--doc] [--no-description]')
+        params['node'] = names[0]
+        if len(names) == 2:
+            params['features'] = names[1]
+        elif len(names) > 2:
+            params['features'] = names[1:]
+        return op, params
     if op == 'checkPermissions':
         if len(rest) != 1:
             usage('checkPermissions requires JSON')
@@ -363,18 +371,20 @@ def call_with_streams(path, identity, params, flags):
         return report(lease)
     if lease is not None:
         params = dict(params, lease=lease)
-    send(conn, {'id': 2, 'method': 'help', 'params': {'node': params['node']}})
+    send(conn, {'id': 2, 'method': 'help', 'params': {'node': params['node'], 'features': params['method'], 'description': False}})
     info = reader.wait(2)
+    result = info.get('result') if info else None
+    entry = result.get(params['method']) if isinstance(result, dict) else None
     declared = {}
-    if info and 'result' in info:
-        declared = (info['result'].get('features', {}).get(params['method']) or {}).get('streams', {})
-    elif info and info.get('error', {}).get('code') == 'pappai.permission_denied' and not params['method'].startswith('$'):
-        # Without permission to read the method's description, offer the redirected streams; the method ignores
-        # streams it does not declare.
+    if entry is not None:
+        declared = entry.get('streams', {})
+    elif not params['method'].startswith('$'):
+        # Without the right to read the method's description (help answers {}), offer the redirected streams; the
+        # method ignores streams it does not declare.
         declared = {name: 'optional' for name in ('stdin', 'stdout')}
     tty = flags.get('tty')
     if tty is True or (tty is None and declared.get('terminal') and sys.stdin.isatty() and sys.stdout.isatty()):
-        if not declared.get('terminal') and info and 'result' in info:
+        if not declared.get('terminal') and entry is not None:
             usage(f'{params["method"]} does not declare a terminal')
         return call_with_terminal(conn, reader, path, params, flags)
     streams = []

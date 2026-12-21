@@ -43,13 +43,13 @@ test('discover shows permitted nodes and their ancestors', async () => {
 test('help lists methods by node type', async () => {
   const {ana, sales, bot, open} = world();
   const owner = open('~', true);
-  const team = (await owner.req('help', {node: sales})).result;
-  assert.ok('$.members.add' in team.methods && team.methods['$.node.get'].readOnly === true);
-  const app = (await owner.req('help', {node: bot})).result;
-  assert.ok(!('$.members.add' in app.methods));
-  assert.ok('$.new.app' in (await owner.req('help', {node: sales + '/+'})).result.methods);
-  assert.equal((await open(ana).req('help', {node: bot})).result.node.id, bot);
-  assert.equal((await open(bot).req('help', {node: sales})).error.code, 'pappai.permission_denied');
+  const team = (await owner.req('help', {node: sales, features: true})).result;
+  assert.ok('$.members.add' in team && team['$.node.get'].readOnly === true);
+  const app = (await owner.req('help', {node: bot, features: true})).result;
+  assert.ok(!('$.members.add' in app));
+  assert.ok('$.new.app' in (await owner.req('help', {node: sales + '/+', features: true})).result);
+  assert.ok('$.node' in (await open(ana).req('help', {node: bot})).result);
+  assert.deepEqual((await open(bot).req('help', {node: sales})).result, {});
 });
 
 test('checkPermissions', async () => {

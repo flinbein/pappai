@@ -6,7 +6,8 @@ export type Streams = {stdin?: 'optional' | 'required'; stdout?: 'optional' | 'r
 export type Run = {command: string; args?: unknown[]; env?: Record<string, unknown>; cwd?: unknown; stdin?: unknown; stdout?: 'json' | 'text'; tempFiles?: Record<string, {content: unknown; mode?: string}>};
 export type Handler = {run: Run; persistent?: boolean; autorun?: boolean; subscriptions?: Record<string, {node?: unknown; events?: unknown}>;
   onFailure?: 'error'; concurrency?: number; queue?: number; timeoutMs?: number | null; inheritEnv?: false | string[]; http?: boolean};
-export type Feature = {type: 'method' | 'event'; handler?: string; description: string; version?: string; readOnly?: boolean; timeoutMs?: number | null;
+// A document is a section of help (description and markdown doc); any feature may be a group of dotted children.
+export type Feature = {type: 'method' | 'event' | 'document'; handler?: string; description: string; doc?: string; version?: string; readOnly?: boolean; timeoutMs?: number | null;
   streams?: Streams; schema?: {input?: object; result?: object; data?: object}};
 export type Manifest = {handlers: Record<string, Handler>; features: Record<string, Feature>};
 
@@ -90,12 +91,17 @@ export function validateManifest(value: unknown): Manifest {
     const at = `/features/${name}`;
     if (!NAME.test(name)) throw invalid('Feature names use dotted parts of letters, digits, - and _; they cannot start with $', at);
     if (!isObject(f)) throw invalid('A feature must be an object', at);
-    fields(f, ['type', 'handler', 'description', 'version', 'readOnly', 'timeoutMs', 'streams', 'schema'], at);
-    if (f.type !== 'method' && f.type !== 'event') throw invalid('type is method or event', `${at}/type`);
+    fields(f, ['type', 'handler', 'description', 'doc', 'version', 'readOnly', 'timeoutMs', 'streams', 'schema'], at);
+    if (f.type !== 'method' && f.type !== 'event' && f.type !== 'document') throw invalid('type is method, event or document', `${at}/type`);
     if (typeof f.description !== 'string') throw invalid('A feature needs a description', `${at}/description`);
+    if ('doc' in f && typeof f.doc !== 'string') throw invalid('doc is a markdown string', `${at}/doc`);
+    if (f.type === 'document') {
+      for (const k of ['handler', 'streams', 'readOnly', 'timeoutMs', 'schema']) if (k in f) throw invalid(`${k} does not apply to documents`, `${at}/${k}`);
+    }
     if ('version' in f && typeof f.version !== 'string') throw invalid('version is a string', `${at}/version`);
     if ('readOnly' in f && typeof f.readOnly !== 'boolean') throw invalid('readOnly is a boolean', `${at}/readOnly`);
     if ('schema' in f) checkSchema(f.schema, `${at}/schema`);
+    if (f.type === 'document') continue;
     if (f.type === 'event') {
       for (const k of ['handler', 'streams', 'readOnly', 'timeoutMs']) if (k in f) throw invalid(`${k} applies to methods`, `${at}/${k}`);
       continue;

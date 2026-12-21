@@ -46,10 +46,11 @@ The APP needs no file keys or permits for this: `/bin`, `/usr` and the other sys
 
 ```sh
 pappai help "$APP"
+pappai help "$APP" 'hello.*' --schema
 pappai call "$APP" hello.greet '{"name": "Ann"}'
 ```
 
-The call prints `"Hello, Ann"`. An input without `name` fails with `pappai.invalid_input` before any process starts.
+`help` shows the compact index of the APP: system interfaces such as `$.node` and the feature `hello.greet`; the second command adds its schema. The call prints `"Hello, Ann"`. An input without `name` fails with `pappai.invalid_input` before any process starts.
 
 ## Sign in to the panel
 

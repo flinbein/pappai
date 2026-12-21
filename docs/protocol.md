@@ -13,6 +13,7 @@ An error is `{code, message?, data?}`: `code` is snake_case, `message` English t
 | `invalid_request`, `invalid_input` | A malformed message or input; `data.path` names the offending field where known |
 | `not_found`, `permission_denied` | Unknown or not allowed; a caller without rights cannot tell the two apart for nodes it cannot see |
 | `conflict` | A stale `baseVersion` |
+| `version_mismatch` | `call` or `publish` named a `version` other than the feature's; `data.version` is the current one |
 | `app_stopped`, `queue_full`, `timeout`, `cancelled`, `failed`, `invalid_result`, `terminal_required` | Calls to APPs; `failed` carries `data.reason` for launch failures (`key_missing`, `unsafe_path`, `exclude_missing`, `env`, `substitution`, `secret_missing`, `memory`, …) |
 | `lease_suspended`, `lease_revoked` | Work through a [lease](leases.md) |
 | `file_exists`, `not_empty`, `wrong_type`, `io` | [File operations](files.md#file-operations) |
@@ -26,9 +27,9 @@ These are methods of the connection itself, not of a node:
 | `me` | `{id, type, name, lease?, holder?}` of the connection's identity |
 | `discover`, `help`, `checkPermissions` | [Find nodes and features](workspace.md#finding-nodes-and-features), [check an action](permissions.md#checking-permissions) |
 | `as({node})` | Switch the connection to a lease it holds; an owner connection may switch once to any node |
-| `call({node, method, input?, lease?, streamKey?, streams?, terminal?})` | Call a system method (`$.…`) or an APP feature ([calls](apps.md#calls-streams-and-events)) |
+| `call({node, method, input?, version?, lease?, streamKey?, streams?, terminal?})` | Call a system method (`$.…`) or an APP feature ([calls](apps.md#calls-streams-and-events)); a `version` other than the one `help` shows fails with `pappai.version_mismatch` |
 | `cancel({id})`, `resize({id, rows, cols})` | Cancel a call or resize its terminal, by request ID |
-| `publish({event, data, to?})` | Publish an event of the caller's APP contract |
+| `publish({event, data, to?, version?})` | Publish an event of the caller's APP contract, optionally checking its version |
 | `run({argv, cwd?, env?, rpc?, forward?, streamKey, streams})` | Start a process in the identity's sandbox ([`pappai run`](processes.md#pappai-run)) |
 | `subscriptions.add`, `set`, `delete`, `get` | Manage the connection's subscriptions: `[{id, node?, events?}]` |
 | `files.*`, `files.batch.*` | [File operations](files.md#file-operations) and [batches](files.md#batches) |
@@ -40,13 +41,13 @@ An event arrives as the notification `{"method": "$.event", "params": {name, fro
 
 ## System interfaces
 
-System methods are called with `call` on a node; their names start with `$.`. An interface is the same on every node type that supports it. `get`, `state` and `list` are read-only. `help({node})` returns each method's input schema. For `$.permissions.set` and `$.app.configure` it describes the permission rules and the manifest in full (`src/setting-schemas.ts`) so clients can build forms; the controller still checks values with its own rules, which also cover what a schema cannot say.
+System methods are called with `call` on a node; their names start with `$.`. An interface is the same on every node type that supports it. `get`, `state` and `list` are read-only. In [`help`](workspace.md#browse-a-nodes-contract) each interface is a document at version `"1"` with a description and a `doc`, and its methods and events are listed below it with one-line descriptions, input schemas and event data schemas (the table lives in `INTERFACES` in `src/system.ts`). For `$.permissions.set` and `$.app.configure` the input schema describes the permission rules and the manifest in full (`src/setting-schemas.ts`) so clients can build forms; the controller still checks values with its own rules, which also cover what a schema cannot say.
 
 | Interface | Nodes | Methods | Event |
 |---|---|---|---|
 | `$.node` | all | `get`, `set`, `delete`, `move`, `clone` (rights checked by `$.new.move` and `$.new.clone`) | `created`, `changed {fields}`, `deleted` |
 | `$.new` | `X/+` | `team`, `user`, `app` (workspace and TEAM), `lease` (APP and USER), `move`, `clone` | — |
-| `$.lifecycle` | APP, LEASE | `get`, `start`, `stop` | `changed {status, reason?}` |
+| `$.lifecycle` | APP, LEASE; USER (event only, `error` when its account is deleted) | `get`, `start`, `stop` | `changed {status, reason?}` |
 | `$.permissions` | TEAM, USER, APP, LEASE (`rpc`) | `get`, `set` | `changed` |
 | `$.files` | WORKSPACE, TEAM, USER, APP, LEASE | `get`, `set`, `state` | `changed` |
 | `$.env` | WORKSPACE, TEAM, USER, APP | `get`, `set`, `state` | `changed` |

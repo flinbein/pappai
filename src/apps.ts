@@ -112,10 +112,19 @@ export class AppsRuntime {
     if (status === 'stopping') throw new PappaiError('pappai.invalid_input', 'The app is stopping');
     this.#bump(app);
     this.#layers.delete(app);
-    this.ctx.tree.setContract(app, contractOf(this.#manifest(app)));
+    this.#resetContract(app);
     this.#set(app, 'running');
     this.#autorun(app);
     return {status: 'running'};
+  }
+
+  // Back to the configured manifest's contract; dropping a run-time layer changes what help shows, so watchers learn it.
+  #resetContract(app: string) {
+    const before = JSON.stringify(this.ctx.tree.app(app).contract);
+    const contract = contractOf(this.#manifest(app));
+    if (JSON.stringify(contract) === before) return;
+    this.ctx.tree.setContract(app, contract);
+    this.ctx.bus.emit(app, '$.app.contract.changed', {});
   }
 
   #autorun(app: string) {
@@ -141,7 +150,7 @@ export class AppsRuntime {
     }
     for (const key of this.#starting.keys()) if (key.startsWith(app + '\u0000')) this.#starting.delete(key);
     this.#layers.delete(app);
-    this.ctx.tree.setContract(app, contractOf(this.#manifest(app)));
+    this.#resetContract(app);
     this.#set(app, status, reason);
     return {status};
   }

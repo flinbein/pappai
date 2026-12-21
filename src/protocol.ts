@@ -3,7 +3,7 @@
 export const ERROR_CODES: readonly string[] = [
   'invalid_request', 'not_found', 'invalid_input', 'permission_denied', 'app_stopped', 'lease_suspended',
   'lease_revoked', 'queue_full', 'timeout', 'cancelled', 'failed', 'terminal_required', 'invalid_result',
-  'conflict', 'file_exists', 'not_empty', 'wrong_type', 'io',
+  'conflict', 'version_mismatch', 'file_exists', 'not_empty', 'wrong_type', 'io',
 ].map(code => `pappai.${code}`);
 
 export type ErrorObject = {code: string; message?: string; data?: unknown};

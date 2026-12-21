@@ -20,7 +20,7 @@ test('notifications and error responses parse', () => {
 });
 
 test('error codes', () => {
-  assert.ok(ERROR_CODES.includes('pappai.conflict') && ERROR_CODES.length === 18);
+  assert.ok(ERROR_CODES.includes('pappai.version_mismatch') && ERROR_CODES.length === 19);
   assert.deepEqual(new PappaiError('pappai.not_found', 'No node').toJSON(), {code: 'pappai.not_found', message: 'No node'});
 });
 

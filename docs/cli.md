@@ -20,7 +20,7 @@ A result is one JSON line on stdout with exit status 0. An error is the error ob
 |---|---|
 | `me` | Show the identity |
 | `discover [--description]` | List visible nodes |
-| `help NODE` | Show a node's system methods and features |
+| `help NODE [FEATURE...] [--schema] [--doc] [--no-description]` | Show a node's [catalog](workspace.md#browse-a-nodes-contract): the compact index, or the named features (`x.*`, `x.**`) |
 | `checkPermissions JSON` | [Check an action](permissions.md#checking-permissions) |
 | `call NODE METHOD [JSON]` | Call a method; input defaults to `{}` |
 | `subscribe [NODE [PATTERN]]` | Print matching events as JSON lines until interrupted |
@@ -44,4 +44,4 @@ A result is one JSON line on stdout with exit status 0. An error is the error ob
 
 `files write PATH` reads the content from stdin and replaces the file; `--create` refuses an existing file, `--append` appends. `files read` writes the content to stdout. `mkdir -p` creates parents, `rm -r` and `cp -r` work recursively, `mv` and `cp` take `--overwrite`. Relative paths resolve from the current directory, and `--` ends the options.
 
-Planned (from the design, not implemented): `discover SELECTOR --type T`, `help NODE FEATURE... --schema --doc`, `call ... -- ARG...`, `call --timeout MS`, `subscribe` with several nodes and patterns, and a global `--limit JSON`.
+Planned (from the design, not implemented): `discover SELECTOR --type T`, `call ... -- ARG...`, `call --timeout MS`, `subscribe` with several nodes and patterns, and a global `--limit JSON`.

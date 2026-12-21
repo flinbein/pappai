@@ -61,9 +61,9 @@ test('configure an app, contract, events and help', async () => {
   assert.deepEqual(out.filter(m => m.method === '$.event' && m.params.name === '$.lifecycle.changed').map(m => m.params.data), [{status: 'stopped'}]);
   assert.equal((await req('call', {node: app, method: '$.app.configure', input: {manifest: MANIFEST, baseVersion: 0}})).error.code, 'pappai.conflict');
   assert.deepEqual((await req('call', {node: app, method: '$.app.manifest.get'})).result, {manifest: MANIFEST, version: 1});
-  const help = (await req('help', {node: app})).result;
-  assert.equal(help.features['echo.say'].readOnly, true);
-  assert.equal(help.features['echo.said'].type, 'event');
+  const help = (await req('help', {node: app, features: 'echo.*'})).result;
+  assert.equal(help['echo.say'].readOnly, true);
+  assert.equal(help['echo.said'].type, 'event');
   const reader = ctx.tree.create('~', 'app', {name: 'r', permissions: [{node: true, methods: true, readOnly: true}]}).id;
   const {authorize} = await import('../src/authorize.ts');
   const {isReadOnly} = await import('../src/system.ts');

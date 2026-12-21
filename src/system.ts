@@ -336,6 +336,99 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     handler: (conn, node) => ({groups: activeMemberships(conn.ctx.tree.snapshot(), node, isReadOnly)})},
 };
 
+// The system interfaces as `help` shows them: a document per interface (version, description, doc), the one-line
+// descriptions of its methods and its events with their data schemas. tests/help.test.ts checks that every method
+// above and every system event the code emits is listed here.
+export const SYSTEM_VERSION = '1';
+type Interface = {types: NodeType[]; plus?: boolean; description: string; doc: string; methods: Record<string, string>;
+  events: Record<string, {description: string; data: object}>};
+const none = obj();
+const SETTINGS_DOC = (what: string) => `${what} \`get\` returns the stored value and its \`version\`; \`set\` replaces it as a whole and fails with \`pappai.conflict\` when \`baseVersion\` is stale.`;
+export const INTERFACES: Record<string, Interface> = {
+  '$.node': {types: ALL, description: 'The node itself: name, icon, description, place in the tree.',
+    doc: 'Every node has it. `get` returns `id`, `type`, `name`, `icon`, `description`, `parentId`, `version` (and `account` for a USER). Moving and cloning are called on the destination (`$.new.move`, `$.new.clone` on `DEST/+`); `$.node.move` and `$.node.clone` are the rights the source gives for that.',
+    methods: {'$.node.get': 'Read the node.', '$.node.set': 'Change the name, icon or description.', '$.node.delete': 'Delete the node and its subtree.',
+      '$.node.move': 'The right to move this node (call $.new.move on the destination).', '$.node.clone': 'The right to clone this node (call $.new.clone on the destination).'},
+    events: {'$.node.created': {description: 'The node was created.', data: obj({parentId: nullableString}, ['parentId'])},
+      '$.node.changed': {description: 'Fields of the node changed; a move reports parentId.', data: obj({fields: {type: 'array', items: {type: 'string'}}}, ['fields'])},
+      '$.node.deleted': {description: 'The node was deleted.', data: none}}},
+  '$.new': {types: ['workspace', 'team', 'app', 'user'], plus: true, description: 'Creating, moving and cloning nodes here.',
+    doc: 'Called on the virtual child `NODE/+`, so the right to create is a `methods` permit on `NODE/+`. TEAMs, USERs and APPs are created under the workspace and TEAMs, leases under APPs and USERs.',
+    methods: {'$.new.team': 'Create a TEAM.', '$.new.app': 'Create an APP.', '$.new.user': 'Create a USER bound to an account.', '$.new.lease': 'Lend part of this node\'s rights.',
+      '$.new.move': 'Move a node here (needs $.node.move on it).', '$.new.clone': 'Clone a node here (needs $.node.clone on it).'},
+    events: {}},
+  '$.lifecycle': {types: ['app', 'lease', 'user'], description: 'Running state of an APP or a lease.',
+    doc: 'An APP is `unconfigured`, `stopped`, `running`, `stopping` or `error`; a lease is running or suspended (`stopped`). A USER has no methods here; it reports `error` when its account is deleted.',
+    methods: {'$.lifecycle.get': 'Read the status.', '$.lifecycle.start': 'Start the APP or resume the lease.', '$.lifecycle.stop': 'Stop the APP or suspend the lease.'},
+    events: {'$.lifecycle.changed': {description: 'The status changed.', data: obj({status: {type: 'string'}, reason: {type: 'string'}}, ['status'])}}},
+  '$.permissions': {types: [...SETTABLE, 'lease'], description: 'Permission rules of the node (a lease\'s rpc rules).',
+    doc: SETTINGS_DOC('The rules decide what the node may do to others.'),
+    methods: {'$.permissions.get': 'Read the rules.', '$.permissions.set': 'Replace the rules.'},
+    events: {'$.permissions.changed': {description: 'The rules changed.', data: none}}},
+  '$.files': {types: [...FILE_NODES, 'lease'], description: 'File keys of the node.',
+    doc: SETTINGS_DOC('File settings own, open and exclude file keys.') + ' `state` returns the computed keys and mounts.',
+    methods: {'$.files.get': 'Read the file settings.', '$.files.set': 'Replace the file settings.', '$.files.state': 'Read the computed file keys.'},
+    events: {'$.files.changed': {description: 'The file settings changed.', data: none}}},
+  '$.env': {types: FILE_NODES, description: 'Environment variables of the node.',
+    doc: SETTINGS_DOC('Variables flow down the tree.') + ' `state` returns the computed variables, errors and the parent\'s values.',
+    methods: {'$.env.get': 'Read the variables.', '$.env.set': 'Replace the variables.', '$.env.state': 'Read the computed variables.'},
+    events: {'$.env.changed': {description: 'The variables changed.', data: none}}},
+  '$.limits': {types: LIMIT_NODES, description: 'Resource limits of the node.',
+    doc: SETTINGS_DOC('Limits are memory, cpu, processes and tmp.') + ' `state` adds the current usage.',
+    methods: {'$.limits.get': 'Read the limits.', '$.limits.set': 'Replace the limits.', '$.limits.state': 'Read the limits and the usage.'},
+    events: {'$.limits.changed': {description: 'The limits changed.', data: none}}},
+  '$.members': {types: ['team'], description: 'Members of a TEAM acting as a group.',
+    doc: SETTINGS_DOC('A member gets the group\'s file keys and permits when its own levels accept the membership.'),
+    methods: {'$.members.get': 'Read the member list.', '$.members.add': 'Add a member.', '$.members.remove': 'Remove a member.', '$.members.set': 'Replace the member list.'},
+    events: {'$.members.changed': {description: 'The member list changed.', data: none}}},
+  '$.memberships': {types: SETTABLE, description: 'Groups the node is an active member of.',
+    doc: '`list` returns the groups whose membership is active: listed in `members` and accepted by the node and its ancestors.',
+    methods: {'$.memberships.list': 'List the active memberships.'},
+    events: {'$.memberships.changed': {description: 'A membership became active or inactive.', data: obj({group: id, action: {enum: ['added', 'removed']}}, ['group', 'action'])}}},
+  '$.access': {types: ALL, description: 'Changes of the node\'s effective rights.',
+    doc: 'Events only: `changed` tells that the node\'s effective rights or file keys may have changed and should be recomputed.',
+    methods: {},
+    events: {'$.access.changed': {description: 'Effective rights or file keys may have changed.', data: none}}},
+  '$.secrets': {types: ['app'], description: 'Secrets of an APP.',
+    doc: 'Values are never read back; only substitutions at launch use them. `set` with `null` deletes a secret and answers whether a running process uses it.',
+    methods: {'$.secrets.list': 'List the keys and change times.', '$.secrets.set': 'Set or delete a secret.'},
+    events: {'$.secrets.changed': {description: 'A secret changed.', data: obj({key: {type: 'string'}}, ['key'])}}},
+  '$.app': {types: ['app'], description: 'The APP\'s manifest, setup and HTTP address.',
+    doc: '`configure` replaces the manifest (`baseVersion` 0 for the first one) and restarts a running APP. The contract is the features of the manifest, including run-time `update` layers; `contract.changed` tells that `help` of the APP may answer differently.',
+    methods: {'$.app.get': 'Read the status and the manifest version.', '$.app.setup': 'Open a setup session.', '$.app.http.get': 'Read the public URL.',
+      '$.app.manifest.get': 'Read the manifest.', '$.app.configure': 'Replace the manifest.'},
+    events: {'$.app.manifest.changed': {description: 'The manifest changed.', data: obj({version: version}, ['version'])},
+      '$.app.contract.changed': {description: 'The contract (features) changed.', data: none}}},
+  '$.lease': {types: ['lease'], description: 'A lease: rights of an APP or USER lent to others.',
+    doc: 'The lessor and the holders reach the lease from their own connections. Holders also receive `pappai.lease.*` events without a subscription.',
+    methods: {'$.lease.get': 'Read the lease.', '$.lease.set': 'Change exec, delegate or expiry.', '$.lease.holders.add': 'Add a holder.'},
+    events: {'$.lease.changed': {description: 'The lease changed.', data: none}}},
+  '$.accounts': {types: ['workspace'], description: 'Accounts of people, outside the tree.',
+    doc: 'Only USERs (by their permits) and owners call these. Changing an email or the owner flag needs an owner.',
+    methods: {'$.accounts.list': 'List accounts.', '$.accounts.get': 'Read an account.', '$.accounts.create': 'Create an account.',
+      '$.accounts.delete': 'Delete an account.', '$.accounts.revoke': 'Revoke an account\'s keys and sessions.', '$.accounts.setEmail': 'Change an account\'s email.',
+      '$.accounts.link': 'Email the account an enroll link.', '$.accounts.setOwner': 'Grant or remove owner rights.'},
+    events: {'$.accounts.changed': {description: 'An account changed.', data: obj({account: id}, ['account'])}}},
+};
+
+export type CatalogEntry = {type: 'method' | 'event' | 'document'; version?: string; description?: string; doc?: string; readOnly?: boolean;
+  streams?: object; schema?: Record<string, object>};
+
+// The system part of a node's catalog: the interfaces of its type (of NODE/+ when virtual), their methods and events.
+export function systemCatalog(type: NodeType, virtual: boolean): Map<string, CatalogEntry> {
+  const out = new Map<string, CatalogEntry>();
+  for (const [name, i] of Object.entries(INTERFACES)) {
+    if (!!i.plus !== virtual || !i.types.includes(type)) continue;
+    out.set(name, {type: 'document', version: SYSTEM_VERSION, description: i.description, doc: i.doc});
+    for (const [m, description] of Object.entries(i.methods)) {
+      const spec = SYSTEM_METHODS[m];
+      if (spec.types.includes(type)) out.set(m, {type: 'method', version: SYSTEM_VERSION, description, readOnly: spec.readOnly, schema: {input: spec.describe ?? spec.schema}});
+    }
+    for (const [e, {description, data}] of Object.entries(i.events)) out.set(e, {type: 'event', version: SYSTEM_VERSION, description, schema: {data}});
+  }
+  return out;
+}
+
 const isLease = (conn: Connection, node: string) => conn.ctx.tree.get(node)?.type === 'lease';
 
 function requireApps(conn: Connection) {
@@ -365,13 +458,17 @@ function validateInput(method: string, input: unknown) {
   }
 }
 
-export function callSystem(conn: Connection, node: string, method: string, input: unknown): unknown {
+export const versionMismatch = (name: string, wanted: string, actual: string) =>
+  new PappaiError('pappai.version_mismatch', `${name} has version ${actual}, not ${wanted}`, {version: actual});
+
+export function callSystem(conn: Connection, node: string, method: string, input: unknown, version?: string): unknown {
   const spec = SYSTEM_METHODS[method];
   const virtual = node.endsWith('/+');
   const base = virtual ? node.slice(0, -2) : node;
   const target = conn.ctx.tree.get(base);
   if (!target) throw new PappaiError('pappai.not_found', `No node ${node}`);
   if (!spec || !!spec.plus !== virtual || !spec.types.includes(target.type)) throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
+  if (version !== undefined && version !== SYSTEM_VERSION) throw versionMismatch(method, version, SYSTEM_VERSION);
   validateInput(method, input);
   // A connection through a lease reads leases but never changes one, whatever the lessor's permits say.
   if (conn.identity.lease && target.type === 'lease' && !spec.readOnly) throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node} through a lease`);

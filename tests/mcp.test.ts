@@ -34,7 +34,7 @@ test('initialize, tool list with annotations, me, discover, help, call and error
   for (const name of ['pappai_discover', 'pappai_help', 'pappai_subscribe']) assert.equal(byName[name].annotations.readOnlyHint, true, name);
   assert.deepEqual((await s.tool('pappai_me')).value, {id: '~', type: 'workspace', name: 'Workspace'});
   assert.ok((await s.tool('pappai_discover')).value.nodes.some((n: any) => n.id === '~'));
-  assert.ok((await s.tool('pappai_help', {node: '~'})).value.methods['$.node.get']);
+  assert.ok((await s.tool('pappai_help', {node: '~', features: '$.node.*'})).value['$.node.get']);
   assert.equal((await s.tool('pappai_call', {node: '~', method: '$.node.get'})).value.id, '~');
   const err = await s.tool('pappai_call', {node: 'nope', method: '$.node.get'});
   assert.equal(err.isError, true);

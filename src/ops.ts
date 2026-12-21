@@ -10,11 +10,11 @@ import { acceptsMembership, authorize, levelOf } from './authorize.ts';
 import { isAbsolutePath } from './files-format.ts';
 import { computeEnv } from './env.ts';
 import { accessOf, computeKeys } from './keys.ts';
-import type { Action } from './rules.ts';
+import { matchesName, validPattern, type Action, type NameSelector } from './rules.ts';
 import { FILE_OPS, fileOperation } from './files-api.ts';
 import { attachBatch, cancelBatch, planBatch, startBatch } from './files-batch.ts';
 import { launch, type Forward } from './process.ts';
-import { callSystem, isReadOnly, SYSTEM_METHODS } from './system.ts';
+import { callSystem, isReadOnly, systemCatalog, versionMismatch, type CatalogEntry } from './system.ts';
 import { ACCOUNT_OPS } from './account-ops.ts';
 import { contractOf, validateManifest } from './manifest.ts';
 import { listSecrets, setSecret } from './secrets.ts';
@@ -69,20 +69,52 @@ const discover: Op = (params, conn) => {
   return {nodes};
 };
 
+// help: the node's catalog keyed by feature name, mixing system interfaces ($.… documents with their methods and
+// events) and the APP contract. Without `features` only entries without a listed ancestor (the compact index); a
+// hidden or missing node answers {} like an empty selection, so help is not an existence oracle.
+const HELP_PARAMS = new Set(['node', 'features', 'schema', 'doc', 'description']);
+const validFeatures = (f: unknown) => f === true || (typeof f === 'string' && validPattern(f)) ||
+  (Array.isArray(f) && f.every(t => t === true || (typeof t === 'string' && validPattern(t.startsWith('!') ? t.slice(1) : t))));
 const help: Op = (params, conn) => {
-  const {node} = object(params);
-  if (typeof node !== 'string') throw new PappaiError('pappai.invalid_input', 'help requires a node');
+  const p = object(params);
+  for (const k of Object.keys(p)) if (!HELP_PARAMS.has(k)) throw new PappaiError('pappai.invalid_input', `Unknown help parameter: ${k}`, {path: `/${k}`});
+  const {node, features, schema = false, doc = false, description = true} = p;
+  if (typeof node !== 'string') throw new PappaiError('pappai.invalid_input', 'help requires a node', {path: '/node'});
+  if (features !== undefined && !validFeatures(features)) throw new PappaiError('pappai.invalid_input', 'features is true, a name pattern or a list of them', {path: '/features'});
+  for (const [k, v] of Object.entries({schema, doc, description})) if (typeof v !== 'boolean') throw new PappaiError('pappai.invalid_input', `${k} must be a boolean`, {path: `/${k}`});
   const virtual = node.endsWith('/+');
   const base = conn.ctx.tree.get(virtual ? node.slice(0, -2) : node);
-  const denied = () => new PappaiError('pappai.permission_denied', `Not allowed to describe ${node}`);
-  if (!base) throw denied();
-  if (!isOwnerAction(conn) && authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'help', node}, {isReadOnly}) !== 'allowed') throw denied();
-  const methods: Record<string, {readOnly: boolean; schema: object}> = {};
-  for (const [name, m] of Object.entries(SYSTEM_METHODS)) {
-    if (!!m.plus === virtual && m.types.includes(base.type)) methods[name] = {readOnly: m.readOnly, schema: m.describe ?? m.schema};
+  if (!base) return {};
+  if (!isOwnerAction(conn) && authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'help', node}, {isReadOnly}) !== 'allowed') return {};
+  const entries = systemCatalog(base.type, virtual);
+  if (!virtual && base.type === 'app') for (const [name, f] of Object.entries(conn.ctx.tree.app(base.id).contract)) entries.set(name, f as CatalogEntry);
+  // provides: descendants of a listed entry by type; an entry with a listed ancestor is nested.
+  const provides = new Map<string, Record<string, number>>();
+  const nested = new Set<string>();
+  for (const [name, entry] of entries) {
+    for (let parent = name; parent.includes('.');) {
+      parent = parent.slice(0, parent.lastIndexOf('.'));
+      if (!entries.has(parent)) continue;
+      nested.add(name);
+      const counts = provides.get(parent) ?? {};
+      counts[entry.type + 's'] = (counts[entry.type + 's'] ?? 0) + 1;
+      provides.set(parent, counts);
+    }
   }
-  const features = virtual || base.type !== 'app' ? {} : conn.ctx.tree.app(base.id).contract;
-  return {node: {id: node, type: base.type, name: base.name}, methods, features};
+  const result: Record<string, object> = Object.create(null);
+  for (const [name, e] of entries) {
+    if (features === undefined ? nested.has(name) : !matchesName(features as NameSelector, name)) continue;
+    result[name] = {
+      type: e.type, version: e.version ?? '1',
+      ...(description && e.description !== undefined ? {description: e.description} : {}),
+      ...(e.type === 'method' && e.readOnly ? {readOnly: true} : {}),
+      ...(e.type === 'method' && e.streams ? {streams: e.streams} : {}),
+      ...(provides.has(name) ? {provides: provides.get(name)} : {}),
+      ...(schema && e.type !== 'document' && e.schema ? {schema: e.schema} : {}),
+      ...(doc && e.doc !== undefined ? {doc: e.doc} : {}),
+    };
+  }
+  return result;
 };
 
 const ACTION_TYPES = new Set(['call', 'event', 'discover', 'help', 'checkPermissions', 'membership', 'lease', 'network', 'http', 'read', 'write']);
@@ -137,15 +169,18 @@ const as: Op = (params, conn) => {
 };
 
 const call: Op = async (params, conn) => {
-  const {node, method, input, streamKey, streams = [], lease: lend, terminal: wanted} = object(params);
+  const {node, method, input, streamKey, streams = [], lease: lend, terminal: wanted, version} = object(params);
   if (typeof node !== 'string' || typeof method !== 'string') throw new PappaiError('pappai.invalid_input', 'call requires string node and method');
-  if (method.startsWith('$.')) return callSystem(conn, node, method, input ?? {});
+  if (version !== undefined && typeof version !== 'string') throw new PappaiError('pappai.invalid_input', 'version is a string', {path: '/version'});
+  if (method.startsWith('$.')) return callSystem(conn, node, method, input ?? {}, version);
   const data = input ?? {};
   // Permissions first, so that a caller without them learns nothing about the node (whether it exists, its type).
   if (authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method, data}, {owner: conn.identity.owner, isReadOnly}) !== 'allowed')
     throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
   const target = conn.ctx.tree.get(node);
   if (!target || target.type !== 'app' || !conn.ctx.apps) throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
+  const feature = conn.ctx.tree.snapshot().nodes.get(node)?.contract[method];
+  if (version !== undefined && feature?.type === 'method' && (feature.version ?? '1') !== version) throw versionMismatch(method, version, String(feature.version ?? '1'));
   if (!Array.isArray(streams) || !streams.every(c => c === 'stdin' || c === 'stdout' || c === 'terminal')) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and terminal');
   const size = wanted === undefined ? undefined : terminalSize(wanted);
   if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');
@@ -305,8 +340,9 @@ const cancel: Op = (params, conn) => {
 
 // publish: an application event of the connection's identity, checked against its contract.
 const publish: Op = (params, conn) => {
-  const {event, data = {}, to} = object(params);
+  const {event, data = {}, to, version} = object(params);
   if (typeof event !== 'string') throw new PappaiError('pappai.invalid_input', 'publish requires an event name');
+  if (version !== undefined && typeof version !== 'string') throw new PappaiError('pappai.invalid_input', 'version is a string', {path: '/version'});
   // Through a lease the event is the lessor's, when the lease's own rules allow that event.
   const lease = conn.identity.lease;
   const snap = conn.ctx.tree.snapshot();
@@ -314,8 +350,9 @@ const publish: Op = (params, conn) => {
   if (lease && levelOf(snap, lease.id, {type: 'event', node: source, event}, {isReadOnly}) !== 'allowed')
     throw new PappaiError('pappai.permission_denied', `The lease does not allow publishing ${event}`);
   const contract = snap.nodes.get(source)?.contract ?? {};
-  const feature = contract[event] as {type?: string; schema?: {data?: object}} | undefined;
+  const feature = contract[event] as {type?: string; version?: string; schema?: {data?: object}} | undefined;
   if (!feature || feature.type !== 'event') throw new PappaiError('pappai.invalid_input', `${event} is not an event in the contract`);
+  if (version !== undefined && (feature.version ?? '1') !== version) throw versionMismatch(event, version, feature.version ?? '1');
   if (feature.schema?.data) {
     const fn = validatorFor(feature.schema.data);
     if (!fn(data)) throw new PappaiError('pappai.invalid_input', `The event data does not match the schema: ${fn.errors![0].message}`);

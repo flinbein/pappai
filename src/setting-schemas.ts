@@ -48,7 +48,8 @@ const featureSchema = {
   type: 'object',
   required: ['type', 'description'],
   properties: {
-    type: {enum: ['method', 'event']}, handler: {type: 'string'}, description: {type: 'string'}, version: {type: 'string'}, readOnly: bool,
+    type: {enum: ['method', 'event', 'document']}, handler: {type: 'string'}, description: {type: 'string'}, doc: {type: 'string', description: 'Markdown shown by help with doc: true'},
+    version: {type: 'string'}, readOnly: bool,
     schema: {type: 'object', properties: {input: {}, result: {}, data: {}}, additionalProperties: false},
     streams: {type: 'object', properties: {stdin: {enum: ['optional', 'required']}, stdout: {enum: ['optional', 'required']},
       terminal: {enum: ['optional', 'required']}}, additionalProperties: false},

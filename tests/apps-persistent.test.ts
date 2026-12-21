@@ -84,8 +84,12 @@ test('update changes the contract until restart', {skip: !linux}, async (t) => {
   t.after(() => w.stopAll());
   const id = await w.app({handlers: {main: sh(`pappai update '{"features": {"x.extra": {"type": "method", "handler": "main", "description": "Added at run time."}}}'`)}, features: {'x.go': method('main')}});
   await w.owner.call(id, 'x.go');
-  assert.ok('x.extra' in (await w.owner.req('help', {node: id})).result.features);
+  assert.ok('x.extra' in (await w.owner.req('help', {node: id, features: true})).result);
+  const seen = w.owner.out.length;
+  await w.owner.req('subscriptions.add', {subscriptions: [{id: 'c', node: id, events: '$.app.contract.changed'}]});
   await w.owner.call(id, '$.lifecycle.stop');
+  // Dropping the run-time layer changes the contract, and watchers learn it.
+  assert.ok(w.owner.out.slice(seen).some(m => m.method === '$.event' && m.params.name === '$.app.contract.changed'));
   await w.owner.call(id, '$.lifecycle.start');
-  assert.ok(!('x.extra' in (await w.owner.req('help', {node: id})).result.features));
+  assert.ok(!('x.extra' in (await w.owner.req('help', {node: id, features: true})).result));
 });

@@ -38,7 +38,20 @@ pappai call 'TEAM_ID/+' '$.new.user' '{"name": "Ann", "account": "ACCOUNT_ID"}'
 
 `discover({node?, description?, home?})` lists the nodes the caller may discover under `node` (default `~`), with their ancestors so the result is a tree: `{nodes: [{id, parentId, type, name, icon, description?, home?}]}`. `home: true` adds each node's computed `HOME`. A root the caller cannot see answers `pappai.not_found`, as for a missing node.
 
-`help({node})` returns `{node, methods, features}`: the system methods that apply to the node's type with their JSON Schemas and `readOnly` marks, and, for an APP, the features of its contract. `help` of `NODE/+` lists the `$.new.*` methods. It needs the `discover` permit on the node.
+### Browse a node's contract
+
+`help({node, features?, schema?, doc?, description?})` returns the node's catalog: an object keyed by feature name that mixes documents, methods and events, system and application. Each entry has `type` (`method`, `event` or `document`), `version` (a string, `"1"` when the APP does not set one) and `description`. A method also has `readOnly: true` when it promises not to change anything and `streams` when it takes streams. An entry with listed descendants has `provides`, counting them by type (`methods`, `events`, `documents`; zero counts are omitted). Names are dotted, and any entry may have children.
+
+Without `features` only entries with no listed ancestor are shown: a compact index. Drill down with `features`: an exact name, `x.*` for one level below `x`, `x.**` for every level below, `true` for everything, or a list combining them (a `!` prefix excludes). `schema: true` adds `schema` (`{input, result}` for methods, `{data}` for events), `doc: true` adds the markdown `doc`, and `description: false` drops descriptions. For example, `{"node": "APP_ID"}` answers with entries such as:
+
+```json
+{"$.node": {"type": "document", "version": "1", "description": "The node itself: …", "provides": {"methods": 5, "events": 3}},
+ "deploy": {"type": "document", "version": "2", "description": "Deployments.", "provides": {"methods": 2, "events": 1}}}
+```
+
+and `{"node": "APP_ID", "features": ["deploy", "deploy.*"], "schema": true, "doc": true}` returns the `deploy` manual with its methods, their schemas and its event.
+
+System interfaces appear as documents named after them (`$.node`, `$.files`, `$.app`, …, `$.new` on `NODE/+`) with their methods and events below: every node type that supports an interface implements it the same way, at version `"1"`. Their `doc` explains each interface; the [protocol reference](protocol.md#system-interfaces) lists them. An APP adds the features of its current [contract](apps.md#features-and-documents); `$.app.contract.changed` tells that its catalog changed. `help` needs the `discover` permit on the node; a node the caller cannot see, a missing node and an empty selection all answer `{}`.
 
 ## Events
 

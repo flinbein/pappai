@@ -19,11 +19,11 @@ test('help publishes descriptive schemas for permission rules and the manifest',
   const app = ctx.tree.create('~', 'app', {name: 'a'}).id;
   const out: any[] = [];
   const conn = new Connection(ctx, {nodeId: '~', owner: true}, l => out.push(JSON.parse(l)), builtinOps);
-  conn.receive(Buffer.from(JSON.stringify({id: 1, method: 'help', params: {node: app}}) + '\n'));
+  conn.receive(Buffer.from(JSON.stringify({id: 1, method: 'help', params: {node: app, features: '$.**', schema: true}}) + '\n'));
   await new Promise(r => setImmediate(r));
-  const methods = out.find(m => m.id === 1).result.methods;
-  assert.deepEqual(methods['$.permissions.set'].schema.properties.permissions, permissionsSchema);
-  assert.deepEqual(methods['$.app.configure'].schema.properties.manifest, manifestSchema);
+  const methods = out.find(m => m.id === 1).result;
+  assert.deepEqual(methods['$.permissions.set'].schema.input.properties.permissions, permissionsSchema);
+  assert.deepEqual(methods['$.app.configure'].schema.input.properties.manifest, manifestSchema);
 });
 
 // Values the controller's own checks accept must match the published schemas, so forms never refuse a valid value.
@@ -40,7 +40,8 @@ const MANIFESTS = [
   {handlers: {main: {run: {command: '/bin/sh', args: ['-c', 'echo {{input.x}}'], env: {A: '{{secret.token}}'}, cwd: '/tmp', stdout: 'json',
     tempFiles: {'/tmp/cfg.json': {content: {$json: {a: 1}}}}}, persistent: false, concurrency: 2, queue: 4, timeoutMs: 5000, onFailure: 'error', inheritEnv: ['PATH']}},
    features: {run: {type: 'method', handler: 'main', description: 'Run.', version: '1', readOnly: true, timeoutMs: null,
-     schema: {input: {type: 'object'}, result: {type: 'object'}}}, done: {type: 'event', description: 'Done.', schema: {data: {type: 'object'}}}}},
+     schema: {input: {type: 'object'}, result: {type: 'object'}}}, done: {type: 'event', description: 'Done.', doc: 'When it is done.', schema: {data: {type: 'object'}}},
+     run2: {type: 'document', description: 'About running.', doc: '# Run', version: '2'}}},
   {handlers: {web: {run: {command: '/usr/bin/node', stdin: '{{input}}'}, persistent: true, autorun: true, http: true, inheritEnv: false,
     subscriptions: {s1: {node: '~/**', events: 'deploy.*'}}}},
    features: {tail: {type: 'method', handler: 'web', description: 'Tail.', streams: {stdin: 'optional', stdout: 'required'}}}},
