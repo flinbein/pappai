@@ -194,7 +194,7 @@ export const SYSTEM_METHODS: Record<string, Method> = {
       return {};
     }},
   // Emails the account's own address an enroll link (as the sign-in page does) and never returns the token, so nobody
-  // signs in on behalf of someone else. Shares the hourly limit of that address.
+  // signs in on behalf of someone else. Shares the limit of that address.
   '$.accounts.link': {readOnly: false, types: ['workspace'], schema: obj({account: id}, ['account']), access: accountsCaller,
     handler: (conn, _node, {account}) => requestLink(conn.ctx, requireAccount(conn.ctx, account).email)},
   '$.accounts.setOwner': {readOnly: false, types: ['workspace'], schema: obj({account: id, owner: {type: 'boolean'}}, ['account', 'owner']), access: ownersOnly,

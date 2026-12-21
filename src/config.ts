@@ -6,6 +6,7 @@ import { limitsSchema, type Limits } from './cgroups.ts';
 export type Config = {
   origin: string;
   listen: {host: string; port: number};
+  http?: {trustProxy?: boolean};
   paths: {data: string; sockets: string; tmp: string; web: string};
   smtp?: {host: string; port?: number; tls?: 'tls' | 'starttls'; user: string; password: string; from: string};
   limits?: Limits;
@@ -30,6 +31,9 @@ const schema = {
       type: 'object', additionalProperties: false, default: {},
       properties: {host: {type: 'string', minLength: 1, default: '0.0.0.0'}, port: {type: 'integer', minimum: 1, maximum: 65535, default: 8080}},
     },
+    // trustProxy: the controller is reached only through a reverse proxy that appends the client address to
+    // X-Forwarded-For; the last entry then keys the per-client quotas of the sign-in routes.
+    http: {type: 'object', additionalProperties: false, properties: {trustProxy: {type: 'boolean'}}},
     paths: {
       type: 'object', additionalProperties: false, default: {},
       properties: {

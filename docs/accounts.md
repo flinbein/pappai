@@ -6,9 +6,18 @@ An account is a person outside the tree: an ID, an email address, passkeys, sess
 
 There are no passwords and no self-registration, and only a passkey signs in. An emailed link lets a person create a passkey but never signs in by itself, so a new person, or one who lost every passkey, signs in in two steps:
 
-1. **Email me a link.** `POST /api/auth/link {email}` answers `{sent: true}` whether or not the address belongs to an account, and emails an account's address a link `ORIGIN/enroll?token=TOKEN`. The token is 32 random bytes (base64url); the controller stores only its SHA-256. A link lasts 10 minutes and works once; a newer link replaces it. An address gets at most five links an hour. The controller caps pending entries of these unauthenticated routes (10 000 link requests in the last hour, 10 000 open passkey challenges) and drops expired ones; while a cap is full, new links are silently not sent and passkey options answer `Too many sign-ins are in progress`. Without SMTP in the [configuration](deploy.md#configuration) the answer is `Email is not configured. Contact the operator`.
+1. **Email me a link.** `POST /api/auth/link {email}` answers `{sent: true}` whether or not the address belongs to an account, and emails an account's address a link `ORIGIN/enroll?token=TOKEN`. The token is 32 random bytes (base64url); the controller stores only its SHA-256. A link lasts 10 minutes and works once; a newer link replaces it. An address gets at most five links in ten minutes (see [limits](#limits)). Without SMTP in the [configuration](deploy.md#configuration) the answer is `Email is not configured. Contact the operator`.
 2. **Open the link and create a passkey.** The panel's enroll page calls `POST /api/auth/enroll/options {token}`, which checks the link without using it and returns `{challengeId, options, email}` (WebAuthn registration options for the link's account), then `POST /api/auth/enroll/verify {token, challengeId, response, name?}`, which stores the passkey and uses the link up. It answers `{}` and opens no session. A failed registration leaves the link usable; an expired, used or unknown link answers 401 `This link has expired or was already used`.
 3. **Sign in with the passkey.** The enroll page sends the person to the sign-in page: `POST /api/auth/passkey/options`, then `POST /api/auth/passkey/login {challengeId, response}` opens a session.
+
+### Limits
+
+The sign-in routes need no session, so the controller bounds what they store:
+
+- **Links.** An address gets at most five links in any ten minutes; further requests answer `{sent: true}` and send nothing. A refused request is not counted, so it never extends the wait, and someone who asks for links to another person's address only puts fresh valid links in that inbox. All link requests together are capped at 10 000 in ten minutes.
+- **Sign-in challenges** (`POST /api/auth/passkey/options`) expire after two minutes. At most 10 000 are open at once; while that is full, sign-in answers 503 `Too many sign-ins are in progress. Try again in a few minutes`.
+- **Per client address**, only with `http.trustProxy` in the [configuration](deploy.md#configuration): 30 open sign-in challenges (then 503 `Too many sign-ins from your address. Try again in a few minutes`) and 20 link requests in ten minutes (then `{sent: true}` without a mail). Without `trustProxy` the controller cannot tell clients apart behind a proxy and applies only the global caps.
+- **Signed-in confirmations** (elevation, passkey confirmation, passkey registration, also from an enroll link) have their own quota per account: at most 10 open challenges, a new one replacing the oldest. Anonymous traffic never blocks them.
 
 **Recovery** is the same link: it adds a passkey to the account, and the old passkeys stay until the person removes them.
 
@@ -59,7 +68,7 @@ Nobody can delete their own account.
 `$.accounts.list({email?})` (accounts whose address contains `email`, case-insensitive), `get({account})`, `create({email, owner?})`, `link({account})`, `delete({account})`, `revoke({account})`, `setEmail({account, email})` and `setOwner({account, owner})` are methods of `~`. Only a USER, under its permits, or an owner connection (the administrator socket or an elevated owner) may call them; an APP, a LEASE or a TEAM is refused whatever its permits say.
 
 - `create` sends no email; the person asks for a link on the sign-in page. Only owners create owner accounts.
-- `link` emails the account's address an enroll link, as the sign-in page does, and answers `{sent: true}`; it never returns the token. It shares the hourly limit of the address.
+- `link` emails the account's address an enroll link, as the sign-in page does, and answers `{sent: true}`; it never returns the token. It shares the limit of the address (five links in ten minutes).
 - `revoke` removes every passkey and session of the account and cancels its pending links and passkey registrations.
 - `delete` removes the account; its USER nodes stay, in `error` with the reason `account deleted`, and what acts as them ends as for a stop.
 - `setEmail` and `setOwner` are for owners only. `setEmail` cancels links sent before the change and tells the old address about the change. An owner account is deleted or revoked only by an owner, and the last owner can be neither removed nor deleted.

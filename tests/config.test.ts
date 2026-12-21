@@ -52,6 +52,13 @@ test('apps.host is a host template with {id} in its first label', () => {
   }
 });
 
+test('http.trustProxy is a boolean, off by default', () => {
+  assert.equal(loadConfig(write({origin: 'https://x.example'})).config.http?.trustProxy ?? false, false);
+  assert.equal(loadConfig(write({origin: 'https://x.example', http: {trustProxy: true}})).config.http!.trustProxy, true);
+  assert.throws(() => loadConfig(write({origin: 'https://x.example', http: {trustProxy: 'yes'}})), /\/http\/trustProxy/);
+  assert.throws(() => loadConfig(write({origin: 'https://x.example', http: {proxy: true}})), /\/http\/proxy/);
+});
+
 test('apps.host must not match the panel host', () => {
   const load = (origin: string, h: string) => loadConfig(write({origin, apps: {host: h}})).config.apps!.host;
   assert.throws(() => load('https://pappai.example.eu', '{id}.example.eu'), /\/apps\/host matches the panel host/);

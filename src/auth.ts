@@ -13,9 +13,17 @@ import { userStopped } from './users.ts';
 
 const MINUTE = 60_000;
 export const LINK_TTL = 10 * MINUTE;
-const LINK_REQUESTS_PER_HOUR = 5;
-// Unauthenticated routes store pending entries; these caps bound the tables whatever the traffic (no per-IP limits:
-// behind a proxy the address is unreliable).
+// Quotas (docs/accounts.md, "Limits"). Link requests count over a ten-minute window: an address gets five links, a
+// client address (only with http.trustProxy) twenty; refused requests are not recorded, so they never extend the wait.
+export const LINK_WINDOW = 10 * MINUTE;
+const LINKS_PER_ADDRESS = 5;
+const LINKS_PER_CLIENT = 20;
+// Anonymous sign-in challenges: 30 pending per client address with http.trustProxy. Signed-in purposes (elevate,
+// confirm, register) are counted per account, at most 10 pending, a new one replacing the oldest, so anonymous traffic
+// never blocks them.
+const LOGIN_CHALLENGES_PER_CLIENT = 30;
+const CHALLENGES_PER_ACCOUNT = 10;
+// Global caps bound the tables whatever the traffic: all link requests in the window, all anonymous challenges.
 export const MAX_PENDING_LINK_REQUESTS = 10_000;
 export const MAX_PENDING_CHALLENGES = 10_000;
 
@@ -24,30 +32,32 @@ export const sha256 = (value: string) => createHash('sha256').update(value).dige
 export type LinkPurpose = 'enroll' | 'email';
 const usedLink = () => new PappaiError('pappai.permission_denied', 'This link has expired or was already used');
 
-// Drops what has outlived its use: link requests older than an hour, expired links and challenges.
+// Drops what has outlived its use: link requests outside the window, expired links and challenges.
 export function pruneAuth(ctx: Context, now = Date.now()): void {
-  ctx.db.prepare('DELETE FROM link_requests WHERE at < ?').run(now - 60 * MINUTE);
+  ctx.db.prepare('DELETE FROM link_requests WHERE at < ?').run(now - LINK_WINDOW);
   ctx.db.prepare('DELETE FROM email_links WHERE expires < ?').run(now);
   ctx.db.prepare('DELETE FROM challenges WHERE expires < ?').run(now);
 }
 
 // Emails a one-time link: for `enroll`, to the account that uses the address; for `email`, to the new address of
-// opts.account. The answer never tells whether an account exists. At most five links an hour per address; a newer link
-// of the same account and purpose replaces older ones. An email change to an address another account uses sends that
+// opts.account. The answer never tells whether an account exists. At most five links in ten minutes per address and
+// twenty per client address (opts.client, known only behind a trusted proxy); a newer link of the same account and
+// purpose replaces older ones. An email change to an address another account uses sends that
 // address a notice instead of a link. The token is 32 random bytes; only its SHA-256 is stored.
-export async function requestLink(ctx: Context, address: unknown, opts: {purpose?: LinkPurpose; account?: string} = {}): Promise<{sent: true}> {
+export async function requestLink(ctx: Context, address: unknown, opts: {purpose?: LinkPurpose; account?: string; client?: string | null} = {}): Promise<{sent: true}> {
   const send = requireMailer(ctx);
   const email = normalizeEmail(address);
   const purpose = opts.purpose ?? 'enroll';
   const now = Date.now();
   pruneAuth(ctx, now);
   if ((ctx.db.prepare('SELECT COUNT(*) AS n FROM link_requests').get() as {n: number}).n >= MAX_PENDING_LINK_REQUESTS) {
-    console.warn('[pappai] too many link requests in the last hour; ignoring new ones');
+    console.warn('[pappai] too many link requests in the last ten minutes; ignoring new ones');
     return {sent: true};
   }
-  const recent = (ctx.db.prepare('SELECT COUNT(*) AS n FROM link_requests WHERE email = ?').get(email) as {n: number}).n;
-  ctx.db.prepare('INSERT INTO link_requests (email, at) VALUES (?, ?)').run(email, now);
-  if (recent >= LINK_REQUESTS_PER_HOUR) return {sent: true};
+  const client = opts.client ?? null;
+  if (client && (ctx.db.prepare('SELECT COUNT(*) AS n FROM link_requests WHERE client = ?').get(client) as {n: number}).n >= LINKS_PER_CLIENT) return {sent: true};
+  if ((ctx.db.prepare('SELECT COUNT(*) AS n FROM link_requests WHERE email = ?').get(email) as {n: number}).n >= LINKS_PER_ADDRESS) return {sent: true};
+  ctx.db.prepare('INSERT INTO link_requests (email, at, client) VALUES (?, ?, ?)').run(email, now, client);
   // Sent in the background: waiting for SMTP would tell a known address from an unknown one.
   const mail = (subject: string, text: string) => { send({to: email, subject, text}).catch(e => console.error('[pappai] cannot send a link:', e?.message ?? e)); };
   if (purpose === 'email') {
@@ -109,6 +119,7 @@ export const SESSION_TTL = 30 * DAY;
 export const SESSION_IDLE = 7 * DAY;
 export const ELEVATION_IDLE = 15 * MINUTE;
 const CHALLENGE_TTL = 5 * MINUTE;
+const LOGIN_CHALLENGE_TTL = 2 * MINUTE;
 export const unauthorized = () => new PappaiError('pappai.permission_denied', 'Invalid passkey or session');
 
 const site = (ctx: Context) => {
@@ -117,13 +128,21 @@ const site = (ctx: Context) => {
 };
 const token = () => randomBytes(32).toString('base64url');
 
-function saveChallenge(ctx: Context, challenge: string, purpose: string, account: string | null): string {
+function saveChallenge(ctx: Context, challenge: string, purpose: string, account: string | null, client: string | null = null): string {
   const id = randomUUID();
   pruneAuth(ctx);
-  // Anyone may ask for passkey options; a full table refuses new sign-ins for a while instead of growing.
-  if ((ctx.db.prepare('SELECT COUNT(*) AS n FROM challenges').get() as {n: number}).n >= MAX_PENDING_CHALLENGES)
-    throw new PappaiError('pappai.failed', 'Too many sign-ins are in progress. Try again in a few minutes');
-  ctx.db.prepare('INSERT INTO challenges (id, challenge, purpose, account_id, expires) VALUES (?, ?, ?, ?, ?)').run(id, challenge, purpose, account, Date.now() + CHALLENGE_TTL);
+  if (account) {
+    // An account's own quota: the newest challenges stay, the oldest beyond the quota are dropped.
+    ctx.db.prepare('DELETE FROM challenges WHERE id IN (SELECT id FROM challenges WHERE account_id = ? ORDER BY rowid DESC LIMIT -1 OFFSET ?)').run(account, CHALLENGES_PER_ACCOUNT - 1);
+  } else {
+    // Anyone may ask for sign-in options; a full quota refuses new sign-ins for a while instead of growing.
+    if (client && (ctx.db.prepare('SELECT COUNT(*) AS n FROM challenges WHERE account_id IS NULL AND client = ?').get(client) as {n: number}).n >= LOGIN_CHALLENGES_PER_CLIENT)
+      throw new PappaiError('pappai.failed', 'Too many sign-ins from your address. Try again in a few minutes');
+    if ((ctx.db.prepare('SELECT COUNT(*) AS n FROM challenges WHERE account_id IS NULL').get() as {n: number}).n >= MAX_PENDING_CHALLENGES)
+      throw new PappaiError('pappai.failed', 'Too many sign-ins are in progress. Try again in a few minutes');
+  }
+  const ttl = purpose === 'login' ? LOGIN_CHALLENGE_TTL : CHALLENGE_TTL;
+  ctx.db.prepare('INSERT INTO challenges (id, challenge, purpose, account_id, expires, client) VALUES (?, ?, ?, ?, ?, ?)').run(id, challenge, purpose, account, Date.now() + ttl, client);
   return id;
 }
 
@@ -165,10 +184,11 @@ export async function registerPasskey(ctx: Context, challengeId: unknown, respon
   return account;
 }
 
-export async function authenticationOptions(ctx: Context, purpose: 'login' | 'elevate' | 'confirm' = 'login', account: string | null = null) {
+// client: the client address of an anonymous sign-in (known only behind a trusted proxy).
+export async function authenticationOptions(ctx: Context, purpose: 'login' | 'elevate' | 'confirm' = 'login', account: string | null = null, client: string | null = null) {
   const options = await generateAuthenticationOptions({rpID: site(ctx).rpID, userVerification: 'required',
     ...(account ? {allowCredentials: (ctx.db.prepare('SELECT id FROM passkeys WHERE account_id = ?').all(account) as {id: string}[]).map(r => ({id: r.id}))} : {})});
-  return {challengeId: saveChallenge(ctx, options.challenge, purpose, account), options};
+  return {challengeId: saveChallenge(ctx, options.challenge, purpose, account, client), options};
 }
 
 // Verifies a passkey assertion and returns its account; the signature counter must move forward.
