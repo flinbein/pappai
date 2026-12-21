@@ -40,7 +40,7 @@ An event arrives as the notification `{"method": "$.event", "params": {name, fro
 
 ## System interfaces
 
-System methods are called with `call` on a node; their names start with `$.`. An interface is the same on every node type that supports it. `get`, `state` and `list` are read-only. `help({node})` returns each method's input schema.
+System methods are called with `call` on a node; their names start with `$.`. An interface is the same on every node type that supports it. `get`, `state` and `list` are read-only. `help({node})` returns each method's input schema. For `$.permissions.set` and `$.app.configure` it describes the permission rules and the manifest in full (`src/setting-schemas.ts`) so clients can build forms; the controller still checks values with its own rules, which also cover what a schema cannot say.
 
 | Interface | Nodes | Methods | Event |
 |---|---|---|---|

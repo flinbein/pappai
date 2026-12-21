@@ -79,7 +79,7 @@ const help: Op = (params, conn) => {
   if (!isOwnerAction(conn) && authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'help', node}, {isReadOnly}) !== 'allowed') throw denied();
   const methods: Record<string, {readOnly: boolean; schema: object}> = {};
   for (const [name, m] of Object.entries(SYSTEM_METHODS)) {
-    if (!!m.plus === virtual && m.types.includes(base.type)) methods[name] = {readOnly: m.readOnly, schema: m.schema};
+    if (!!m.plus === virtual && m.types.includes(base.type)) methods[name] = {readOnly: m.readOnly, schema: m.describe ?? m.schema};
   }
   const features = virtual || base.type !== 'app' ? {} : conn.ctx.tree.app(base.id).contract;
   return {node: {id: node, type: base.type, name: base.name}, methods, features};

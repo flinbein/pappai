@@ -2,6 +2,7 @@
 import { Ajv, type ValidateFunction } from 'ajv';
 import { activeMemberships, authorize } from './authorize.ts';
 import { appUrl, httpAllowed } from './app-host.ts';
+import { manifestSchema, permissionsSchema } from './setting-schemas.ts';
 import type { Connection } from './connection.ts';
 import type { NodeType } from './db.ts';
 import { atField, PappaiError } from './protocol.ts';
@@ -20,7 +21,8 @@ import type { Snapshot } from './tree.ts';
 type Handler = (conn: Connection, node: string, input: any) => unknown;
 // access decides before the permits: 'allow' and 'deny' are final, undefined falls back to the permits.
 type Access = (conn: Connection, node: string, input: any) => 'allow' | 'deny' | undefined;
-type Method = {readOnly: boolean; types: NodeType[]; plus?: boolean; schema: object; handler: Handler; access?: Access};
+// describe: a richer schema for help only (forms); the handler and schema still decide what is valid.
+type Method = {readOnly: boolean; types: NodeType[]; plus?: boolean; schema: object; describe?: object; handler: Handler; access?: Access};
 
 const ajv = new Ajv({strict: true, allErrors: false});
 const id = {type: 'string', minLength: 1};
@@ -230,6 +232,7 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     }},
   '$.permissions.get': {readOnly: true, types: [...SETTABLE, 'lease'], schema: obj(), access: byParties('lessor'), handler: (conn, node) => conn.ctx.tree.permissions(node)},
   '$.permissions.set': {readOnly: false, types: [...SETTABLE, 'lease'], access: byParties('lessor'), schema: obj({permissions: {}, baseVersion: version}, ['permissions']),
+    describe: obj({permissions: permissionsSchema, baseVersion: version}, ['permissions']),
     handler: (conn, node, {permissions, baseVersion}) => change(conn, [node], () => {
       const v = conn.ctx.tree.setPermissions(node, atField('permissions', () => validateRules(permissions)), baseVersion);
       conn.ctx.bus.emit(node, '$.permissions.changed', {});
@@ -275,6 +278,7 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.app.manifest.get': {readOnly: true, types: ['app'], schema: obj(),
     handler: (conn, node) => { const a = conn.ctx.tree.app(node); return {manifest: a.manifest, version: a.version}; }},
   '$.app.configure': {readOnly: false, types: ['app'], schema: obj({manifest: {}, baseVersion: {type: 'integer', minimum: 0}}, ['manifest']),
+    describe: obj({manifest: manifestSchema, baseVersion: {type: 'integer', minimum: 0}}, ['manifest']),
     handler: (conn, node, {manifest, baseVersion}) => {
       const m = validateManifest(manifest);
       const before = conn.ctx.tree.app(node).status;
