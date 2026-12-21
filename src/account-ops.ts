@@ -53,6 +53,21 @@ export async function confirmEmail(ctx: Context, token: unknown): Promise<{}> {
   return {};
 }
 
+// A fresh passkey confirmation for a change a stolen session must not make alone (adding or deleting a passkey,
+// changing the email). Without challengeId the answer is {confirm: 'passkey', challengeId, options}: the caller repeats
+// the call with {challengeId, response}. Returns null once confirmed. An account without passkeys cannot confirm: an
+// enroll link goes to its current address and the answer is {confirm: 'email'}.
+async function confirmation(conn: Connection, account: string, p: Record<string, any>): Promise<object | null> {
+  const ctx = conn.ctx;
+  if (!ctx.db.prepare('SELECT 1 FROM passkeys WHERE account_id = ?').get(account)) {
+    await requestLink(ctx, requireAccount(ctx, account).email);
+    return {confirm: 'email'};
+  }
+  if (p.challengeId === undefined) return {confirm: 'passkey', ...await authenticationOptions(ctx, 'confirm', account)};
+  if (await verifyPasskey(ctx, p.challengeId, p.response, 'confirm') !== account) throw unauthorized();
+  return null;
+}
+
 const notFound = () => new PappaiError('pappai.not_found', 'No such item of your account');
 // Sessions are shown by a prefix of their stored hash, never by the cookie value.
 const sessionId = (hash: string) => hash.slice(0, 16);
@@ -67,8 +82,16 @@ export const ACCOUNT_OPS: [string, Op][] = [
     if (!conn.ctx.db.prepare('UPDATE passkeys SET name = ? WHERE id = ? AND account_id = ?').run(name.trim(), String(id), accountOf(conn)).changes) throw notFound();
     return {};
   }],
-  ['account.passkeys.delete', (p, conn) => {
-    if (!conn.ctx.db.prepare('DELETE FROM passkeys WHERE id = ? AND account_id = ?').run(String(object(p).id), accountOf(conn)).changes) throw notFound();
+  // Deleting a passkey needs a fresh confirmation (any passkey of the account, the one being deleted included): a stolen
+  // session must not remove the owner's keys.
+  ['account.passkeys.delete', async (p, conn) => {
+    const account = accountOf(conn);
+    const params = object(p);
+    const id = String(params.id);
+    if (!conn.ctx.db.prepare('SELECT 1 FROM passkeys WHERE id = ? AND account_id = ?').get(id, account)) throw notFound();
+    const ask = await confirmation(conn, account, params);
+    if (ask) return ask;
+    if (!conn.ctx.db.prepare('DELETE FROM passkeys WHERE id = ? AND account_id = ?').run(id, account).changes) throw notFound();
     return {};
   }],
   // Adding a passkey in a session needs a fresh confirmation with an existing passkey of the account: without it the
@@ -77,15 +100,8 @@ export const ACCOUNT_OPS: [string, Op][] = [
   // and the passkey is created on the link's page, as in recovery.
   ['account.passkeys.add', async (p, conn) => {
     const account = accountOf(conn);
-    const {challengeId, response} = p === undefined || p === null ? {} as Record<string, any> : object(p);
-    const ctx = conn.ctx;
-    if (!ctx.db.prepare('SELECT 1 FROM passkeys WHERE account_id = ?').get(account)) {
-      await requestLink(ctx, requireAccount(ctx, account).email);
-      return {confirm: 'email'};
-    }
-    if (challengeId === undefined) return {confirm: 'passkey', ...await authenticationOptions(ctx, 'confirm', account)};
-    if (await verifyPasskey(ctx, challengeId, response, 'confirm') !== account) throw unauthorized();
-    return registrationOptions(ctx, account);
+    const ask = await confirmation(conn, account, p === undefined || p === null ? {} : object(p));
+    return ask ?? registrationOptions(conn.ctx, account);
   }],
   ['account.passkeys.register', async (p, conn) => {
     const account = accountOf(conn);
@@ -102,11 +118,17 @@ export const ACCOUNT_OPS: [string, Op][] = [
     if (!/^[0-9a-f]{16}$/.test(id) || !conn.ctx.db.prepare("DELETE FROM sessions WHERE account_id = ? AND substr(hash, 1, 16) = ?").run(accountOf(conn), id).changes) throw notFound();
     return {};
   }],
-  // A link goes to the new address; the change applies when the link is opened (confirmEmail), and the old address is
-  // told. The answer never tells whether another account uses the address: that address gets a notice instead of a link.
+  // After a fresh passkey confirmation a link goes to the new address; the change applies when the link is opened
+  // (confirmEmail), and the old address is told. Without the confirmation a stolen session could move the account to an
+  // address of the thief and enroll a passkey there. An account without passkeys gets an enroll link at its current
+  // address instead ({confirm: 'email'}) and changes the email once it has a passkey. The answer never tells whether
+  // another account uses the address: that address gets a notice instead of a link.
   ['account.email.change', async (p, conn) => {
     const account = accountOf(conn);
-    return requestLink(conn.ctx, normalizeEmail(object(p).email), {purpose: 'email', account});
+    const params = object(p);
+    const email = normalizeEmail(params.email);
+    const ask = await confirmation(conn, account, params);
+    return ask ?? requestLink(conn.ctx, email, {purpose: 'email', account});
   }],
   // The leases one of the account's USERs holds, for the identity switcher. Listed whatever the tab's identity can
   // see, because each USER may use its own leases.

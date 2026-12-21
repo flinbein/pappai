@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { confirmEmail, heldLeases } from '../src/account-ops.ts';
-import { linkOf } from './webauthn-helpers.ts';
+import { confirmed, givePasskey, linkOf } from './webauthn-helpers.ts';
 import { createAccount } from '../src/accounts.ts';
 import { createSession, sha256 } from '../src/auth.ts';
 import { Connection } from '../src/connection.ts';
@@ -41,7 +41,8 @@ test('own passkeys and sessions only', async t => {
   assert.deepEqual((await me('account.passkeys.list')).result.passkeys.map((k: any) => k.id).sort(), ['k-ana', 'k-ana2']);
   assert.deepEqual((await me('account.passkeys.rename', {id: 'k-ana', name: 'Laptop'})).result, {});
   assert.equal((await me('account.passkeys.delete', {id: 'k-bob'})).error.code, 'pappai.not_found');
-  assert.deepEqual((await me('account.passkeys.delete', {id: 'k-ana2'})).result, {});
+  assert.equal((await me('account.passkeys.delete', {id: 'k-ana2'})).result.confirm, 'passkey', 'deleting needs a confirmation (account-confirm.test.ts)');
+  w.ctx.db.prepare("DELETE FROM passkeys WHERE id = 'k-ana2'").run();
   const sessions = (await me('account.sessions.list')).result.sessions;
   assert.equal(sessions.length, 2);
   assert.equal(sessions.filter((s: any) => s.current).length, 1);
@@ -55,8 +56,9 @@ test('own passkeys and sessions only', async t => {
 test('changing one\'s email: a link to the new address, a notice to the old one', async t => {
   const w = world(); t.after(() => w.stopAll());
   const me = w.web(w.ana.id);
-  assert.deepEqual((await me('account.email.change', {email: 'bob@example.test'})).result, {sent: true}, 'no hint that the address is taken');
-  assert.deepEqual((await me('account.email.change', {email: 'ana2@example.test'})).result, {sent: true});
+  const key = await givePasskey(w.ctx, w.ana.id);
+  assert.deepEqual((await confirmed(me, key, 'account.email.change', {email: 'bob@example.test'})).result, {sent: true}, 'no hint that the address is taken');
+  assert.deepEqual((await confirmed(me, key, 'account.email.change', {email: 'ana2@example.test'})).result, {sent: true});
   assert.equal(w.mails.at(-1)!.to, 'ana2@example.test');
   const {url, token} = linkOf(w.mails, 'ana2@example.test');
   assert.equal(url, `http://localhost:3000/confirm-email?token=${token}`);
