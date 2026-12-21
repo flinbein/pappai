@@ -1,13 +1,14 @@
 // Service configuration: one JSON file mounted read-only from outside the container. pappai never changes it.
 import { readFileSync } from 'node:fs';
 import { Ajv } from 'ajv';
+import { limitsSchema, type Limits } from './cgroups.ts';
 
 export type Config = {
   origin: string;
   listen: {host: string; port: number};
   paths: {data: string; sockets: string; tmp: string; web: string};
   smtp?: {host: string; port?: number; tls?: 'tls' | 'starttls'; user: string; password: string; from: string};
-  limits?: {memory?: string; cpu?: number; processes?: number; tmp?: string};
+  limits?: Limits;
   apps?: {host: string};
 };
 
@@ -15,7 +16,6 @@ export const DEFAULT_CONFIG_PATH = '/run/secrets/pappai';
 
 export class ConfigError extends Error {}
 
-const size = {type: 'string', pattern: '^[0-9]+(KiB|MiB|GiB|TiB)$'};
 // The panel origin: https:// and a host name (labels of letters, digits and inner hyphens) or http://localhost, an
 // optional port and an optional trailing slash; no user, path, query or fragment. loadConfig normalizes it.
 const LABEL = '[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
@@ -46,10 +46,7 @@ const schema = {
         tls: {enum: ['tls', 'starttls']}, user: {type: 'string'}, password: {type: 'string'}, from: {type: 'string', minLength: 3},
       },
     },
-    limits: {
-      type: 'object', additionalProperties: false,
-      properties: {memory: size, cpu: {type: 'number', exclusiveMinimum: 0}, processes: {type: 'integer', minimum: 1}, tmp: size},
-    },
+    limits: limitsSchema(),
     // The host of an APP's public HTTP: {id} in the first label stands for the APP's node ID.
     apps: {
       type: 'object', additionalProperties: false, required: ['host'],

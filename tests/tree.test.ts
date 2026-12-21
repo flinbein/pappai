@@ -79,14 +79,14 @@ test('clone copies the subtree with new ids', () => {
 test('clone copies limits and the APP manifest, not secrets; a cloned APP is stopped', () => {
   const t = newTree();
   const a = t.create('~', 'team', {name: 'A'});
-  t.setLimits(a.id, {memory: '512MiB'});
+  t.setLimits(a.id, {memory: 512 * 1024 * 1024});
   const app = t.create(a.id, 'app', {name: 'bot'});
   const manifest = {handlers: {main: {run: {command: '/bin/true'}}}, features: {}};
   t.setManifest(app.id, manifest, {ping: {type: 'method'}});
   t.setLimits(app.id, {processes: 8});
   setSecret((t as any).db, app.id, 'token', 's3cret');
   const copy = t.clone(a.id, '~', 'A2');
-  assert.deepEqual(t.limits(copy.id).limits, {memory: '512MiB'});
+  assert.deepEqual(t.limits(copy.id).limits, {memory: 512 * 1024 * 1024});
   const appCopy = t.snapshot().children.get(copy.id)![0];
   assert.deepEqual(t.limits(appCopy).limits, {processes: 8});
   const info = t.app(appCopy);

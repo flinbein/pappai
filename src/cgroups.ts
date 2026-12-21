@@ -4,14 +4,23 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type Limits = {memory?: string; cpu?: number; processes?: number; tmp?: string};
-
-const UNITS: Record<string, number> = {KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4};
-export function parseSize(value: string): number {
-  const m = /^([0-9]+)(KiB|MiB|GiB|TiB)$/.exec(value);
-  if (!m) throw new Error(`Invalid size: ${value}`);
-  return Number(m[1]) * UNITS[m[2]];
-}
+// memory and tmp in bytes, cpu in cores, processes a count.
+export type Limits = {memory?: number; cpu?: number; processes?: number; tmp?: number};
+// The smallest memory or tmp limit.
+export const MIN_SIZE = 1024 * 1024;
+// The JSON Schema of limits, shared by $.limits.set and the configuration file.
+export const limitsSchema = (describe = false) => {
+  const d = (text: string) => describe ? {description: text} : {};
+  return {
+    type: 'object', additionalProperties: false,
+    properties: {
+      memory: {type: 'integer', minimum: MIN_SIZE, ...d('Memory in bytes, at least 1048576 (1 MiB); for example 1073741824 is 1 GiB.')},
+      cpu: {type: 'number', exclusiveMinimum: 0, ...d('CPU cores, for example 1.5.')},
+      processes: {type: 'integer', minimum: 1, ...d('The most processes and threads at once.')},
+      tmp: {type: 'integer', minimum: MIN_SIZE, ...d('Size of /tmp in bytes, at least 1048576 (1 MiB).')},
+    },
+  };
+};
 // busybox mount (the Alpine image) finds a remount target only when the source is given too.
 export const remountArgs = (root: string) => ['-o', 'remount,rw', 'cgroup', root];
 
@@ -90,7 +99,7 @@ export class Cgroups {
   apply(chain: string[], limits: Limits): void {
     this.#ensure(chain);
     const dir = this.pathFor(chain);
-    writeFileSync(join(dir, 'memory.max'), limits.memory ? String(parseSize(limits.memory)) : 'max');
+    writeFileSync(join(dir, 'memory.max'), limits.memory ? String(limits.memory) : 'max');
     // Without this a process over its limit swaps instead of being killed.
     try { writeFileSync(join(dir, 'memory.swap.max'), limits.memory ? '0' : 'max'); } catch { /* no swap accounting */ }
     writeFileSync(join(dir, 'cpu.max'), limits.cpu ? cpuMax(limits.cpu) : 'max 100000');

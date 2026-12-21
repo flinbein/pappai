@@ -111,7 +111,7 @@ test('templates refuse booleans and $opt keeps type errors', () => {
 test('$.limits is not a workspace interface', async () => {
   const w = appWorld();
   assert.equal((await w.owner.call('~', '$.limits.get')).error.code, 'pappai.not_found');
-  assert.equal((await w.owner.call('~', '$.limits.set', {limits: {memory: '1GiB'}})).error.code, 'pappai.not_found');
+  assert.equal((await w.owner.call('~', '$.limits.set', {limits: {memory: 1024 ** 3}})).error.code, 'pappai.not_found');
 });
 
 // 80, 106: the call data has terminal and createdBy; return null gives null.
@@ -232,7 +232,7 @@ test('limit changes reach the running group and deleted nodes lose theirs', {ski
   const p = w.run(w.app, ['sleep', '30'], {signal: abort.signal});
   const dir = w.ctx.cgroups!.pathFor(['~', w.app]);
   for (let i = 0; i < 100 && !existsSync(dir); i++) await wait(50);
-  await call(w.app, '$.limits.set', {limits: {memory: '64MiB'}});
+  await call(w.app, '$.limits.set', {limits: {memory: 64 * 1024 * 1024}});
   assert.equal(readFileSync(join(dir, 'memory.max'), 'utf8').trim(), String(64 * 1024 * 1024));
   abort.abort();
   await p;

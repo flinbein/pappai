@@ -90,9 +90,9 @@ test('negative read lengths are rejected', {skip: !linux}, async () => {
 });
 
 test('memory kills are reported and workspace defaults stay applied', {skip: !cgroup || !linux}, async () => {
-  const w = world({memory: '900MiB'});
-  w.ctx.cgroups!.apply(['~'], {memory: '900MiB'});
-  w.ctx.tree.setLimits(w.app, {memory: '30MiB'});
+  const w = world({memory: 900 * 1024 * 1024});
+  w.ctx.cgroups!.apply(['~'], {memory: 900 * 1024 * 1024});
+  w.ctx.tree.setLimits(w.app, {memory: 30 * 1024 * 1024});
   const r: any = await w.run(['sh', '-c', `x=$(head -c 104857600 /dev/zero | tr '\\0' a); echo survived`]);
   assert.equal(r.reason, 'memory');
   assert.equal(readFileSync(join(w.ctx.cgroups!.pathFor(['~']), 'memory.max'), 'utf8').trim(), String(900 * 1024 * 1024));
@@ -100,7 +100,7 @@ test('memory kills are reported and workspace defaults stay applied', {skip: !cg
 
 test('the tmp limit bounds a node\'s /tmp', {skip: !cgroup || !linux}, async () => {
   const w = world();
-  w.ctx.tree.setLimits(w.app, {tmp: '1MiB'});
+  w.ctx.tree.setLimits(w.app, {tmp: 1024 * 1024});
   await w.run(['sh', '-c', 'head -c 3000000 /dev/zero > /tmp/fill 2>&1; echo rc=$?']);
   assert.ok(!w.output().includes('rc=0'), w.output());
 });

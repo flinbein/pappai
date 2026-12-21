@@ -38,7 +38,7 @@ All settings are in one JSON file, `/run/secrets/pappai` by default, mounted rea
   "paths": {"data": "/var/lib/pappai", "sockets": "/run/pappai-sockets", "tmp": "/var/lib/pappai/tmp",
             "web": "/opt/pappai-web/node_modules/@flinbein/pappai-web/dist"},
   "smtp": {"host": "smtp.example.eu", "port": 465, "tls": "tls", "user": "pappai@example.eu", "password": "…", "from": "pappai <pappai@example.eu>"},
-  "limits": {"memory": "2GiB", "cpu": 2, "processes": 512, "tmp": "1GiB"},
+  "limits": {"memory": 2147483648, "cpu": 2, "processes": 512, "tmp": 1073741824},
   "apps": {"host": "pappai-app-{id}.example.eu"}
 }
 ```
@@ -49,7 +49,7 @@ All settings are in one JSON file, `/run/secrets/pappai` by default, mounted rea
 | `listen` | `host` (default `0.0.0.0`) and `port` (default `8080`) |
 | `paths` | `data` (default `/var/lib/pappai`), `sockets` (per-process sockets, default `/run/pappai-sockets`), `tmp` (default `/var/lib/pappai/tmp`), `web` (the directory holding the panel's `index.html`, default `/run/pappai/web`) |
 | `smtp` | `host`, optional `port`, optional `tls` (`tls` or `starttls`), `user`, `password`, `from`. Without it the controller starts with a warning and emailed links are unavailable; since every account creates its first passkey through a link, nobody can sign in to the panel, and only the CLI works |
-| `limits` | Defaults for the workspace: `memory`, `cpu`, `processes`, `tmp` (sizes such as `512MiB`, `2GiB`) |
+| `limits` | Defaults for the workspace: `memory` and `tmp` in bytes (integers, at least 1048576), `cpu` in cores, `processes` a count |
 | `apps` | `host`: the host name of APPs' public HTTP, with `{id}` in the first label standing for the APP's node ID. Without it, APP HTTP is off. See [HTTP](apps.md#http) |
 
 See [the example](../examples/pappai.example.json).

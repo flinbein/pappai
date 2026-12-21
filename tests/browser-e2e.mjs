@@ -315,7 +315,7 @@ async function setup() {
     listen: {host: '0.0.0.0', port: 8080},
     paths: {web: '/opt/pappai-web'},
     smtp: {host: 'host.docker.internal', port: smtpPort, user: 'e2e', password: 'e2e', from: 'pappai <pappai@e2e.test>'},
-    limits: {memory: '1GiB', cpu: 2, processes: 512, tmp: '256MiB'},
+    limits: {memory: 1024 ** 3, cpu: 2, processes: 512, tmp: 256 * 1024 * 1024},
     apps: {host: `pappai-app-{id}.localhost:${port}`},
   };
   const configFile = path.join(TMP, 'pappai.json');
@@ -551,10 +551,10 @@ async function nodeTabs() {
 
   // Limits.
   await tab(page, 'Limits');
-  await setJson(page, 'limits', {memory: '512MiB', processes: 128});
+  await setJson(page, 'limits', {memory: 512 * 1024 * 1024, processes: 128});
   await page.locator('.v2-json').getByRole('button', {name: 'Save'}).click();
   await seen(panelStatus(page).filter({hasText: 'Saved.'}));
-  assert(pcall(S.research, '$.limits.get').limits.memory === '512MiB', 'the limits were saved');
+  assert(pcall(S.research, '$.limits.get').limits.memory === 512 * 1024 * 1024, 'the limits were saved');
 
   // Members: pick Bob by name; Bob's Memberships list the group.
   await openNode(page, 'Guests');

@@ -106,7 +106,7 @@ test('a lease process gets a sized tmpfs as /tmp; exclusions of /tmp keys are hi
   writeFileSync(join(w.tmp, 'dir', 'secret', 's'), 'S');
   writeFileSync(join(w.tmp, 'dir', 'hidden.txt'), 'H');
   const id = await w.lease({files: {open: [], keys: {d: {path: '/tmp/dir', access: 'R', exclude: ['/secret', '/hidden.txt', '/later']}}}, exec: true});
-  w.ctx.tree.setLimits(id, {tmp: '1MiB'});
+  w.ctx.tree.setLimits(id, {tmp: 1024 * 1024});
   const c = await w.through(id);
   assert.equal(await w.shell(c, 'awk \'$2=="/tmp" && $3=="tmpfs"\' /proc/mounts | grep -q size=1024k'), 0, 'tmpfs of the lease\'s size');
   assert.equal(await w.shell(c, 'grep -q OK /tmp/dir/ok && ! test -e /tmp/dir/secret/s && ! grep -q H /tmp/dir/hidden.txt'), 0);

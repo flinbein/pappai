@@ -90,15 +90,34 @@ export function tmpMountArgs(path: string, size: number, mounted: boolean): stri
   return mounted ? ['-o', `remount,size=${size}`, 'tmpfs', path] : ['-t', 'tmpfs', '-o', `size=${size},mode=0700`, 'tmpfs', path];
 }
 
+// The size of the tmpfs mounted at path from /proc/self/mountinfo: bytes, null when mounted without a size, undefined
+// when nothing is mounted there. The super options after " - " carry size=Nk.
+export function mountedTmpSize(mountinfo: string, path: string): number | null | undefined {
+  const line = mountinfo.split('\n').reverse().find(l => l.split(' ')[4] === path);
+  if (!line) return undefined;
+  const m = /(?:^|,)size=(\d+)k(?:,|$)/.exec(line.split(' - ')[1]?.split(' ')[2] ?? '');
+  return m ? Number(m[1]) * 1024 : null;
+}
+
+// What a private /tmp of the wanted size needs: a mount, a remount, or nothing when the mounted size already matches
+// (the kernel rounds the size up to whole pages, at most 64 KiB here).
+export function tmpMountNeeded(mountinfo: string, path: string, size: number): 'mount' | 'remount' | null {
+  const current = mountedTmpSize(mountinfo, path);
+  if (current === undefined) return 'mount';
+  return current !== null && current >= size && current - size < 65536 ? null : 'remount';
+}
+
 export function privateTmp(root: string, node: string, size?: number): string {
   if (!/^[A-Za-z0-9_-]+$/.test(node) && node !== '~') throw new PappaiError('pappai.invalid_input', 'Invalid node ID');
   mkdirSync(root, {recursive: true, mode: 0o700});
   const path = join(root, node === '~' ? 'workspace' : node);
   mkdirSync(path, {recursive: true, mode: 0o700});
   if (size && process.platform === 'linux') {
-    const mounted = readFileSync('/proc/self/mountinfo', 'utf8').split('\n').some(l => l.split(' ')[4] === path);
-    const r = spawnSync('mount', tmpMountArgs(path, size, mounted));
-    if (r.status !== 0) console.warn(`[pappai] cannot limit /tmp of ${node}: ${String(r.stderr).trim()}`);
+    const need = tmpMountNeeded(readFileSync('/proc/self/mountinfo', 'utf8'), path, size);
+    if (need) {
+      const r = spawnSync('mount', tmpMountArgs(path, size, need === 'remount'));
+      if (r.status !== 0) console.warn(`[pappai] cannot limit /tmp of ${node}: ${String(r.stderr).trim()}`);
+    }
   }
   return path;
 }

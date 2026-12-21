@@ -17,6 +17,7 @@ import { filesState } from './files-state.ts';
 import { computeKeys } from './keys.ts';
 import { validateRules } from './rules.ts';
 import type { Snapshot } from './tree.ts';
+import { limitsSchema } from './cgroups.ts';
 
 type Handler = (conn: Connection, node: string, input: any) => unknown;
 // access decides before the permits: 'allow' and 'deny' are final, undefined falls back to the permits.
@@ -38,8 +39,6 @@ const SETTABLE: NodeType[] = ['team', 'user', 'app'];
 const FILE_NODES: NodeType[] = ['workspace', 'team', 'user', 'app'];
 // The workspace takes its defaults from the service configuration (spec 8.7, 14).
 const LIMIT_NODES: NodeType[] = ['team', 'user', 'app', 'lease'];
-const SIZE = {type: 'string', pattern: '^[0-9]+(KiB|MiB|GiB|TiB)$'};
-const LIMITS = obj({memory: SIZE, cpu: {type: 'number', exclusiveMinimum: 0}, processes: {type: 'integer', minimum: 1}, tmp: SIZE});
 
 // Active memberships of every node, for change notifications.
 function allMemberships(conn: Connection): Map<string, Set<string>> {
@@ -312,7 +311,8 @@ export const SYSTEM_METHODS: Record<string, Method> = {
       return {vars: own.vars, errors: own.errors, parent: parentId ? computeEnv(snap, keys, parentId).vars : {}};
     }},
   '$.limits.get': {readOnly: true, types: LIMIT_NODES, schema: obj(), handler: (conn, node) => conn.ctx.tree.limits(node)},
-  '$.limits.set': {readOnly: false, types: LIMIT_NODES, schema: obj({limits: LIMITS, baseVersion: version}, ['limits']),
+  '$.limits.set': {readOnly: false, types: LIMIT_NODES, schema: obj({limits: limitsSchema(), baseVersion: version}, ['limits']),
+    describe: obj({limits: limitsSchema(true), baseVersion: version}, ['limits']),
     handler: (conn, node, {limits, baseVersion}) => {
       const v = conn.ctx.tree.setLimits(node, limits, baseVersion);
       conn.ctx.cgroups?.applyIfPresent([...conn.ctx.tree.ancestors(node).reverse(), node], limits);
@@ -374,7 +374,7 @@ export const INTERFACES: Record<string, Interface> = {
     methods: {'$.env.get': 'Read the variables.', '$.env.set': 'Replace the variables.', '$.env.state': 'Read the computed variables.'},
     events: {'$.env.changed': {description: 'The variables changed.', data: none}}},
   '$.limits': {types: LIMIT_NODES, description: 'Resource limits of the node.',
-    doc: SETTINGS_DOC('Limits are memory, cpu, processes and tmp.') + ' `state` adds the current usage.',
+    doc: SETTINGS_DOC('Limits are `memory` and `tmp` in bytes (integers, at least 1048576), `cpu` in cores and `processes` as a count.') + ' `state` adds the current usage: `memory` in bytes, `pids` and `cpuUsec`.',
     methods: {'$.limits.get': 'Read the limits.', '$.limits.set': 'Replace the limits.', '$.limits.state': 'Read the limits and the usage.'},
     events: {'$.limits.changed': {description: 'The limits changed.', data: none}}},
   '$.members': {types: ['team'], description: 'Members of a TEAM acting as a group.',

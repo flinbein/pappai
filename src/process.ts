@@ -14,7 +14,6 @@ import { accessOf, computeKeys } from './keys.ts';
 import { mountPlan } from './mount-plan.ts';
 import { openProcessSocket } from './process-sockets.ts';
 import { PappaiError } from './protocol.ts';
-import { parseSize } from './cgroups.ts';
 import { bwrapArgs, checkForwardSource, pinPath, prepareMounts, privateTmp, sandboxEnv, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
 import type { Mount } from './mount-plan.ts';
 
@@ -64,8 +63,8 @@ function hostSource(ctx: Context, identity: Identity, f: Forward, keys: ReturnTy
 // The node's /tmp size: its own tmp limit or the nearest ancestor's.
 function tmpSize(ctx: Context, chain: string[]): number | undefined {
   for (const id of [...chain].reverse()) {
-    const t = (ctx.tree.limits(id).limits as {tmp?: string}).tmp ?? (id === '~' ? ctx.config?.limits?.tmp : undefined);
-    if (t) return parseSize(t);
+    const t = (ctx.tree.limits(id).limits as {tmp?: number}).tmp ?? (id === '~' ? ctx.config?.limits?.tmp : undefined);
+    if (t) return t;
   }
   return undefined;
 }
