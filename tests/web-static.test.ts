@@ -75,6 +75,21 @@ test('hashed assets are immutable; a missing file with an extension is 404, not 
   assert.notEqual(missing.body, '<!doctype html>panel');
 });
 
+test('a page path whose last part has a dot is still a page; only /assets/ is strict', async t => {
+  const w = await world(t);
+  const r = await w.get('/nodes/abc/features/tool.shell');
+  assert.equal(r.status, 200);
+  assert.equal(r.body, '<!doctype html>panel');
+  assert.equal((await w.get('/assets/gone.js')).status, 404);
+});
+
+test('the panel CSP lets WebAssembly run (xterm image decoding) and nothing from elsewhere', async t => {
+  const w = await world(t);
+  const csp = (await w.get('/')).headers['content-security-policy'];
+  assert.match(csp, /script-src 'self' 'wasm-unsafe-eval'/);
+  assert.doesNotMatch(csp, /s'unsafe-eval'/);
+});
+
 test('controller prefixes never fall back to the panel', async t => {
   const w = await world(t);
   for (const path of ['/api/nothing', '/oauth/nothing', '/.well-known/nothing']) {
