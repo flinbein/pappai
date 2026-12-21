@@ -10,7 +10,7 @@ pappai is a shared workspace for people, applications and agents. A tree of node
 | [Permissions and membership](permissions.md) | Rules, node selectors, groups, `checkPermissions` |
 | [File access](files.md) | File keys, opening received keys, exclusions, the files API and batches |
 | [Leases](leases.md) | Lending part of an APP's or USER's rights and files to others |
-| [Accounts and sign-in](accounts.md) | Accounts, passkeys, email codes, choosing an identity, owners |
+| [Accounts and sign-in](accounts.md) | Accounts, passkeys, emailed links, choosing an identity, owners |
 | [Applications](apps.md) | Manifests, handlers, substitutions, secrets, calls, events, terminals, HTTP |
 | [Processes and sandboxes](processes.md) | What a sandbox sees, `pappai run`, resource limits |
 | [Environment variables](environment.md) | Inherited and computed variables of a node |

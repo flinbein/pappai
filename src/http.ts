@@ -1,9 +1,9 @@
 // The HTTP server: sign-in routes under /api/auth. Every state-changing request must come from the configured origin.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { heldLeases } from './account-ops.ts';
+import { confirmEmail, heldLeases } from './account-ops.ts';
 import { accountView, getAccount } from './accounts.ts';
 import {
-  authenticationOptions, createSession, elevate, endSession, registerPasskey, registrationOptions, requestCode, resolveWebIdentity, sessionCookieName, sessionOf, SESSION_TTL, verifyCode, verifyPasskey,
+  authenticationOptions, createSession, elevate, endSession, enrollOptions, enrollPasskey, requestLink, resolveWebIdentity, sessionCookieName, sessionOf, SESSION_TTL, verifyPasskey,
 } from './auth.ts';
 import { getNode } from './db.ts';
 import type { Context } from './context.ts';
@@ -93,9 +93,11 @@ const openSession = (ctx: Context, req: IncomingMessage, res: ServerResponse, ac
 };
 
 export const AUTH_ROUTES: Record<string, Route> = {
-  'POST /api/auth/code': async (ctx, _req, res, body) => send(res, 200, await requestCode(ctx, body.email)),
-  'POST /api/auth/code/verify': async (ctx, _req, res, body) => send(res, 200, await registrationOptions(ctx, await verifyCode(ctx, body.email, body.code))),
-  'POST /api/auth/passkey/register': async (ctx, req, res, body) => openSession(ctx, req, res, await registerPasskey(ctx, body.challengeId, body.response, body.name)),
+  // Emailed one-time links: an enroll link lets the person create a passkey (no session); only a passkey signs in.
+  'POST /api/auth/link': async (ctx, _req, res, body) => send(res, 200, await requestLink(ctx, body.email)),
+  'POST /api/auth/enroll/options': async (ctx, _req, res, body) => send(res, 200, await enrollOptions(ctx, body.token)),
+  'POST /api/auth/enroll/verify': async (ctx, _req, res, body) => send(res, 200, await enrollPasskey(ctx, body.token, body.challengeId, body.response, body.name)),
+  'POST /api/auth/email/confirm': async (ctx, _req, res, body) => send(res, 200, await confirmEmail(ctx, body.token)),
   'POST /api/auth/passkey/options': async (ctx, _req, res) => send(res, 200, await authenticationOptions(ctx)),
   'POST /api/auth/passkey/login': async (ctx, req, res, body) => openSession(ctx, req, res, await verifyPasskey(ctx, body.challengeId, body.response)),
   'GET /api/auth/session': (ctx, req, res) => {

@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAccount } from '../src/accounts.ts';
-import { authenticationOptions, createSession, MAX_PENDING_CHALLENGES, MAX_PENDING_CODE_REQUESTS, registerPasskey, registrationOptions, requestCode, sessionOf, sha256, verifyCode } from '../src/auth.ts';
+import { authenticationOptions, createSession, enrollOptions, enrollPasskey, MAX_PENDING_CHALLENGES, registerPasskey, registrationOptions, sessionOf, sha256 } from '../src/auth.ts';
 import { Connection } from '../src/connection.ts';
 import { createHttpServer } from '../src/http.ts';
 import { builtinOps } from '../src/ops.ts';
 import { appWorld } from './apps-helpers.ts';
-import { authenticator, client } from './webauthn-helpers.ts';
+import { authenticator, client, enroll, firstSignIn, linkOf } from './webauthn-helpers.ts';
 
 type Mail = {to: string; subject: string; text: string};
+const ORIGIN = 'http://localhost:3000';
 
 function world(extra: object = {}) {
   const w = appWorld(extra);
@@ -17,7 +18,6 @@ function world(extra: object = {}) {
   const ana = createAccount(w.ctx, 'ana@example.test', false, null);
   const bob = createAccount(w.ctx, 'bob@example.test', false, null);
   const user = w.ctx.tree.create('~', 'user', {name: 'Ana', account: ana.id}).id;
-  const codeOf = (m = mails.at(-1)!) => /\b(\d{6})\b/.exec(m.text)![1];
   let n = 0;
   const web = (account: string) => {
     const out: any[] = [];
@@ -30,7 +30,7 @@ function world(extra: object = {}) {
       return out.find(m => m.id === id);
     };
   };
-  return {...w, mails, ana, bob, user, codeOf, web};
+  return {...w, mails, ana, bob, user, web};
 }
 const fails = async (p: Promise<unknown>) => { try { await p; return 'ok'; } catch (e: any) { return e.code; } };
 
@@ -40,76 +40,78 @@ test('an email change never reveals that another account uses the address', asyn
   assert.deepEqual((await me('account.email.change', {email: 'bob@example.test'})).result, {sent: true});
   const notice = w.mails.at(-1)!;
   assert.equal(notice.to, 'bob@example.test');
-  assert.doesNotMatch(notice.text, /\b\d{6}\b/, 'a notice, not a code');
-  assert.equal((await me('account.email.confirm', {email: 'bob@example.test', code: '123456'})).error.code, 'pappai.permission_denied');
+  assert.doesNotMatch(notice.text, /token=/, 'a notice, not a link');
+  assert.equal((w.ctx.db.prepare('SELECT COUNT(*) AS n FROM email_links').get() as any).n, 0);
 });
 
-test('a failed notice to the old address does not fail an applied email change', async t => {
+test('an emailed confirmation link works without a session; a failed notice to the old address does not fail it', async t => {
   const w = world(); t.after(() => w.stopAll());
+  const server = createHttpServer(w.ctx); t.after(() => server.close());
   const me = w.web(w.ana.id);
   await me('account.email.change', {email: 'ana2@example.test'});
-  const code = w.codeOf();
+  const {token} = linkOf(w.mails, 'ana2@example.test');
   w.ctx.mail = async () => { throw new Error('SMTP down'); };
-  assert.deepEqual((await me('account.email.confirm', {email: 'ana2@example.test', code})).result, {});
+  const anon = await client(server, ORIGIN);
+  const r = await anon.req('POST', '/api/auth/email/confirm', {token});
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body, {});
   assert.equal((await me('account.get')).result.email, 'ana2@example.test');
+  const again = await anon.req('POST', '/api/auth/email/confirm', {token});
+  assert.deepEqual({status: again.status, message: again.body.message}, {status: 401, message: 'This link has expired or was already used'});
 });
 
-test('a new code does not reset wrong attempts, and wrong attempts do not burn the code already sent', async t => {
+test('a link serves only its purpose', async t => {
   const w = world(); t.after(() => w.stopAll());
-  await requestCode(w.ctx, 'ana@example.test');
-  const wrong = (good: string) => good === '000000' ? '111111' : '000000';
-  for (let i = 0; i < 10; i++) assert.equal(await fails(verifyCode(w.ctx, 'ana@example.test', wrong(w.codeOf()))), 'pappai.permission_denied');
-  assert.equal(await verifyCode(w.ctx, 'ana@example.test', w.codeOf()), w.ana.id, 'a third party guessing does not burn the holder\'s code');
-  for (let round = 0; round < 3; round++) {
-    await requestCode(w.ctx, 'ana@example.test');
-    for (let i = 0; i < 5; i++) await fails(verifyCode(w.ctx, 'ana@example.test', wrong(w.codeOf())));
-  }
-  // 25 wrong attempts within the hour: the budget is spent even though each code was new.
-  assert.equal(await fails(verifyCode(w.ctx, 'ana@example.test', w.codeOf())), 'pappai.permission_denied');
-  w.ctx.db.prepare('UPDATE code_failures SET at = at - 3600001').run();
-  assert.equal(await verifyCode(w.ctx, 'ana@example.test', w.codeOf()), w.ana.id, 'the budget recovers after an hour');
+  const server = createHttpServer(w.ctx); t.after(() => server.close());
+  const c = await client(server, ORIGIN);
+  await c.req('POST', '/api/auth/link', {email: 'ana@example.test'});
+  const enrollToken = linkOf(w.mails).token;
+  await w.web(w.ana.id)('account.email.change', {email: 'ana2@example.test'});
+  const emailToken = linkOf(w.mails).token;
+  assert.equal((await c.req('POST', '/api/auth/email/confirm', {token: enrollToken})).status, 401, 'an enroll link does not change the email');
+  assert.equal((await c.req('POST', '/api/auth/enroll/options', {token: emailToken})).status, 401, 'an email link does not add a passkey');
+  assert.equal((await enroll(c, enrollToken, authenticator(ORIGIN))).status, 200);
+  assert.equal((await c.req('POST', '/api/auth/email/confirm', {token: emailToken})).status, 200);
+  // A registration challenge of another account cannot be used with this account's link.
+  await c.req('POST', '/api/auth/link', {email: 'ana2@example.test'});
+  const token = linkOf(w.mails).token;
+  const foreign = await registrationOptions(w.ctx, w.bob.id);
+  assert.equal(await fails(enrollPasskey(w.ctx, token, foreign.challengeId, authenticator(ORIGIN)(foreign.options.challenge, true))), 'pappai.permission_denied');
+  assert.equal((await enrollOptions(w.ctx, token)).email, 'ana2@example.test', 'the link stays usable');
+  assert.equal((w.ctx.db.prepare('SELECT COUNT(*) AS n FROM passkeys WHERE account_id = ?').get(w.bob.id) as any).n, 0);
 });
 
-test('pending code requests and challenges are capped and expire', async t => {
+test('pending challenges are capped and expire', async t => {
   const w = world(); t.after(() => w.stopAll());
-  const fill = (sql: string, count: number, row: (i: number) => unknown[]) => {
-    const st = w.ctx.db.prepare(sql);
-    w.ctx.db.exec('BEGIN');
-    for (let i = 0; i < count; i++) st.run(...row(i) as any[]);
-    w.ctx.db.exec('COMMIT');
-  };
-  fill('INSERT INTO code_requests (email, at) VALUES (?, ?)', MAX_PENDING_CODE_REQUESTS, i => [`x${i}@example.test`, Date.now()]);
-  await requestCode(w.ctx, 'ana@example.test');
-  assert.equal(w.mails.length, 0, 'a full table sends nothing');
-  assert.equal((w.ctx.db.prepare('SELECT COUNT(*) AS n FROM code_requests').get() as any).n, MAX_PENDING_CODE_REQUESTS);
-  w.ctx.db.prepare('UPDATE code_requests SET at = 0').run();
-  await requestCode(w.ctx, 'ana@example.test');
-  assert.equal(w.mails.length, 1);
-  assert.equal((w.ctx.db.prepare('SELECT COUNT(*) AS n FROM code_requests').get() as any).n, 1, 'old requests are dropped');
-  fill('INSERT INTO challenges (id, challenge, purpose, account_id, expires) VALUES (?, ?, ?, NULL, ?)', MAX_PENDING_CHALLENGES, i => [`c${i}`, 'x', 'login', Date.now() + 60_000]);
+  const st = w.ctx.db.prepare('INSERT INTO challenges (id, challenge, purpose, account_id, expires) VALUES (?, ?, ?, NULL, ?)');
+  w.ctx.db.exec('BEGIN');
+  for (let i = 0; i < MAX_PENDING_CHALLENGES; i++) st.run(`c${i}`, 'x', 'login', Date.now() + 60_000);
+  w.ctx.db.exec('COMMIT');
   assert.equal(await fails(authenticationOptions(w.ctx)), 'pappai.failed');
   w.ctx.db.prepare('UPDATE challenges SET expires = 0').run();
   assert.ok((await authenticationOptions(w.ctx)).challengeId);
   assert.equal((w.ctx.db.prepare('SELECT COUNT(*) AS n FROM challenges').get() as any).n, 1, 'expired challenges are dropped');
 });
 
-test('adding a passkey needs an existing passkey, or an email code when there is none', async t => {
+test('adding a passkey in a session needs an existing passkey; without one, an enroll link goes to the account\'s address', async t => {
   const w = world(); t.after(() => w.stopAll());
   const me = w.web(w.ana.id);
   const first = (await me('account.passkeys.add')).result;
   assert.deepEqual(first, {confirm: 'email'});
   assert.equal(w.mails.at(-1)!.to, 'ana@example.test');
-  assert.equal((await me('account.passkeys.add', {code: w.codeOf() === '000000' ? '111111' : '000000'})).error.code, 'pappai.permission_denied');
-  const options = (await me('account.passkeys.add', {code: w.codeOf()})).result;
-  assert.ok(options.challengeId && options.options.challenge);
-  const key = authenticator('http://localhost:3000');
-  assert.deepEqual((await me('account.passkeys.register', {challengeId: options.challengeId, response: key(options.options.challenge, true)})).result, {});
-  // Now the account has a passkey: a code no longer works, the passkey must confirm.
+  assert.match(linkOf(w.mails).url, /\/enroll\?token=/);
+  assert.deepEqual((await me('account.passkeys.add', {code: '123456'})).result, {confirm: 'email'}, 'no code is accepted');
+  const {token} = linkOf(w.mails);
+  const key = authenticator(ORIGIN);
+  const opts = await enrollOptions(w.ctx, token);
+  assert.deepEqual(await enrollPasskey(w.ctx, token, opts.challengeId, key(opts.options.challenge, true)), {});
+  // Now the account has a passkey: the passkey must confirm.
   const ask = (await me('account.passkeys.add')).result;
   assert.equal(ask.confirm, 'passkey');
-  assert.equal((await me('account.passkeys.add', {code: '123456'})).result.confirm, 'passkey', 'a code is not a proof once there is a passkey');
   const next = (await me('account.passkeys.add', {challengeId: ask.challengeId, response: key(ask.options.challenge, false)})).result;
   assert.ok(next.challengeId && next.options.challenge, JSON.stringify(next));
+  const other = authenticator(ORIGIN);
+  assert.deepEqual((await me('account.passkeys.register', {challengeId: next.challengeId, response: other(next.options.challenge, true)})).result, {});
   // A sign-in challenge cannot stand in for the confirmation.
   const login = await authenticationOptions(w.ctx);
   assert.equal((await me('account.passkeys.add', {challengeId: login.challengeId, response: key(login.options.challenge, false)})).error.code, 'pappai.permission_denied');
@@ -120,10 +122,10 @@ test('the session cookie is __Host- on https and plain on http://localhost', asy
   const w = world({origin}); t.after(() => w.stopAll());
   const server = createHttpServer(w.ctx); t.after(() => server.close());
   const c = await client(server, origin);
-  const key = authenticator(origin);
-  await c.req('POST', '/api/auth/code', {email: 'ana@example.test'});
-  const start = await c.req('POST', '/api/auth/code/verify', {email: 'ana@example.test', code: w.codeOf()});
-  const reg = await c.req('POST', '/api/auth/passkey/register', {challengeId: start.body.challengeId, response: key(start.body.options.challenge, true)});
+  await c.req('POST', '/api/auth/link', {email: 'ana@example.test'});
+  assert.match(w.mails.at(-1)!.text, /https:\/\/pappai\.example\/enroll\?token=/, 'the link points at the configured origin');
+  w.mails.length = 0;
+  const reg = await firstSignIn(c, authenticator(origin), 'ana@example.test', w.mails);
   assert.equal(reg.status, 200, JSON.stringify(reg.body));
   assert.match(reg.setCookie!, /^__Host-pappai_session=[^;]+; Path=\/;.*Secure/);
   assert.doesNotMatch(reg.setCookie!, /Domain=/i);
@@ -144,7 +146,8 @@ test('accounts: search by email and the last sign-in', async t => {
   const before = (await w.owner.call('~', '$.accounts.get', {account: w.bob.id})).result;
   assert.equal(before.lastSignInAt, null);
   const opts = await registrationOptions(w.ctx, w.bob.id);
-  await registerPasskey(w.ctx, opts.challengeId, authenticator('http://localhost:3000')(opts.options.challenge, true), 'k');
+  await registerPasskey(w.ctx, opts.challengeId, authenticator(ORIGIN)(opts.options.challenge, true), 'k');
+  assert.equal((await w.owner.call('~', '$.accounts.get', {account: w.bob.id})).result.lastSignInAt, null, 'creating a passkey is not a sign-in');
   createSession(w.ctx, w.bob.id);
   assert.ok((await w.owner.call('~', '$.accounts.get', {account: w.bob.id})).result.lastSignInAt > Date.now() - 5000);
 });

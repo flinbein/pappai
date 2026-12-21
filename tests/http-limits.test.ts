@@ -19,7 +19,7 @@ async function world(t: any) {
 test('a JSON body that is not an object answers 400', async t => {
   const w = await world(t);
   for (const body of ['null', '[]', '"x"', '3']) {
-    const r = await fetch(`http://127.0.0.1:${w.port}/api/auth/code`, {method: 'POST', headers: {origin: ORIGIN, 'content-type': 'application/json'}, body});
+    const r = await fetch(`http://127.0.0.1:${w.port}/api/auth/link`, {method: 'POST', headers: {origin: ORIGIN, 'content-type': 'application/json'}, body});
     assert.equal(r.status, 400, body);
     assert.match((await r.json()).message, /object/);
   }
@@ -33,7 +33,7 @@ test('a body that stops arriving answers 408 and closes the connection', async t
   let got = '';
   sock.on('data', d => { got += d; });
   const closed = new Promise(r => sock.once('close', r));
-  sock.write(`POST /api/auth/code HTTP/1.1\r\nHost: localhost:3000\r\nOrigin: ${ORIGIN}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"email":`);
+  sock.write(`POST /api/auth/link HTTP/1.1\r\nHost: localhost:3000\r\nOrigin: ${ORIGIN}\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"email":`);
   const t0 = Date.now();
   await closed;
   assert.match(got, /^HTTP\/1\.1 408/);

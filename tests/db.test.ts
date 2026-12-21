@@ -10,8 +10,11 @@ const file = () => join(mkdtempSync(join(tmpdir(), 'pappai-db-')), 'pappai.sqlit
 test('a new database has the workspace node', () => {
   const db = openDatabase(file());
   assert.deepEqual(getNode(db, '~'), {id: '~', parentId: null, type: 'workspace', name: 'Workspace', icon: null, description: null, version: 1});
-  assert.equal((db.prepare('PRAGMA user_version').get() as any).user_version, 16);
+  assert.equal((db.prepare('PRAGMA user_version').get() as any).user_version, 17);
   assert.equal((db.prepare('PRAGMA foreign_keys').get() as any).foreign_keys, 1);
+  const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as {name: string}[]).map(r => r.name);
+  assert.ok(tables.includes('email_links') && tables.includes('link_requests'));
+  assert.deepEqual(tables.filter(t => ['email_codes', 'code_failures', 'code_requests'].includes(t)), [], 'sign-in code tables are dropped');
   db.close();
 });
 

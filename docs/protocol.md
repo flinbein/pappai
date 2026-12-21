@@ -57,6 +57,6 @@ System methods are called with `call` on a node; their names start with `$.`. An
 | `$.secrets` | APP | `list`, `set` | `changed {key}` |
 | `$.app` | APP | `get`, `manifest.get`, `configure`, `setup`, `http.get` | `manifest.changed`, `contract.changed` |
 | `$.lease` | LEASE | `get`, `set`, `holders.add` | `changed` |
-| `$.accounts` | `~` | `list`, `get`, `create`, `delete`, `revoke`, `setEmail`, `setOwner` | `changed {account}` |
+| `$.accounts` | `~` | `list`, `get`, `create`, `link`, `delete`, `revoke`, `setEmail`, `setOwner` | `changed {account}` |
 
 `set` replaces the whole value; pass `baseVersion` from `get` to fail with `pappai.conflict` instead of overwriting a concurrent change.

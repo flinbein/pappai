@@ -1,7 +1,7 @@
 // Self-service of a signed-in web connection: its own account, passkeys, sessions and email. No permits apply;
 // sockets and connections through a lease have no account and get permission_denied.
 import { accountView, normalizeEmail, requireAccount, setEmail } from './accounts.ts';
-import { authenticationOptions, registerPasskey, registrationOptions, requestCode, unauthorized, verifyCode, verifyPasskey } from './auth.ts';
+import { authenticationOptions, findLink, registerPasskey, registrationOptions, requestLink, unauthorized, verifyPasskey } from './auth.ts';
 import type { Connection, Op } from './connection.ts';
 import type { Context } from './context.ts';
 import { mailer } from './mail.ts';
@@ -38,6 +38,21 @@ function accountOf(conn: Connection): string {
   if (!a || conn.identity.lease) throw new PappaiError('pappai.permission_denied', 'Only a signed-in web connection manages its account');
   return a;
 }
+// POST /api/auth/email/confirm: the emailed link alone is the proof, no session is needed. setEmail drops the
+// account's pending links, this one included, so it works once. The old address is told, best effort.
+export async function confirmEmail(ctx: Context, token: unknown): Promise<{}> {
+  const {account, email} = findLink(ctx, token, 'email');
+  const old = requireAccount(ctx, account).email;
+  setEmail(ctx, account, email);
+  ctx.bus.emit('~', '$.accounts.changed', {account});
+  // The change is made; the notice to the old address never turns it into a failure.
+  try {
+    await mailer(ctx)?.({to: old, subject: 'Your pappai email changed',
+      text: `The email address of your pappai account was changed to ${email}. If you did not do this, contact the operator.`});
+  } catch (e: any) { console.error('[pappai] cannot tell the old address about an email change:', e?.message ?? e); }
+  return {};
+}
+
 const notFound = () => new PappaiError('pappai.not_found', 'No such item of your account');
 // Sessions are shown by a prefix of their stored hash, never by the cookie value.
 const sessionId = (hash: string) => hash.slice(0, 16);
@@ -56,28 +71,27 @@ export const ACCOUNT_OPS: [string, Op][] = [
     if (!conn.ctx.db.prepare('DELETE FROM passkeys WHERE id = ? AND account_id = ?').run(String(object(p).id), accountOf(conn)).changes) throw notFound();
     return {};
   }],
-  // Adding a passkey needs a fresh proof: an existing passkey of the account, or, when it has none, a code sent to
-  // its email. Without the proof the answer says which one to bring ({confirm: 'passkey', challengeId, options} or
-  // {confirm: 'email'}); with it, the registration options for account.passkeys.register.
+  // Adding a passkey in a session needs a fresh confirmation with an existing passkey of the account: without it the
+  // answer is {confirm: 'passkey', challengeId, options}; with it, the registration options for account.passkeys.register.
+  // An account whose passkeys were all removed cannot confirm: an enroll link goes to its address ({confirm: 'email'})
+  // and the passkey is created on the link's page, as in recovery.
   ['account.passkeys.add', async (p, conn) => {
     const account = accountOf(conn);
-    const {challengeId, response, code} = p === undefined || p === null ? {} as Record<string, any> : object(p);
+    const {challengeId, response} = p === undefined || p === null ? {} as Record<string, any> : object(p);
     const ctx = conn.ctx;
-    if (ctx.db.prepare('SELECT 1 FROM passkeys WHERE account_id = ?').get(account)) {
-      if (challengeId === undefined) return {confirm: 'passkey', ...await authenticationOptions(ctx, 'confirm', account)};
-      if (await verifyPasskey(ctx, challengeId, response, 'confirm') !== account) throw unauthorized();
-    } else {
-      const email = requireAccount(ctx, account).email;
-      if (code === undefined) { await requestCode(ctx, email, {purpose: 'passkey', account}); return {confirm: 'email'}; }
-      if (await verifyCode(ctx, email, code, 'passkey') !== account) throw unauthorized();
+    if (!ctx.db.prepare('SELECT 1 FROM passkeys WHERE account_id = ?').get(account)) {
+      await requestLink(ctx, requireAccount(ctx, account).email);
+      return {confirm: 'email'};
     }
+    if (challengeId === undefined) return {confirm: 'passkey', ...await authenticationOptions(ctx, 'confirm', account)};
+    if (await verifyPasskey(ctx, challengeId, response, 'confirm') !== account) throw unauthorized();
     return registrationOptions(ctx, account);
   }],
   ['account.passkeys.register', async (p, conn) => {
     const account = accountOf(conn);
     const {challengeId, response, name} = object(p);
     const row = conn.ctx.db.prepare("SELECT account_id FROM challenges WHERE id = ? AND purpose = 'register'").get(String(challengeId)) as any;
-    if (!row || row.account_id !== account) throw new PappaiError('pappai.permission_denied', 'Invalid passkey, code or session');
+    if (!row || row.account_id !== account) throw unauthorized();
     await registerPasskey(conn.ctx, challengeId, response, name);
     return {};
   }],
@@ -88,27 +102,13 @@ export const ACCOUNT_OPS: [string, Op][] = [
     if (!/^[0-9a-f]{16}$/.test(id) || !conn.ctx.db.prepare("DELETE FROM sessions WHERE account_id = ? AND substr(hash, 1, 16) = ?").run(accountOf(conn), id).changes) throw notFound();
     return {};
   }],
-  // A code goes to the new address; the change applies after account.email.confirm, and the old address is told.
-  // The answer never tells whether another account uses the address: that address gets a notice instead of a code.
+  // A link goes to the new address; the change applies when the link is opened (confirmEmail), and the old address is
+  // told. The answer never tells whether another account uses the address: that address gets a notice instead of a link.
   ['account.email.change', async (p, conn) => {
     const account = accountOf(conn);
-    return requestCode(conn.ctx, normalizeEmail(object(p).email), {purpose: 'email', account});
+    return requestLink(conn.ctx, normalizeEmail(object(p).email), {purpose: 'email', account});
   }],
   // The leases one of the account's USERs holds, for the identity switcher. Listed whatever the tab's identity can
   // see, because each USER may use its own leases.
   ['account.leases', (_p, conn) => ({leases: heldLeases(conn.ctx, accountOf(conn))})],
-  ['account.email.confirm', async (p, conn) => {
-    const account = accountOf(conn);
-    const {email, code} = object(p);
-    if (await verifyCode(conn.ctx, email, code, 'email') !== account) throw new PappaiError('pappai.permission_denied', 'Invalid or expired code');
-    const old = requireAccount(conn.ctx, account).email;
-    setEmail(conn.ctx, account, email);
-    conn.ctx.bus.emit('~', '$.accounts.changed', {account});
-    // The change is made; the notice to the old address is best effort and never turns it into a failure.
-    try {
-      await mailer(conn.ctx)?.({to: old, subject: 'Your pappai email changed',
-        text: `The email address of your pappai account was changed to ${normalizeEmail(email)}. If you did not do this, contact the operator.`});
-    } catch (e: any) { console.error('[pappai] cannot tell the old address about an email change:', e?.message ?? e); }
-    return {};
-  }],
 ];

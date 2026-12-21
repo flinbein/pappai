@@ -30,6 +30,38 @@ export function authenticator(origin: string) {
   };
 }
 
+// The newest emailed link (to `to`, when given): its panel path and token.
+export function linkOf(mails: {to: string; text: string}[], to?: string): {url: string; path: string; token: string} {
+  const m = [...mails].reverse().find(x => !to || x.to === to);
+  const match = m && /(https?:\/\/[^\s/]+)(\/(?:enroll|confirm-email)\?token=([A-Za-z0-9_-]+))/.exec(m.text);
+  if (!match) throw new Error(`No link in the mail: ${m?.text}`);
+  return {url: match[1] + match[2], path: match[2], token: match[3]};
+}
+
+type Client = Awaited<ReturnType<typeof client>>;
+type Key = ReturnType<typeof authenticator>;
+
+// Opens an enroll link the way the panel's enroll page does: creates a passkey for the link's account (no session).
+export async function enroll(c: Client, token: string, key: Key, name?: string) {
+  const start = await c.req('POST', '/api/auth/enroll/options', {token});
+  if (start.status !== 200) return start;
+  return c.req('POST', '/api/auth/enroll/verify', {token, challengeId: start.body.challengeId, response: key(start.body.options.challenge, true), ...(name ? {name} : {})});
+}
+
+export async function passkeyLogin(c: Client, key: Key, opts: {badSignature?: boolean} = {}) {
+  const start = await c.req('POST', '/api/auth/passkey/options', {});
+  return c.req('POST', '/api/auth/passkey/login', {challengeId: start.body.challengeId, response: key(start.body.options.challenge, false, opts)});
+}
+
+// A new person's first sign-in: ask for a link, open it and create a passkey, then sign in with that passkey.
+export async function firstSignIn(c: Client, key: Key, email: string, mails: {to: string; text: string}[]) {
+  const asked = await c.req('POST', '/api/auth/link', {email});
+  if (asked.status !== 200) throw new Error(JSON.stringify(asked.body));
+  const made = await enroll(c, linkOf(mails, email).token, key);
+  if (made.status !== 200) throw new Error(JSON.stringify(made.body));
+  return passkeyLogin(c, key);
+}
+
 // A browser-like client: keeps the session cookie and sends the configured Origin.
 export async function client(server: Server, origin: string) {
   if (!server.listening) { server.listen(0, '127.0.0.1'); await once(server, 'listening'); }

@@ -121,14 +121,14 @@ function smtpSink() {
   return {
     server, mails,
     listen: () => new Promise(r => server.listen(0, '0.0.0.0', () => r(server.address().port))),
-    // The newest code sent to `to` after `since` mails were received.
-    async code(to, since, timeout = 20_000) {
+    // The newest link (enroll or email confirmation) sent to `to` after `since` mails were received.
+    async link(to, since, timeout = 20_000) {
       const end = Date.now() + timeout;
       for (;;) {
         const m = mails.slice(since).reverse().find(x => x.rcpt.includes(to) || x.to.includes(to));
-        const code = m && /is (\d{6})\./.exec(m.body)?.[1];
-        if (code) return code;
-        if (Date.now() > end) throw new Error(`No code arrived for ${to} (mails: ${mails.length})`);
+        const link = m && /https?:\/\/\S+?\/(?:enroll|confirm-email)\?token=[A-Za-z0-9_-]+/.exec(m.body)?.[0];
+        if (link) return link;
+        if (Date.now() > end) throw new Error(`No link arrived for ${to} (mails: ${mails.length})`);
         await new Promise(r => { waiters.push(r); setTimeout(r, 500); });
       }
     },
@@ -207,16 +207,28 @@ const gone = (locator, timeout = TIMEOUT) => locator.first().waitFor({state: 'hi
 let ORIGIN;
 const smtp = smtpSink();
 
-async function signInWithCode(p, email) {
+// Opens an emailed enroll link in the page and creates a passkey there; the page then sends the person to sign in.
+// The panel's enroll page is planned: its labels here are the expected ones.
+async function enrollFromLink(p, link) {
+  assert(link.startsWith(`${ORIGIN}/enroll?token=`), `an enroll link on the panel origin: ${link}`);
+  await p.page.goto(link);
+  await seen(p.page.getByRole('heading', {name: 'Create a passkey'}));
+  await p.page.getByRole('button', {name: 'Create a passkey'}).click();
+  await p.page.waitForURL(u => !u.pathname.startsWith('/enroll'), {timeout: TIMEOUT});
+}
+
+// A new person: ask for a link, open it from the mail and create a passkey, then sign in with that passkey.
+async function signInWithLink(p, email) {
   await p.page.goto(ORIGIN);
   await seen(p.page.getByRole('heading', {name: 'Sign in to your workspace'}));
-  await p.page.getByText('Lost access? Email me a code').click();
+  await p.page.getByText('Lost access? Email me a link').click();
   await p.page.getByLabel('Email').fill(email);
   const since = smtp.mails.length;
-  await p.page.getByRole('button', {name: 'Send code'}).click();
-  await seen(p.page.getByText('If an account uses this address, a code is on its way.'), 60_000);
-  await p.page.getByLabel('Code').fill(await smtp.code(email, since));
-  await p.page.getByRole('button', {name: 'Create a passkey and sign in'}).click();
+  await p.page.getByRole('button', {name: 'Send link'}).click();
+  await seen(p.page.getByText('If an account uses this address, a link is on its way.'), 60_000);
+  await enrollFromLink(p, await smtp.link(email, since));
+  await seen(p.page.getByRole('heading', {name: 'Sign in to your workspace'}));
+  await p.page.getByRole('button', {name: 'Sign in with passkey'}).click();
 }
 
 const switcher = page => page.getByLabel('Act as');
@@ -343,7 +355,7 @@ async function cleanup() {
 
 async function signInAndPasskeys() {
   const A = S.A = await newPanel('alice');
-  await signInWithCode(A, S.aliceEmail);
+  await signInWithLink(A, S.aliceEmail);
   // Two USERs: the tab asks which one to act as.
   await seen(A.page.getByRole('heading', {name: 'Act as'}));
   await A.page.locator('.v2-choose').getByRole('button', {name: 'Alice', exact: true}).click();
@@ -365,29 +377,24 @@ async function signInAndPasskeys() {
   assert(await identityLabel(second) === 'Alice ops', 'the second tab keeps its own identity');
   await second.close();
 
-  // The account page: the passkey from the code sign-in, removed; adding one then needs an email code.
+  // The account page: the passkey from the first sign-in, removed; adding one then goes through an emailed link.
   await nav(A.page, 'Account');
   await seen(A.page.getByRole('heading', {name: 'Your account'}));
   const keys = A.page.locator('section.v2-form h2:has-text("Passkeys") + ul > li');
-  await until(async () => (await keys.count()) === 1, 'one passkey after the code sign-in');
+  await until(async () => (await keys.count()) === 1, 'one passkey after the first sign-in');
   A.page.answers.push(true);
   await keys.first().getByRole('button', {name: 'Remove'}).click();
   await until(async () => (await keys.count()) === 0, 'the passkey is removed');
   await A.cdp.send('WebAuthn.clearCredentials', {authenticatorId: A.authenticatorId});
   const since = smtp.mails.length;
-  // The code is read from the sink while the prompt waits: answer the prompt when it opens.
-  A.page.removeAllListeners('dialog');
-  const prompted = new Promise((resolve, reject) => {
-    A.page.once('dialog', resolve);
-    setTimeout(() => reject(new Failure('Add a passkey did not ask for a code')), TIMEOUT);
-  });
-  const added = A.page.getByRole('button', {name: 'Add a passkey'}).click();
-  const dialog = await prompted;
-  assert(/code was sent to alice@e2e\.test/.test(dialog.message()), `the prompt asks for the emailed code: ${dialog.message()}`);
-  await dialog.accept(await smtp.code(S.aliceEmail, since));
-  await added;
-  restoreDialogs(A.page);
-  await seen(A.page.getByText('Passkey added.'));
+  await A.page.getByRole('button', {name: 'Add a passkey'}).click();
+  await seen(A.page.getByText(/link was sent to alice@e2e\.test/));
+  // The link opens in the same browser, still signed in; the enroll page works with or without a session.
+  await enrollFromLink(A, await smtp.link(S.aliceEmail, since));
+  await A.page.goto(ORIGIN);
+  await seen(A.page.locator('.v2-switcher, .v2-choose'));
+  if (await A.page.locator('.v2-choose').isVisible()) await A.page.locator('.v2-choose').getByRole('button', {name: 'Alice', exact: true}).click();
+  await nav(A.page, 'Account');
   await until(async () => (await keys.count()) === 1, 'the new passkey is listed');
 
   // Sign out, then sign in with the passkey.
@@ -398,16 +405,6 @@ async function signInAndPasskeys() {
   if (await A.page.locator('.v2-choose').isVisible()) await A.page.locator('.v2-choose').getByRole('button', {name: 'Alice', exact: true}).click();
   await seen(A.page.locator('.v2-switcher'));
   assert(await identityLabel(A.page) === 'Alice', 'signed in with the passkey as Alice');
-}
-
-// Reinstalls the default dialog handler of track() after a test took over dialogs.
-function restoreDialogs(page) {
-  page.removeAllListeners('dialog');
-  page.on('dialog', async d => {
-    page.dialogs.push(`${d.type()}: ${d.message()}`);
-    const a = page.answers.shift();
-    if (a === false) await d.dismiss(); else await d.accept(typeof a === 'string' ? a : d.defaultValue());
-  });
 }
 
 async function ownerElevation() {
@@ -488,7 +485,7 @@ async function treeAndCreate() {
 
   // Bob signs in in a second browser context.
   const B = S.B = await newPanel('bob');
-  await signInWithCode(B, S.bobEmail);
+  await signInWithLink(B, S.bobEmail);
   await seen(B.page.locator('.v2-tree'));
   assert(await identityLabel(B.page) === 'Bob', 'Bob acts as his only USER');
 

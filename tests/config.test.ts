@@ -16,7 +16,7 @@ test('minimal config gets defaults and an smtp warning', () => {
   assert.equal(config.paths.data, '/var/lib/pappai');
   assert.equal(config.paths.sockets, '/run/pappai-sockets');
   assert.equal(config.paths.tmp, '/var/lib/pappai/tmp');
-  assert.deepEqual(warnings, ['SMTP is not configured. Email sign-in codes are unavailable.']);
+  assert.deepEqual(warnings, ['SMTP is not configured. Emailed sign-in links are unavailable, so nobody can create a passkey.']);
 });
 
 test('full config has no warnings', () => {

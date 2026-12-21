@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createAccount } from '../src/accounts.ts';
 import { createHttpServer } from '../src/http.ts';
 import { appWorld } from './apps-helpers.ts';
-import { authenticator, client } from './webauthn-helpers.ts';
+import { authenticator, client, firstSignIn } from './webauthn-helpers.ts';
 
 const ORIGIN = 'http://localhost:3000';
 
@@ -11,13 +11,10 @@ const servers: import('node:http').Server[] = [];
 const serve = (w: ReturnType<typeof appWorld>) => { const s = createHttpServer(w.ctx); servers.push(s); return s; };
 test.after(() => { for (const s of servers) s.close(); });
 
-async function signedIn(w: ReturnType<typeof appWorld>, email: string, mails: {text: string}[]) {
+async function signedIn(w: ReturnType<typeof appWorld>, email: string, mails: {to: string; text: string}[]) {
   const c = await client(serve(w), ORIGIN);
   const key = authenticator(ORIGIN);
-  await c.req('POST', '/api/auth/code', {email});
-  const code = /\b(\d{6})\b/.exec(mails.at(-1)!.text)![1];
-  const start = await c.req('POST', '/api/auth/code/verify', {email, code});
-  await c.req('POST', '/api/auth/passkey/register', {challengeId: start.body.challengeId, response: key(start.body.options.challenge, true)});
+  await firstSignIn(c, key, email, mails);
   return {c, key};
 }
 

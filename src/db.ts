@@ -132,6 +132,21 @@ const migrations: string[] = [
   CREATE INDEX code_failures_email ON code_failures(email, purpose);
   CREATE INDEX code_requests_email ON code_requests(email);
   ALTER TABLE leases ADD COLUMN tmp_dir TEXT;`,
+  // Emailed one-time links replace sign-in codes: a link stores only the SHA-256 of its token; link_requests keeps the
+  // hourly send limit per address.
+  `DROP TABLE email_codes;
+  DROP TABLE code_failures;
+  DROP INDEX code_requests_email;
+  ALTER TABLE code_requests RENAME TO link_requests;
+  CREATE INDEX link_requests_email ON link_requests(email);
+  CREATE TABLE email_links (
+    hash TEXT PRIMARY KEY,
+    purpose TEXT NOT NULL CHECK (purpose IN ('enroll', 'email')),
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    expires INTEGER NOT NULL
+  );
+  CREATE INDEX email_links_account ON email_links(account_id);`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

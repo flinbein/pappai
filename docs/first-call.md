@@ -53,13 +53,13 @@ The call prints `"Hello, Ann"`. An input without `name` fails with `pappai.inval
 
 ## Sign in to the panel
 
-The panel needs SMTP in the configuration: the first sign-in is an email code, after which you register a passkey. Create an owner account and a USER for yourself:
+The panel needs SMTP in the configuration: a new person creates a passkey through an emailed link, then signs in with it. Create an owner account and a USER for yourself:
 
 ```sh
 ACCOUNT=$(pappai call '~' '$.accounts.create' '{"email": "you@example.org", "owner": true}' | jq -r .id)
 pappai call '~/+' '$.new.user' "{\"name\": \"you\", \"account\": \"$ACCOUNT\", \"permissions\": null, \"files\": {\"open\": [{\"action\": \"open\"}]}}"
 ```
 
-`permissions: null` and opening every received key give this USER full access; see [permissions](permissions.md) and [file access](files.md) for narrower setups. Open the panel's origin, choose **Email me a code**, enter the code and register a passkey. See [accounts and sign-in](accounts.md).
+`permissions: null` and opening every received key give this USER full access; see [permissions](permissions.md) and [file access](files.md) for narrower setups. Open the panel's origin and ask for a link with your address. Open the link from the email, create a passkey, and sign in with it on the sign-in page. See [accounts and sign-in](accounts.md).
 
 Next: [an APP from a manifest](app-setup.md) with its own files, secrets and a persistent handler.

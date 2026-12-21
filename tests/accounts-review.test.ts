@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAccount, revokeAccount, setEmail } from '../src/accounts.ts';
-import { registrationOptions, requestCode, verifyCode } from '../src/auth.ts';
+import { enrollOptions, registrationOptions, requestLink } from '../src/auth.ts';
 import { appWorld } from './apps-helpers.ts';
+import { linkOf } from './webauthn-helpers.ts';
 
 function world() {
   const w = appWorld();
@@ -13,26 +14,25 @@ function world() {
 }
 const fails = async (p: Promise<unknown>) => { try { await p; return 'ok'; } catch (e: any) { return e.code; } };
 
-test('revoke drops pending registrations and codes; an email change drops codes of the old address', async t => {
+test('revoke drops pending registrations and links; an email change drops links sent before it', async t => {
   const w = world(); t.after(() => w.stopAll());
   const {challengeId} = await registrationOptions(w.ctx, w.acc.id);
-  await requestCode(w.ctx, 'ana@example.test');
-  await new Promise(r => setTimeout(r, 20));
+  await requestLink(w.ctx, 'ana@example.test');
   revokeAccount(w.ctx, w.acc.id);
   assert.equal(w.ctx.db.prepare('SELECT COUNT(*) AS n FROM challenges WHERE id = ?').get(challengeId)!.n, 0);
-  assert.equal(w.ctx.db.prepare('SELECT COUNT(*) AS n FROM email_codes').get()!.n, 0);
-  await requestCode(w.ctx, 'ana@example.test');
-  await new Promise(r => setTimeout(r, 20));
-  const code = /\b(\d{6})\b/.exec(w.mails.at(-1)!.text)![1];
+  assert.equal(w.ctx.db.prepare('SELECT COUNT(*) AS n FROM email_links').get()!.n, 0);
+  assert.equal(await fails(enrollOptions(w.ctx, linkOf(w.mails).token)), 'pappai.permission_denied');
+  await requestLink(w.ctx, 'ana@example.test');
+  const {token} = linkOf(w.mails);
   setEmail(w.ctx, w.acc.id, 'ana2@example.test');
-  assert.equal(await fails(verifyCode(w.ctx, 'ana@example.test', code)), 'pappai.permission_denied');
+  assert.equal(await fails(enrollOptions(w.ctx, token)), 'pappai.permission_denied');
 });
 
-test('a code request answers at once even when mail is slow or failing', async t => {
+test('a link request answers at once even when mail is slow or failing', async t => {
   const w = world(); t.after(() => w.stopAll());
   w.ctx.mail = () => new Promise((_, reject) => setTimeout(() => reject(new Error('smtp down')), 400));
   const t0 = Date.now();
-  assert.deepEqual(await requestCode(w.ctx, 'ana@example.test'), {sent: true});
+  assert.deepEqual(await requestLink(w.ctx, 'ana@example.test'), {sent: true});
   assert.ok(Date.now() - t0 < 200, `took ${Date.now() - t0} ms`);
   await new Promise(r => setTimeout(r, 500));
 });

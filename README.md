@@ -13,7 +13,7 @@ docker compose up -d --build
 docker compose exec controller pappai call '~' '$.accounts.create' '{"email": "you@example.org", "owner": true}'
 ```
 
-Then open the origin, ask for an email code and register a passkey. [First call with the CLI](docs/first-call.md) walks through creating and calling an APP.
+Then open the origin and ask for a link; open it from the email, create a passkey and sign in with it. [First call with the CLI](docs/first-call.md) walks through creating and calling an APP.
 
 ## Documentation
 

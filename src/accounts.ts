@@ -66,9 +66,9 @@ export function setEmail(ctx: Context, id: string, email: string): void {
   dropPending(ctx, id);
 }
 
-// Codes and passkey challenges issued for the account stop working (after revoke or an email change).
+// Emailed links and passkey challenges issued for the account stop working (after revoke or an email change).
 function dropPending(ctx: Context, id: string) {
-  ctx.db.prepare('DELETE FROM email_codes WHERE account_id = ?').run(id);
+  ctx.db.prepare('DELETE FROM email_links WHERE account_id = ?').run(id);
   ctx.db.prepare('DELETE FROM challenges WHERE account_id = ?').run(id);
 }
 
@@ -78,7 +78,7 @@ export function setOwner(ctx: Context, id: string, owner: boolean): void {
   ctx.db.prepare('UPDATE accounts SET owner = ? WHERE id = ?').run(owner ? 1 : 0, id);
 }
 
-// Ends every session and removes every passkey; the person signs in again with an email code.
+// Ends every session and removes every passkey; the person asks for an enroll link, creates a passkey and signs in.
 export function revokeAccount(ctx: Context, id: string): void {
   requireAccount(ctx, id);
   ctx.db.prepare('DELETE FROM sessions WHERE account_id = ?').run(id);

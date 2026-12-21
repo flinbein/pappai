@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { heldLeases } from '../src/account-ops.ts';
+import { confirmEmail, heldLeases } from '../src/account-ops.ts';
+import { linkOf } from './webauthn-helpers.ts';
 import { createAccount } from '../src/accounts.ts';
 import { createSession, sha256 } from '../src/auth.ts';
 import { Connection } from '../src/connection.ts';
@@ -51,17 +52,21 @@ test('own passkeys and sessions only', async t => {
   assert.equal((await w.web()('account.get')).error.code, 'pappai.permission_denied', 'sockets have no account');
 });
 
-test('changing one\'s email: a code to the new address, a notice to the old one', async t => {
+test('changing one\'s email: a link to the new address, a notice to the old one', async t => {
   const w = world(); t.after(() => w.stopAll());
   const me = w.web(w.ana.id);
   assert.deepEqual((await me('account.email.change', {email: 'bob@example.test'})).result, {sent: true}, 'no hint that the address is taken');
   assert.deepEqual((await me('account.email.change', {email: 'ana2@example.test'})).result, {sent: true});
   assert.equal(w.mails.at(-1)!.to, 'ana2@example.test');
-  const code = /\b(\d{6})\b/.exec(w.mails.at(-1)!.text)![1];
-  assert.equal((await me('account.email.confirm', {email: 'ana2@example.test', code: code === '000000' ? '111111' : '000000'})).error.code, 'pappai.permission_denied');
-  assert.deepEqual((await me('account.email.confirm', {email: 'ana2@example.test', code})).result, {});
+  const {url, token} = linkOf(w.mails, 'ana2@example.test');
+  assert.equal(url, `http://localhost:3000/confirm-email?token=${token}`);
+  assert.equal((await me('account.email.confirm', {email: 'ana2@example.test', token})).error.code, 'pappai.not_found', 'confirmation is the link, not an operation');
+  assert.equal((await me('account.get')).result.email, 'ana@example.test', 'nothing changes before the link is opened');
+  await assert.rejects(confirmEmail(w.ctx, 'A'.repeat(43)), (e: any) => e.code === 'pappai.permission_denied');
+  assert.deepEqual(await confirmEmail(w.ctx, token), {});
   assert.equal((await me('account.get')).result.email, 'ana2@example.test');
   assert.equal(w.mails.at(-1)!.to, 'ana@example.test', 'the old address is told');
+  await assert.rejects(confirmEmail(w.ctx, token), (e: any) => e.message === 'This link has expired or was already used');
 });
 
 test('account.leases lists the leases held by the account\'s USERs, inactive ones with a reason', async t => {

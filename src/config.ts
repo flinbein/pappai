@@ -79,6 +79,6 @@ export function loadConfig(path: string): {config: Config; warnings: string[]} {
   try { url = new URL(value.origin); } catch { /* port out of range */ }
   if (!url || Number(url.port || 0) > 65535) throw new ConfigError(`Invalid configuration in ${path}: /origin is not a valid origin`);
   value.origin = url.origin;
-  const warnings = value.smtp ? [] : ['SMTP is not configured. Email sign-in codes are unavailable.'];
+  const warnings = value.smtp ? [] : ['SMTP is not configured. Emailed sign-in links are unavailable, so nobody can create a passkey.'];
   return {config: value, warnings};
 }

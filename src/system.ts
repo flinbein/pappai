@@ -10,6 +10,7 @@ import { validateFiles } from './files-format.ts';
 import { contractOf, validateManifest } from './manifest.ts';
 import { listSecrets, setSecret } from './secrets.ts';
 import { mailer } from './mail.ts';
+import { requestLink } from './auth.ts';
 import { accountView, createAccount, listAccounts, deleteAccount, getAccount, requireAccount, revokeAccount, setEmail, setOwner } from './accounts.ts';
 import { filesState } from './files-state.ts';
 import { computeKeys } from './keys.ts';
@@ -188,6 +189,10 @@ export const SYSTEM_METHODS: Record<string, Method> = {
       conn.ctx.bus.emit('~', '$.accounts.changed', {account});
       return {};
     }},
+  // Emails the account's own address an enroll link (as the sign-in page does) and never returns the token, so nobody
+  // signs in on behalf of someone else. Shares the hourly limit of that address.
+  '$.accounts.link': {readOnly: false, types: ['workspace'], schema: obj({account: id}, ['account']), access: accountsCaller,
+    handler: (conn, _node, {account}) => requestLink(conn.ctx, requireAccount(conn.ctx, account).email)},
   '$.accounts.setOwner': {readOnly: false, types: ['workspace'], schema: obj({account: id, owner: {type: 'boolean'}}, ['account', 'owner']), access: ownersOnly,
     handler: (conn, _node, {account, owner}) => { setOwner(conn.ctx, account, owner); conn.ctx.bus.emit('~', '$.accounts.changed', {account}); return {}; }},
   '$.new.lease': {readOnly: false, types: ['app', 'user'], plus: true, schema: LEASE_SCHEMA,

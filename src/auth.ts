@@ -1,5 +1,6 @@
-// Sign-in: one-time email codes, passkeys, sessions and owner elevation.
-import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+// Sign-in: emailed one-time links (a link lets a person create a passkey, never signs in), passkeys, sessions and
+// owner elevation.
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
@@ -10,45 +11,44 @@ import { requireMailer } from './mail.ts';
 import { PappaiError } from './protocol.ts';
 
 const MINUTE = 60_000;
-export const CODE_TTL = 10 * MINUTE;
-// Wrong attempts are counted per address over a rolling hour, not per code: a new code does not reset them.
-const CODE_FAILURES_PER_HOUR = 25;
-const CODE_REQUESTS_PER_HOUR = 5;
+export const LINK_TTL = 10 * MINUTE;
+const LINK_REQUESTS_PER_HOUR = 5;
 // Unauthenticated routes store pending entries; these caps bound the tables whatever the traffic (no per-IP limits:
 // behind a proxy the address is unreliable).
-export const MAX_PENDING_CODE_REQUESTS = 10_000;
+export const MAX_PENDING_LINK_REQUESTS = 10_000;
 export const MAX_PENDING_CHALLENGES = 10_000;
 
 export const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
-const badCode = () => new PappaiError('pappai.permission_denied', 'Invalid or expired code');
-export type CodePurpose = 'signin' | 'email' | 'passkey';
+// enroll: create a passkey for the account (first sign-in and recovery); email: make the address the account's email.
+export type LinkPurpose = 'enroll' | 'email';
+const usedLink = () => new PappaiError('pappai.permission_denied', 'This link has expired or was already used');
 
-// Drops what has outlived its use: request and failure records older than an hour, expired codes and challenges.
+// Drops what has outlived its use: link requests older than an hour, expired links and challenges.
 export function pruneAuth(ctx: Context, now = Date.now()): void {
-  ctx.db.prepare('DELETE FROM code_requests WHERE at < ?').run(now - 60 * MINUTE);
-  ctx.db.prepare('DELETE FROM code_failures WHERE at < ?').run(now - 60 * MINUTE);
-  ctx.db.prepare('DELETE FROM email_codes WHERE expires < ?').run(now);
+  ctx.db.prepare('DELETE FROM link_requests WHERE at < ?').run(now - 60 * MINUTE);
+  ctx.db.prepare('DELETE FROM email_links WHERE expires < ?').run(now);
   ctx.db.prepare('DELETE FROM challenges WHERE expires < ?').run(now);
 }
 
-// Sends a code when the address belongs to an account (or, for an email change, to the new address). The answer
-// never tells whether an account exists. At most five codes an hour per address; the newest code replaces older ones.
-// An email change to an address another account uses sends that address a notice instead of a code.
-export async function requestCode(ctx: Context, address: unknown, opts: {purpose?: CodePurpose; account?: string} = {}): Promise<{sent: true}> {
+// Emails a one-time link: for `enroll`, to the account that uses the address; for `email`, to the new address of
+// opts.account. The answer never tells whether an account exists. At most five links an hour per address; a newer link
+// of the same account and purpose replaces older ones. An email change to an address another account uses sends that
+// address a notice instead of a link. The token is 32 random bytes; only its SHA-256 is stored.
+export async function requestLink(ctx: Context, address: unknown, opts: {purpose?: LinkPurpose; account?: string} = {}): Promise<{sent: true}> {
   const send = requireMailer(ctx);
   const email = normalizeEmail(address);
-  const purpose = opts.purpose ?? 'signin';
+  const purpose = opts.purpose ?? 'enroll';
   const now = Date.now();
   pruneAuth(ctx, now);
-  if ((ctx.db.prepare('SELECT COUNT(*) AS n FROM code_requests').get() as {n: number}).n >= MAX_PENDING_CODE_REQUESTS) {
-    console.warn('[pappai] too many code requests in the last hour; ignoring new ones');
+  if ((ctx.db.prepare('SELECT COUNT(*) AS n FROM link_requests').get() as {n: number}).n >= MAX_PENDING_LINK_REQUESTS) {
+    console.warn('[pappai] too many link requests in the last hour; ignoring new ones');
     return {sent: true};
   }
-  const recent = (ctx.db.prepare('SELECT COUNT(*) AS n FROM code_requests WHERE email = ?').get(email) as {n: number}).n;
-  ctx.db.prepare('INSERT INTO code_requests (email, at) VALUES (?, ?)').run(email, now);
-  if (recent >= CODE_REQUESTS_PER_HOUR) return {sent: true};
+  const recent = (ctx.db.prepare('SELECT COUNT(*) AS n FROM link_requests WHERE email = ?').get(email) as {n: number}).n;
+  ctx.db.prepare('INSERT INTO link_requests (email, at) VALUES (?, ?)').run(email, now);
+  if (recent >= LINK_REQUESTS_PER_HOUR) return {sent: true};
   // Sent in the background: waiting for SMTP would tell a known address from an unknown one.
-  const mail = (subject: string, text: string) => { send({to: email, subject, text}).catch(e => console.error('[pappai] cannot send a code:', e?.message ?? e)); };
+  const mail = (subject: string, text: string) => { send({to: email, subject, text}).catch(e => console.error('[pappai] cannot send a link:', e?.message ?? e)); };
   if (purpose === 'email') {
     const holder = accountByEmail(ctx, email);
     if (holder && holder.id !== opts.account) {
@@ -56,35 +56,48 @@ export async function requestCode(ctx: Context, address: unknown, opts: {purpose
       return {sent: true};
     }
   }
-  const account = purpose === 'signin' ? accountByEmail(ctx, email)?.id : opts.account;
+  const account = purpose === 'enroll' ? accountByEmail(ctx, email)?.id : opts.account;
   if (!account) return {sent: true};
-  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-  ctx.db.prepare('INSERT OR REPLACE INTO email_codes (email, purpose, account_id, hash, expires, attempts) VALUES (?, ?, ?, ?, ?, 0)')
-    .run(email, purpose, account, sha256(`${email}:${code}`), now + CODE_TTL);
-  if (purpose === 'signin') mail('pappai sign-in code', `Your pappai sign-in code is ${code}. It expires in 10 minutes. If you did not ask for it, ignore this message.`);
-  else if (purpose === 'passkey') mail('Add a pappai passkey', `Your pappai code to add a passkey is ${code}. It expires in 10 minutes. If you did not ask for it, someone may be using your session: end your other sessions.`);
-  else mail('Confirm your pappai email', `Your pappai code to confirm this email address is ${code}. It expires in 10 minutes.`);
+  const value = token();
+  ctx.db.prepare('DELETE FROM email_links WHERE account_id = ? AND purpose = ?').run(account, purpose);
+  ctx.db.prepare('INSERT INTO email_links (hash, purpose, account_id, email, expires) VALUES (?, ?, ?, ?, ?)').run(sha256(value), purpose, account, email, now + LINK_TTL);
+  const url = `${site(ctx).origin}/${purpose === 'enroll' ? 'enroll' : 'confirm-email'}?token=${value}`;
+  if (purpose === 'enroll') mail('Create your pappai passkey', `Open this link to create a passkey for your pappai account:\n\n${url}\n\nThen sign in with the new passkey. The link works once and expires in 10 minutes. If you did not ask for it, ignore this message.`);
+  else mail('Confirm your pappai email', `Open this link to make this address the email of your pappai account:\n\n${url}\n\nThe link works once and expires in 10 minutes. If you did not ask for it, ignore this message.`);
   return {sent: true};
 }
 
-// Returns the account the code was issued for. A code works once. Wrong attempts count per address and purpose over
-// a rolling hour (25 at most); a new code does not reset them, and they do not burn the code already sent.
-export async function verifyCode(ctx: Context, address: unknown, code: unknown, purpose: CodePurpose = 'signin'): Promise<string> {
-  let email: string;
-  try { email = normalizeEmail(address); } catch { throw badCode(); }
-  const now = Date.now();
-  const row = ctx.db.prepare('SELECT * FROM email_codes WHERE email = ? AND purpose = ?').get(email, purpose) as any;
-  if (!row || row.expires < now || typeof code !== 'string') throw badCode();
-  const failures = (ctx.db.prepare('SELECT COUNT(*) AS n FROM code_failures WHERE email = ? AND purpose = ? AND at >= ?').get(email, purpose, now - 60 * MINUTE) as {n: number}).n;
-  if (failures >= CODE_FAILURES_PER_HOUR) throw badCode();
-  const given = Buffer.from(sha256(`${email}:${code.trim()}`)), stored = Buffer.from(row.hash);
-  if (given.length !== stored.length || !timingSafeEqual(given, stored)) {
-    // Recorded only while a code exists, so that the table grows only for real accounts.
-    ctx.db.prepare('INSERT INTO code_failures (email, purpose, at) VALUES (?, ?, ?)').run(email, purpose, now);
-    throw badCode();
-  }
-  ctx.db.prepare('DELETE FROM email_codes WHERE email = ? AND purpose = ?').run(email, purpose);
-  return row.account_id;
+// The account and address of a valid link, without using it up.
+export function findLink(ctx: Context, value: unknown, purpose: LinkPurpose): {account: string; email: string} {
+  if (typeof value !== 'string' || value.length > 100) throw usedLink();
+  const row = ctx.db.prepare('SELECT account_id, email, expires FROM email_links WHERE hash = ? AND purpose = ?').get(sha256(value), purpose) as any;
+  if (!row || row.expires < Date.now()) throw usedLink();
+  return {account: row.account_id, email: row.email};
+}
+
+export function useLink(ctx: Context, value: unknown, purpose: LinkPurpose): {account: string; email: string} {
+  const link = findLink(ctx, value, purpose);
+  ctx.db.prepare('DELETE FROM email_links WHERE hash = ?').run(sha256(value as string));
+  return link;
+}
+
+// The enroll page: registration options for the link's account. Asking does not use the link.
+export async function enrollOptions(ctx: Context, value: unknown) {
+  const {account} = findLink(ctx, value, 'enroll');
+  const a = getAccount(ctx, account);
+  if (!a) throw usedLink();
+  return {...await registrationOptions(ctx, account), email: a.email};
+}
+
+// Stores the passkey and uses the link up; opens no session (the person then signs in with the new passkey). A failed
+// registration leaves the link usable.
+export async function enrollPasskey(ctx: Context, value: unknown, challengeId: unknown, response: unknown, name?: unknown): Promise<{}> {
+  findLink(ctx, value, 'enroll');
+  await registerPasskey(ctx, challengeId, response, name, account => {
+    if (findLink(ctx, value, 'enroll').account !== account) throw unauthorized();
+    useLink(ctx, value, 'enroll');
+  });
+  return {};
 }
 
 // ---- Passkeys and sessions ----
@@ -95,7 +108,7 @@ export const SESSION_TTL = 30 * DAY;
 export const SESSION_IDLE = 7 * DAY;
 export const ELEVATION_IDLE = 15 * MINUTE;
 const CHALLENGE_TTL = 5 * MINUTE;
-export const unauthorized = () => new PappaiError('pappai.permission_denied', 'Invalid passkey, code or session');
+export const unauthorized = () => new PappaiError('pappai.permission_denied', 'Invalid passkey or session');
 
 const site = (ctx: Context) => {
   const url = new URL(ctx.config?.origin ?? 'http://localhost:3000');
@@ -122,7 +135,8 @@ function takeChallenge(ctx: Context, id: unknown, purpose: string): {challenge: 
   return {challenge: row.challenge, account: row.account_id};
 }
 
-// Registration options for a new passkey of the account (after an email code, or from a signed-in session).
+// Registration options for a new passkey of the account (from an enroll link, or from a signed-in session after a
+// passkey confirmation).
 export async function registrationOptions(ctx: Context, account: string) {
   const a = getAccount(ctx, account);
   if (!a) throw unauthorized();
@@ -133,7 +147,9 @@ export async function registrationOptions(ctx: Context, account: string) {
   return {challengeId: saveChallenge(ctx, options.challenge, 'register', account), options};
 }
 
-export async function registerPasskey(ctx: Context, challengeId: unknown, response: unknown, name: unknown): Promise<string> {
+// beforeStore runs after verification and right before the passkey is stored, with nothing awaited in between: it may
+// refuse, or use up a link atomically with the store.
+export async function registerPasskey(ctx: Context, challengeId: unknown, response: unknown, name: unknown, beforeStore?: (account: string) => void): Promise<string> {
   const {challenge, account} = takeChallenge(ctx, challengeId, 'register');
   const {origin, rpID} = site(ctx);
   const v = await verifyRegistrationResponse({response: response as RegistrationResponseJSON, expectedChallenge: challenge, expectedOrigin: origin,
@@ -142,6 +158,7 @@ export async function registerPasskey(ctx: Context, challengeId: unknown, respon
   const c = v.registrationInfo.credential;
   if (ctx.db.prepare('SELECT 1 FROM passkeys WHERE id = ?').get(c.id)) throw unauthorized();
   const label = typeof name === 'string' && name.trim() ? name.trim().slice(0, 100) : 'Passkey';
+  beforeStore?.(account);
   ctx.db.prepare('INSERT INTO passkeys (id, account_id, public_key, counter, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(c.id, account, Buffer.from(c.publicKey), c.counter, JSON.stringify(c.transports ?? []), label, Date.now());
   return account;

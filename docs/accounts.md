@@ -4,15 +4,19 @@ An account is a person outside the tree: an ID, an email address, passkeys, sess
 
 ## Signing in
 
-There are no passwords and no self-registration.
+There are no passwords and no self-registration, and only a passkey signs in. An emailed link lets a person create a passkey but never signs in by itself, so a new person, or one who lost every passkey, signs in in two steps:
 
-1. **Email me a code.** `POST /api/auth/code {email}` sends a six-digit code when the address belongs to an account. The answer is the same either way. A code lasts 10 minutes and works once; a newer code replaces it. An address gets at most five codes an hour, and at most 25 wrong attempts an hour count against it whatever the number of codes: a new code does not reset them, and wrong attempts do not burn the code already in the holder's inbox. Without per-client limits (behind a proxy the client address is unreliable), someone who keeps guessing 25 times an hour can still delay a person's sign-in by code; a passkey sign-in is unaffected. The controller also caps pending entries of these unauthenticated routes (10 000 code requests in the last hour, 10 000 open passkey challenges) and drops expired ones; while a cap is full, new codes are silently not sent and passkey options answer `Too many sign-ins are in progress`. Without SMTP in the [configuration](deploy.md#configuration) the answer is `Email is not configured. Contact the operator`.
-2. **Register a passkey.** `POST /api/auth/code/verify {email, code}` returns WebAuthn registration options and a `challengeId`; `POST /api/auth/passkey/register {challengeId, response, name?}` stores the passkey and opens a session.
-3. **Sign in with a passkey.** `POST /api/auth/passkey/options` and `POST /api/auth/passkey/login {challengeId, response}`.
+1. **Email me a link.** `POST /api/auth/link {email}` answers `{sent: true}` whether or not the address belongs to an account, and emails an account's address a link `ORIGIN/enroll?token=TOKEN`. The token is 32 random bytes (base64url); the controller stores only its SHA-256. A link lasts 10 minutes and works once; a newer link replaces it. An address gets at most five links an hour. The controller caps pending entries of these unauthenticated routes (10 000 link requests in the last hour, 10 000 open passkey challenges) and drops expired ones; while a cap is full, new links are silently not sent and passkey options answer `Too many sign-ins are in progress`. Without SMTP in the [configuration](deploy.md#configuration) the answer is `Email is not configured. Contact the operator`.
+2. **Open the link and create a passkey.** The panel's enroll page calls `POST /api/auth/enroll/options {token}`, which checks the link without using it and returns `{challengeId, options, email}` (WebAuthn registration options for the link's account), then `POST /api/auth/enroll/verify {token, challengeId, response, name?}`, which stores the passkey and uses the link up. It answers `{}` and opens no session. A failed registration leaves the link usable; an expired, used or unknown link answers 401 `This link has expired or was already used`.
+3. **Sign in with the passkey.** The enroll page sends the person to the sign-in page: `POST /api/auth/passkey/options`, then `POST /api/auth/passkey/login {challengeId, response}` opens a session.
+
+**Recovery** is the same link: it adds a passkey to the account, and the old passkeys stay until the person removes them.
+
+**Planned:** the panel's `/enroll` and `/confirm-email` pages. The controller side above is in place; the current panel still shows the older code form.
 
 A session is a cookie (`HttpOnly`, `SameSite=Strict`, `Path=/`): `__Host-pappai_session` with `Secure` on an https origin, `pappai_session` on http (such as `http://localhost`). The `__Host-` prefix keeps the cookie on the panel's host: a page on an [APP host](apps.md) under the same domain can neither set nor shadow it. Each sign-in records the account's last sign-in time (`lastSignInAt`, `null` if it never signed in). It lasts 30 days and ends after 7 idle days. `GET /api/auth/session` returns the account, its USER nodes and the leases they hold (`leases`, as `account.leases` answers), so a tab acting through a lease still lists them; `POST /api/auth/logout` ends the session. Every request that changes state must carry the configured `Origin`.
 
-Nobody receives a code or sign-in link on behalf of someone else, not even an owner.
+Links go only to the account's own address. Nobody receives a link on behalf of someone else, not even an owner: `$.accounts.link` (below) only sends the email.
 
 ## Choosing an identity
 
@@ -32,26 +36,27 @@ A signed-in web connection manages its account without permits:
 | --- | --- |
 | `account.get` | The account and its USER nodes |
 | `account.passkeys.list`, `rename({id, name})`, `delete({id})` | Own passkeys |
-| `account.passkeys.add({challengeId?, response?, code?})`, `register({challengeId, response, name?})` | Add a passkey from a signed-in session, after a fresh proof (below) |
+| `account.passkeys.add({challengeId?, response?})`, `register({challengeId, response, name?})` | Add a passkey from a signed-in session, after confirming an existing passkey (below) |
 | `account.sessions.list`, `end({id})` | Own sessions; `current` marks this one |
 | `account.leases` | Leases held by the account's USERs: `{id, name, lessor, lessorName, holder, active, reason?}`; `reason` is `suspended`, `lessorStopped` or `lessorUnavailable` |
-| `account.email.change({email})`, `confirm({email, code})` | A code goes to the new address; after confirmation the old address is told |
+| `account.email.change({email})` | A confirmation link goes to the new address (below) |
 
-**Adding a passkey** needs a fresh proof, so that a stolen session cannot plant its own passkey. `account.passkeys.add` without a proof answers what to bring: `{confirm: "passkey", challengeId, options}` when the account has a passkey (confirm it with `account.passkeys.add({challengeId, response})`), or `{confirm: "email"}` when it has none, after sending a code to the account's address (confirm with `account.passkeys.add({code})`). With the proof it returns the registration options for `account.passkeys.register`. Sign-in by email code is already such a proof.
+**Adding a passkey** needs a fresh confirmation with an existing passkey, so that a stolen session cannot plant its own passkey. `account.passkeys.add()` answers `{confirm: "passkey", challengeId, options}`; `account.passkeys.add({challengeId, response})` with the assertion returns the registration options for `account.passkeys.register`. An account whose passkeys were all removed cannot confirm: `account.passkeys.add` then emails the account's address an enroll link and answers `{confirm: "email"}`, and the passkey is created on the link's page, as in recovery.
 
-**Changing the email** answers `{sent: true}` whether or not another account uses the new address; such an address receives a notice instead of a code, so the change cannot be confirmed and nobody learns that the address is taken. Once a change is confirmed it stays applied even if the notice to the old address cannot be sent.
+**Changing the email.** `account.email.change({email})` emails the new address a link `ORIGIN/confirm-email?token=TOKEN` (10 minutes, one use, bound to the account and the new address). The panel's page calls `POST /api/auth/email/confirm {token}`: the link alone is the proof, so it works without a session, in any browser. The change applies, pending links of the account stop working, and the old address is told. The request answers `{sent: true}` whether or not another account uses the new address; such an address receives a notice instead of a link, so the change cannot be confirmed and nobody learns that the address is taken. Once a change is confirmed it stays applied even if the notice to the old address cannot be sent.
 
-**Passkeys and the origin.** A passkey is bound to the host name of the configured `origin` (the WebAuthn relying party ID), not to its scheme or port. Changing only the port or switching between http and https keeps existing passkeys valid; changing the host name makes every passkey unusable, and people sign in again with an email code.
+**Passkeys and the origin.** A passkey is bound to the host name of the configured `origin` (the WebAuthn relying party ID), not to its scheme or port. Changing only the port or switching between http and https keeps existing passkeys valid; changing the host name makes every passkey unusable, and people create new ones through an emailed link.
 
 Nobody can delete their own account.
 
 ## Administering accounts
 
-`$.accounts.list({email?})` (accounts whose address contains `email`, case-insensitive), `get({account})`, `create({email, owner?})`, `delete({account})`, `revoke({account})`, `setEmail({account, email})` and `setOwner({account, owner})` are methods of `~`. Only a USER, under its permits, or an owner connection (the administrator socket or an elevated owner) may call them; an APP, a LEASE or a TEAM is refused whatever its permits say.
+`$.accounts.list({email?})` (accounts whose address contains `email`, case-insensitive), `get({account})`, `create({email, owner?})`, `link({account})`, `delete({account})`, `revoke({account})`, `setEmail({account, email})` and `setOwner({account, owner})` are methods of `~`. Only a USER, under its permits, or an owner connection (the administrator socket or an elevated owner) may call them; an APP, a LEASE or a TEAM is refused whatever its permits say.
 
-- `create` sends no email; the person signs in with a code. Only owners create owner accounts.
-- `revoke` removes every passkey and session of the account and cancels its pending codes and passkey registrations.
+- `create` sends no email; the person asks for a link on the sign-in page. Only owners create owner accounts.
+- `link` emails the account's address an enroll link, as the sign-in page does, and answers `{sent: true}`; it never returns the token. It shares the hourly limit of the address.
+- `revoke` removes every passkey and session of the account and cancels its pending links and passkey registrations.
 - `delete` removes the account; its USER nodes stay, in `error` with the reason `account deleted`.
-- `setEmail` and `setOwner` are for owners only. `setEmail` cancels codes sent to the old address and tells the old address about the change. An owner account is deleted or revoked only by an owner, and the last owner can be neither removed nor deleted.
+- `setEmail` and `setOwner` are for owners only. `setEmail` cancels links sent before the change and tells the old address about the change. An owner account is deleted or revoked only by an owner, and the last owner can be neither removed nor deleted.
 
 `$.accounts.changed {account}` is published by `~`.

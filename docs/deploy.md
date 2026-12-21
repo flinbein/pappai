@@ -45,10 +45,10 @@ All settings are in one JSON file, `/run/secrets/pappai` by default, mounted rea
 
 | Field | Meaning |
 |---|---|
-| `origin` | Required. Public origin of the panel: `https://host[:PORT]` or `http://localhost[:PORT]`, nothing else. Passkeys are bound to its host name: changing the host makes every passkey unusable (people sign in again with an email code); changing the scheme or port does not |
+| `origin` | Required. Public origin of the panel: `https://host[:PORT]` or `http://localhost[:PORT]`, nothing else. Passkeys are bound to its host name: changing the host makes every passkey unusable (people create new ones through an emailed link); changing the scheme or port does not |
 | `listen` | `host` (default `0.0.0.0`) and `port` (default `8080`) |
 | `paths` | `data` (default `/var/lib/pappai`), `sockets` (per-process sockets, default `/run/pappai-sockets`), `tmp` (default `/var/lib/pappai/tmp`), `web` (the directory holding the panel's `index.html`, default `/run/pappai/web`) |
-| `smtp` | `host`, optional `port`, optional `tls` (`tls` or `starttls`), `user`, `password`, `from`. Without it the controller starts with a warning and email codes are unavailable; since the first sign-in of every account is an email code, nobody can sign in to the panel, and only the CLI works |
+| `smtp` | `host`, optional `port`, optional `tls` (`tls` or `starttls`), `user`, `password`, `from`. Without it the controller starts with a warning and emailed links are unavailable; since every account creates its first passkey through a link, nobody can sign in to the panel, and only the CLI works |
 | `limits` | Defaults for the workspace: `memory`, `cpu`, `processes`, `tmp` (sizes such as `512MiB`, `2GiB`) |
 | `apps` | `host`: the host name of APPs' public HTTP, with `{id}` in the first label standing for the APP's node ID. Without it, APP HTTP is off. See [HTTP](apps.md#http) |
 
@@ -130,13 +130,19 @@ volumes:
 
 ## First owner
 
-Sign-in needs an account, and accounts are created by owners. Create the first one from the container's root shell, then sign in with an email code and register a passkey:
+Sign-in needs an account, and accounts are created by owners. Create the first one from the container's root shell:
 
 ```sh
 docker compose exec controller pappai call '~' '$.accounts.create' '{"email": "you@example.eu", "owner": true}'
 ```
 
-An account acts through its USER nodes; an owner may also elevate a tab to `~`. See [first call](first-call.md#sign-in-to-the-panel) and [accounts](accounts.md).
+Then open the panel's origin and ask for a link with that address, or send it from the shell (the command prints only `{"sent": true}`; the link goes to the address and never to the terminal):
+
+```sh
+docker compose exec controller pappai call '~' '$.accounts.link' '{"account": "ACCOUNT_ID"}'
+```
+
+Open the link from the email, create a passkey, and sign in with it on the sign-in page. An account acts through its USER nodes; an owner may also elevate a tab to `~`. See [first call](first-call.md#sign-in-to-the-panel) and [accounts](accounts.md).
 
 ## Backups and upgrades
 

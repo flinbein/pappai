@@ -54,3 +54,25 @@ test('the last owner stays; deleting an account puts its users in error; revoke 
   await w.owner.call('~', '$.accounts.setEmail', {account: owner.id, email: 'new@example.test'});
   assert.equal((await w.owner.call('~', '$.accounts.get', {account: owner.id})).result.email, 'new@example.test');
 });
+
+test('$.accounts.link emails the account an enroll link and never returns it', async t => {
+  const w = world(); t.after(() => w.stopAll());
+  const mails: {to: string; text: string}[] = [];
+  w.ctx.mail = async m => { mails.push(m); };
+  const ana = await w.acc('ana@example.test');
+  const other = await w.acc('other@example.test');
+  const r = await w.owner.call('~', '$.accounts.link', {account: ana.id});
+  assert.deepEqual(r.result, {sent: true});
+  assert.deepEqual(mails.map(m => m.to), ['ana@example.test']);
+  const token = /\/enroll\?token=([A-Za-z0-9_-]+)/.exec(mails[0].text)![1];
+  assert.ok(!JSON.stringify(r).includes(token), 'the token is never returned');
+  assert.equal((await w.owner.call('~', '$.accounts.link', {account: 'missing'})).error.code, 'pappai.not_found');
+  const admin = (await w.owner.call('~/+', '$.new.user', {name: 'Admin', account: other.id, permissions: [{node: '~', methods: true}]})).result.id;
+  assert.deepEqual((await w.open(admin).call('~', '$.accounts.link', {account: ana.id})).result, {sent: true}, 'a USER under its permits');
+  const plain = (await w.owner.call('~/+', '$.new.user', {name: 'p', account: other.id, permissions: []})).result.id;
+  assert.equal((await w.open(plain).call('~', '$.accounts.link', {account: ana.id})).error.code, 'pappai.permission_denied');
+  const app = w.ctx.tree.create('~', 'app', {name: 'a', permissions: [{node: '~', methods: true}]}).id;
+  assert.equal((await w.open(app).call('~', '$.accounts.link', {account: ana.id})).error.code, 'pappai.permission_denied');
+  w.ctx.mail = undefined;
+  assert.equal((await w.owner.call('~', '$.accounts.link', {account: ana.id})).error.message, 'Email is not configured. Contact the operator');
+});
