@@ -5,7 +5,7 @@
 import { existsSync, lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { request, type IncomingMessage, type ServerResponse } from 'node:http';
-import { connect } from 'node:net';
+import { connect, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import type { Context } from './context.ts';
 import { HttpError } from './http.ts';
@@ -17,8 +17,10 @@ export { appHostId, appUrl } from './app-host.ts';
 const isLink = (p: string) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 const isSocket = (p: string) => { try { return lstatSync(p).isSocket(); } catch { return false; } };
 
-// The host path of the socket the controller connects to, after taking it over from the APP.
-async function appSocket(ctx: Context, id: string): Promise<string> {
+// The host path of the socket the controller connects to, after taking it over from the APP. A socket the APP offers
+// again (a handler that binds anew, as uvicorn --reload does) is taken over again; stale: the live socket refused a
+// connection, so it is not used and the call waits for a new one.
+async function appSocket(ctx: Context, id: string, stale = false): Promise<string> {
   if (!httpAllowed(ctx, id)) throw new HttpError(404, 'Not found');
   let offered: string;
   try { offered = await ctx.apps!.httpSocket!(id); } catch (e) {
@@ -29,17 +31,35 @@ async function appSocket(ctx: Context, id: string): Promise<string> {
   // into its own directory first (rename never follows a link), then checks that what it moved is a socket.
   const live = join(ctx.apps!.httpDirs!(id).live, 'http.sock');
   const deadline = Date.now() + (ctx.httpWaitMs ?? 10_000);
-  while (!isSocket(live)) {
+  for (;;) {
     if (existsSync(offered) || isLink(offered)) {
       mkdirSync(dirname(live), {recursive: true, mode: 0o700});
       renameSync(offered, live);
       if (!isSocket(live)) { rmSync(live, {force: true}); throw new HttpError(503, 'The app did not open its HTTP socket'); }
-      break;
+      return live;
     }
+    if (!stale && isSocket(live)) return live;
     if (Date.now() > deadline) throw new HttpError(503, 'The app did not open its HTTP socket');
     await new Promise(r => setTimeout(r, 50));
   }
-  return live;
+}
+
+const connected = (path: string) => new Promise<Socket>((resolve, reject) => {
+  const s = connect(path);
+  s.once('connect', () => { s.removeAllListeners('error'); resolve(s); });
+  s.once('error', reject);
+});
+
+// A connection to the APP's socket. A live socket that nobody listens on any more (ECONNREFUSED) or that is gone
+// (ENOENT) is dropped, and the socket the APP offers next is taken over.
+async function appConnection(ctx: Context, id: string): Promise<Socket> {
+  try { return await connected(await appSocket(ctx, id)); } catch (e: any) {
+    if (e instanceof HttpError) throw e;
+    if (e?.code !== 'ECONNREFUSED' && e?.code !== 'ENOENT') throw new HttpError(503, 'The app did not answer');
+  }
+  try { return await connected(await appSocket(ctx, id, true)); } catch (e) {
+    throw e instanceof HttpError ? e : new HttpError(503, 'The app did not answer');
+  }
 }
 
 function stripPanelCookies(cookie: string | undefined): string | undefined {
@@ -58,11 +78,11 @@ function forwardedHeaders(req: IncomingMessage): Record<string, string | string[
 }
 
 export async function proxyApp(ctx: Context, req: IncomingMessage, res: ServerResponse, id: string) {
-  const socket = await appSocket(ctx, id);
+  const socket = await appConnection(ctx, id);
   // The exchange ends when the client's response closes. A client that goes away cancels the APP's request; an APP
   // that fails after its headers were sent cuts the client's response (there is no other way to report it).
   await new Promise<void>((resolve, reject) => {
-    const up = request({socketPath: socket, method: req.method, path: req.url ?? '/', headers: forwardedHeaders(req)}, upstream => {
+    const up = request({createConnection: () => socket, method: req.method, path: req.url ?? '/', headers: forwardedHeaders(req)}, upstream => {
       res.writeHead(upstream.statusCode ?? 502, upstream.headers);
       upstream.pipe(res);
       upstream.on('error', () => res.destroy());
@@ -78,12 +98,7 @@ export async function proxyApp(ctx: Context, req: IncomingMessage, res: ServerRe
 
 // An upgrade (WebSocket) to an APP host: the request goes to the APP's socket as written, then bytes flow both ways.
 export async function proxyAppUpgrade(ctx: Context, req: IncomingMessage, client: Duplex, head: Buffer, id: string) {
-  const path = await appSocket(ctx, id);
-  const upstream = connect(path);
-  await new Promise<void>((resolve, reject) => {
-    upstream.once('connect', resolve);
-    upstream.once('error', () => reject(new HttpError(503, 'The app did not answer')));
-  });
+  const upstream = await appConnection(ctx, id);
   const lines = [`${req.method} ${req.url ?? '/'} HTTP/1.1`];
   for (const [k, v] of Object.entries(forwardedHeaders(req))) for (const one of [v].flat()) lines.push(`${k}: ${one}`);
   upstream.write(lines.join('\r\n') + '\r\n\r\n');

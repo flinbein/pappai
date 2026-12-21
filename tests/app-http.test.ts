@@ -225,3 +225,49 @@ test('an APP without an HTTP handler says so; deleting an APP removes its socket
   assert.equal((await w.owner.call(app, '$.node.delete')).error, undefined);
   for (const d of dirs) assert.equal(existsSync(d), false, d);
 });
+
+// A handler that binds its socket again, as uvicorn --reload does: the first socket serves once and closes; the
+// second stays open but unserved once the third is bound in its place.
+const RELOAD = String.raw`
+import os, socket
+P = '/run/pappai/http.sock'
+def bind():
+    try:
+        os.unlink(P)
+    except FileNotFoundError:
+        pass
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(P)
+    s.listen(4)
+    return s
+def answer(s, body):
+    c, _ = s.accept()
+    head = b''
+    while b'\r\n\r\n' not in head:
+        head += c.recv(1024)
+    c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' % (len(body), body))
+    c.close()
+first = bind()
+answer(first, b'first')
+first.close()
+second = bind()
+answer(second, b'second')
+third = bind()
+answer(third, b'third')
+`;
+
+test('a handler that binds its socket again is taken over again', {skip: !linux}, async t => {
+  const w = await world(t);
+  const app = await w.app({handlers: {web: {run: {command: '/usr/bin/python3', args: ['-c', RELOAD]}, persistent: true, http: true}}, features: {}},
+    {permissions: [{http: true}]});
+  const { existsSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const offered = join((w.ctx.apps as any).httpDirs(app).app, 'http.sock');
+  const offeredAgain = async () => { for (let i = 0; i < 100 && !existsSync(offered); i++) await new Promise(r => setTimeout(r, 30)); };
+  assert.equal((await w.get(w.host(app), '/')).body, 'first');
+  // The live socket refuses connections: the new one is taken over (it may appear a moment later).
+  assert.equal((await w.get(w.host(app), '/')).body, 'second');
+  // The live socket still accepts connections, but a new socket is offered: that one serves.
+  await offeredAgain();
+  assert.equal((await w.get(w.host(app), '/')).body, 'third');
+});
