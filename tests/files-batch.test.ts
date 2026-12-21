@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -141,6 +141,52 @@ test('moving a folder into itself or below it is an error of the plan', {skip: !
   assert.deepEqual(p.errors.map((e: any) => [e.path, e.code]), [[`${w.base}/a/d`, 'pappai.invalid_input']]);
   const q = (await w.tab.req('files.batch.plan', {op: 'copy', items: [`${w.base}/a/d`], to: `${w.base}/a/d`})).result;
   assert.equal(q.errors.length, 1);
+});
+
+test('replace and merge are refused when the target holds the source; skip and keep-both work', {skip: !linux}, async () => {
+  const w = world();
+  // /a/x/x moved or copied to /a: the target /a/x is the source's own parent.
+  put(`${w.base}/a/x/x/f`, 'F');
+  for (const op of ['move', 'copy']) {
+    const p = (await w.tab.req('files.batch.plan', {op, items: [`${w.base}/a/x/x`], to: `${w.base}/a`})).result;
+    assert.deepEqual(p.conflicts.map((c: any) => [c.target, c.holdsSource]), [[`${w.base}/a/x`, true]]);
+    for (const r of ['replace', 'merge']) {
+      const s = await w.tab.req('files.batch.start', {planId: p.planId, resolutions: {default: r}});
+      assert.equal(s.error?.code, 'pappai.invalid_input', `${op} with ${r}`);
+    }
+    assert.equal(readFileSync(`${w.base}/a/x/x/f`, 'utf8'), 'F');
+  }
+  // A folder copied into its own folder: the target is the source itself.
+  put(`${w.base}/a/d/g`, 'G');
+  const q = (await w.tab.req('files.batch.plan', {op: 'copy', items: [`${w.base}/a/d`], to: `${w.base}/a`})).result;
+  assert.equal(q.conflicts[0].holdsSource, true);
+  assert.equal((await w.tab.req('files.batch.start', {planId: q.planId, resolutions: {default: 'replace'}})).error?.code, 'pappai.invalid_input');
+  assert.equal(readFileSync(`${w.base}/a/d/g`, 'utf8'), 'G');
+  const kept = await w.run({op: 'copy', items: [`${w.base}/a/d`], to: `${w.base}/a`}, {default: 'keep-both'});
+  assert.deepEqual(kept.result.failed, []);
+  assert.equal(readFileSync(`${w.base}/a/d (2)/g`, 'utf8'), 'G');
+  assert.equal(readFileSync(`${w.base}/a/d/g`, 'utf8'), 'G');
+  // An ordinary conflict in the same plan still accepts replace through byPath.
+  put(`${w.base}/b/x/old`, 'o');
+  const both = await w.run({op: 'copy', items: [`${w.base}/a/x/x`], to: `${w.base}/b`}, {default: 'replace'});
+  assert.equal(both.plan.conflicts[0].holdsSource, undefined);
+  assert.deepEqual(both.result.failed, []);
+});
+
+test('a target that comes to hold the source after the plan is not removed', {skip: !linux}, async () => {
+  const w = world();
+  put(`${w.base}/a/s/y/f`, 'F');
+  put(`${w.base}/a/t/y/old`, 'o');
+  const p = (await w.tab.req('files.batch.plan', {op: 'move', items: [`${w.base}/a/s/y`], to: `${w.base}/a/t`})).result;
+  assert.equal(p.conflicts[0].holdsSource, undefined);
+  // After the plan a/s becomes a link to the target a/t/y: the source a/s/y is now a/t/y/y, inside the target.
+  rmSync(`${w.base}/a/s`, {recursive: true});
+  put(`${w.base}/a/t/y/y/f`, 'F');
+  symlinkSync(`${w.base}/a/t/y`, `${w.base}/a/s`);
+  const s = await w.tab.req('files.batch.start', {planId: p.planId, resolutions: {default: 'replace'}});
+  const r = await w.tab.done(s.result.id);
+  assert.deepEqual(r.failed.map((f: any) => f.code), ['pappai.invalid_input']);
+  assert.equal(readFileSync(`${w.base}/a/t/y/y/f`, 'utf8'), 'F');
 });
 
 test('a symbolic link moves and copies as a link', {skip: !linux}, async () => {
