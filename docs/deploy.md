@@ -50,7 +50,7 @@ All settings are in one JSON file, `/run/secrets/pappai` by default, mounted rea
 | `paths` | `data` (default `/var/lib/pappai`), `sockets` (per-process sockets, default `/run/pappai-sockets`), `tmp` (default `/var/lib/pappai/tmp`), `web` (the directory holding the panel's `index.html`, default `/run/pappai/web`) |
 | `smtp` | `host`, optional `port`, optional `tls` (`tls` or `starttls`), `user`, `password`, `from`. Without it the controller starts with a warning and emailed links are unavailable; since every account creates its first passkey through a link, nobody can sign in to the panel, and only the CLI works |
 | `limits` | Defaults for the workspace: `memory` and `tmp` in bytes (integers, at least 1048576), `cpu` in cores, `processes` a count |
-| `apps` | `host`: the host name of APPs' public HTTP, with `{id}` in the first label standing for the APP's node ID. Without it, APP HTTP is off. See [HTTP](apps.md#http) |
+| `apps` | `host`: the host name of APPs' public HTTP, with `{id}` in the first label standing for the APP's node ID. It must not match the panel host (`{id}.example.eu` with the origin `https://pappai.example.eu` is refused at start). Without it, APP HTTP is off. See [HTTP](apps.md#http) |
 
 See [the example](../examples/pappai.example.json).
 

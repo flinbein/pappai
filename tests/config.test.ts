@@ -52,6 +52,16 @@ test('apps.host is a host template with {id} in its first label', () => {
   }
 });
 
+test('apps.host must not match the panel host', () => {
+  const load = (origin: string, h: string) => loadConfig(write({origin, apps: {host: h}})).config.apps!.host;
+  assert.throws(() => load('https://pappai.example.eu', '{id}.example.eu'), /\/apps\/host matches the panel host/);
+  assert.throws(() => load('https://app-pappai.example.eu', 'app-{id}.example.eu'), /\/apps\/host/);
+  assert.throws(() => load('https://pappai.example.eu:443', '{id}.example.eu'), /\/apps\/host/);
+  assert.equal(load('https://pappai.example.eu', 'pappai-app-{id}.example.eu'), 'pappai-app-{id}.example.eu');
+  assert.equal(load('https://pappai.example.eu:8443', '{id}.example.eu'), '{id}.example.eu', 'another port is another host');
+  assert.equal(load('http://localhost:3000', 'pappai-app-{id}.localhost:3000'), 'pappai-app-{id}.localhost:3000');
+});
+
 test('origin is only a scheme and a valid host with an optional port, normalized', () => {
   const origin = (o: string) => loadConfig(write({origin: o})).config.origin;
   for (const bad of ['https://a b', 'https://user@host', 'https://host?q=1', 'https://host#x', 'https://host/path', 'https://-host', 'https://host..x', 'https://host:99999', 'https://', 'http://example.com'])

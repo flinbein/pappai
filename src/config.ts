@@ -55,6 +55,17 @@ const schema = {
   },
 };
 
+// The APP ID a host names under an apps.host template, or null. A template without a port matches the host on the
+// default ports too.
+export function hostTemplateId(template: string, host: string): string | null {
+  let h = host.toLowerCase();
+  if (!/:[0-9]+$/.test(template)) h = h.replace(/:(80|443)$/, '');
+  const [before, after] = template.split('{id}');
+  if (h.length <= before.length + after.length || !h.startsWith(before) || !h.endsWith(after)) return null;
+  const id = h.slice(before.length, h.length - after.length);
+  return /^[a-z0-9][a-z0-9-]*$/.test(id) ? id : null;
+}
+
 const validate = new Ajv({strict: true, useDefaults: true, allErrors: false}).compile<Config>(schema);
 
 export function loadConfig(path: string): {config: Config; warnings: string[]} {
@@ -76,6 +87,9 @@ export function loadConfig(path: string): {config: Config; warnings: string[]} {
   try { url = new URL(value.origin); } catch { /* port out of range */ }
   if (!url || Number(url.port || 0) > 65535) throw new ConfigError(`Invalid configuration in ${path}: /origin is not a valid origin`);
   value.origin = url.origin;
+  // A template that the panel host matches would turn the panel into an APP host.
+  if (value.apps && hostTemplateId(value.apps.host, url.host) !== null)
+    throw new ConfigError(`Invalid configuration in ${path}: /apps/host matches the panel host ${url.host}`);
   const warnings = value.smtp ? [] : ['SMTP is not configured. Emailed sign-in links are unavailable, so nobody can create a passkey.'];
   return {config: value, warnings};
 }
