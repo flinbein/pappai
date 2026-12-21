@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { Mount } from '../src/mount-plan.ts';
-import { bwrapArgs, prepareMounts, privateTmp, sandboxEnv } from '../src/sandbox.ts';
+import { bwrapArgs, prepareMounts, privateTmp, sandboxEnv, tmpMountArgs } from '../src/sandbox.ts';
 
 const linux = process.env.PAPPAI_TEST_BWRAP === '1';
 const r = '/workspace/projects/ricardo';
@@ -69,4 +69,9 @@ test('missing key paths, symlinks and exclusions', {skip: !linux}, () => {
   assert.equal(reason([{type: 'bind', path: h.key, mode: 'RW'}, {type: 'tmpfs', path: h.key + '/later'}], () => false), 'exclude_missing');
   assert.equal(reason([{type: 'bind', path: h.key, mode: 'RW'}, {type: 'tmpfs', path: h.key + '/later'}]), 'ok');
   assert.ok(existsSync(join(h.key, 'later')));
+});
+
+test('a private /tmp is mounted, then resized, naming the tmpfs source as busybox mount requires', () => {
+  assert.deepEqual(tmpMountArgs('/var/lib/pappai/tmp/x', 1024, false), ['-t', 'tmpfs', '-o', 'size=1024,mode=0700', 'tmpfs', '/var/lib/pappai/tmp/x']);
+  assert.deepEqual(tmpMountArgs('/var/lib/pappai/tmp/x', 2048, true), ['-o', 'remount,size=2048', 'tmpfs', '/var/lib/pappai/tmp/x']);
 });

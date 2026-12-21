@@ -85,6 +85,11 @@ export function pinPath(path: string): number {
 }
 
 // The node's private /tmp on the host. With a size, it is a tmpfs of that size so that a node cannot fill the data volume.
+// busybox mount (the Alpine image) finds a remount target only when the source is given too.
+export function tmpMountArgs(path: string, size: number, mounted: boolean): string[] {
+  return mounted ? ['-o', `remount,size=${size}`, 'tmpfs', path] : ['-t', 'tmpfs', '-o', `size=${size},mode=0700`, 'tmpfs', path];
+}
+
 export function privateTmp(root: string, node: string, size?: number): string {
   if (!/^[A-Za-z0-9_-]+$/.test(node) && node !== '~') throw new PappaiError('pappai.invalid_input', 'Invalid node ID');
   mkdirSync(root, {recursive: true, mode: 0o700});
@@ -92,7 +97,7 @@ export function privateTmp(root: string, node: string, size?: number): string {
   mkdirSync(path, {recursive: true, mode: 0o700});
   if (size && process.platform === 'linux') {
     const mounted = readFileSync('/proc/self/mountinfo', 'utf8').split('\n').some(l => l.split(' ')[4] === path);
-    const r = spawnSync('mount', mounted ? ['-o', `remount,size=${size}`, path] : ['-t', 'tmpfs', '-o', `size=${size},mode=0700`, 'tmpfs', path]);
+    const r = spawnSync('mount', tmpMountArgs(path, size, mounted));
     if (r.status !== 0) console.warn(`[pappai] cannot limit /tmp of ${node}: ${String(r.stderr).trim()}`);
   }
   return path;
