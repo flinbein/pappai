@@ -249,7 +249,8 @@ def handle(req):
             else:
                 os.unlink(src)
                 return {}
-        move_one(src, dst, True)
+        # The fallback keeps the request's overwrite: a target that appeared meanwhile is not replaced.
+        move_one(src, dst, bool(req.get('overwrite')))
         return {}
     if op == 'copy':
         copy(req['from'], req['to'], req.get('overwrite'), req.get('recursive'))

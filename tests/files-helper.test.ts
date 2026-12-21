@@ -18,6 +18,22 @@ function helper(req: object, prelude = ''): any {
   return JSON.parse(r.stdout.trim());
 }
 
+test('a move without overwrite never replaces a target that appears when link fails (EXDEV)', {skip: !linux}, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pappai-helper-'));
+  writeFileSync(join(dir, 'src'), 'mine');
+  // os.link: the target appears meanwhile, then the link fails as across mounts.
+  const prelude = `import os, errno
+def _link(src, dst, **kw):
+    with open(dst, 'w') as f:
+        f.write('theirs')
+    raise OSError(errno.EXDEV, 'Invalid cross-device link')
+os.link = _link`;
+  const r = helper({op: 'move', from: join(dir, 'src'), to: join(dir, 'dst'), overwrite: false}, prelude);
+  assert.equal(r.error?.code, 'pappai.file_exists');
+  assert.equal(readFileSync(join(dir, 'dst'), 'utf8'), 'theirs');
+  assert.equal(readFileSync(join(dir, 'src'), 'utf8'), 'mine');
+});
+
 test('remove refuses a path that contains the entry it must keep', {skip: !linux}, () => {
   const dir = mkdtempSync(join(tmpdir(), 'pappai-helper-'));
   mkdirSync(join(dir, 'x', 'x'), {recursive: true});
