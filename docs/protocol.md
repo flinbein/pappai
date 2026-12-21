@@ -47,7 +47,7 @@ System methods are called with `call` on a node; their names start with `$.`. An
 |---|---|---|---|
 | `$.node` | all | `get`, `set`, `delete`, `move`, `clone` (rights checked by `$.new.move` and `$.new.clone`) | `created`, `changed {fields}`, `deleted` |
 | `$.new` | `X/+` | `team`, `user`, `app` (workspace and TEAM), `lease` (APP and USER), `move`, `clone` | — |
-| `$.lifecycle` | APP, LEASE; USER (event only, `error` when its account is deleted) | `get`, `start`, `stop` | `changed {status, reason?}` |
+| `$.lifecycle` | APP, USER, LEASE | `get`, `start`, `stop` | `changed {status, reason?}` |
 | `$.permissions` | TEAM, USER, APP, LEASE (`rpc`) | `get`, `set` | `changed` |
 | `$.files` | WORKSPACE, TEAM, USER, APP, LEASE | `get`, `set`, `state` | `changed` |
 | `$.env` | WORKSPACE, TEAM, USER, APP | `get`, `set`, `state` | `changed` |

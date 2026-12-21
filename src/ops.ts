@@ -164,6 +164,7 @@ const as: Op = (params, conn) => {
     return me({}, conn);
   }
   if (!conn.identity.owner) throw new PappaiError('pappai.permission_denied', 'Only an owner connection can switch its identity, once');
+  conn.ctx.users.check({nodeId: node, owner: false});
   conn.become(node);
   return me({}, conn);
 };

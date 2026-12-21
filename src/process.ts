@@ -157,6 +157,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   const node = identity.nodeId;
   // Through a lease: processes need exec (the file helper does not), the network is the lessor's unless exec drops
   // it, and /tmp is the lessor's (files: true) or an empty one with the lessor's /tmp paths the lease names.
+  ctx.users.check(identity);
   const lease = identity.lease ? ctx.leases.check(identity.lease.id) : undefined;
   if (lease && !lease.exec && !opts.fileHelper) throw denied('The lease does not allow processes');
   const snap = ctx.tree.snapshot();
@@ -239,8 +240,10 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   let stop: (() => void) | undefined;
   const pinned: number[] = [];
   // Registered before the first await: a revocation or narrowing from now on stops the process, or keeps it from starting.
-  let closedByLease = false;
-  if (lease) unregister = ctx.leases.register(lease.id, 'process', () => { closedByLease = true; stop?.(); });
+  let closedEarly = false;
+  if (lease) unregister = ctx.leases.register(lease.id, 'process', () => { closedEarly = true; stop?.(); });
+  // A USER that stops (or whose account is deleted) stops the processes acting as it.
+  const unregisterUsers = ctx.users.actors(identity).map(u => ctx.users.register(u, () => { closedEarly = true; stop?.(); }));
   try {
     rpc = opts.rpc ? await openProcessSocket(ctx, {...identity, owner: false, process: handle}, socketDir(ctx), opts.callOps) : undefined;
     if (ctx.cgroups) {
@@ -252,9 +255,11 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     }
     if (opts.signal?.aborted) throw cancelled();
     // The lease again, as it is now: it may have been narrowed or revoked between the first check and the registration.
+    ctx.users.check(identity);
+    if (closedEarly && !lease) throw new PappaiError('pappai.cancelled', 'The user stopped before the process started');
     if (lease) {
       const now = ctx.leases.check(lease.id);
-      if (closedByLease || (!now.exec && !opts.fileHelper) || (network && now.exec !== true) || (lease.tmp && !now.tmp))
+      if (closedEarly || (!now.exec && !opts.fileHelper) || (network && now.exec !== true) || (lease.tmp && !now.tmp))
         throw new PappaiError('pappai.cancelled', 'The lease changed before the process started');
     }
     const inherited = opts.inheritEnv === false ? {} : Array.isArray(opts.inheritEnv)
@@ -304,6 +309,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     if (stop) opts.signal?.removeEventListener('abort', stop);
     rpc?.close();
     unregister?.();
+    for (const u of unregisterUsers) u();
     if (leaf) {
       ctx.cgroups?.removeRun(leaf);
       // The node (or a node above it) was deleted while this process ran: its group goes with the last process.

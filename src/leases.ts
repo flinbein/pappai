@@ -72,11 +72,11 @@ export class LeasesRuntime {
     }
   }
 
-  // A lessor lends nothing while it is down: an APP that is not running, a USER of a deleted account.
+  // A lessor lends nothing while it is down: an APP or a USER that is not running.
   #isDown(lessor: string): boolean {
     const type = this.ctx.tree.get(lessor)?.type;
-    const status = type ? this.ctx.tree.app(lessor).status : null;
-    return type === 'app' ? status !== 'running' : type === 'user' && status === 'error';
+    if (type === 'user') return this.ctx.users.status(lessor).status !== 'running';
+    return type === 'app' && this.ctx.tree.app(lessor).status !== 'running';
   }
 
   close(): void { clearInterval(this.#timer); }
@@ -112,8 +112,12 @@ export class LeasesRuntime {
     const lessor = this.ctx.tree.get(row.lessor);
     // A setup lease works while its APP is unconfigured or stopped: configuring it is the point.
     if (lessor?.type === 'app' && !row.setup && this.ctx.tree.app(row.lessor).status !== 'running') throw new PappaiError('pappai.lease_suspended', 'The lessor is not running');
-    // A USER of a deleted account stays in error and lends nothing.
-    if (lessor?.type === 'user' && this.ctx.tree.app(row.lessor).status === 'error') throw new PappaiError('pappai.lease_suspended', 'The lessor is unavailable');
+    // A stopped USER lends nothing until it starts; one of a deleted account stays in error.
+    if (lessor?.type === 'user') {
+      const s = this.ctx.users.status(row.lessor).status;
+      if (s === 'stopped') throw new PappaiError('pappai.lease_suspended', 'The lessor is stopped');
+      if (s === 'error') throw new PappaiError('pappai.lease_suspended', 'The lessor is unavailable');
+    }
     return row;
   }
 

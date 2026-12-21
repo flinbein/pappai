@@ -22,9 +22,9 @@ export function heldLeases(ctx: Context, account: string) {
     try { ctx.leases.check(id); } catch {
       // An expired lease is revoked by the check and is gone.
       if (!ctx.leases.get(id)) continue;
-      reason = row.suspended ? 'suspended' : lessor?.type === 'app' ? 'lessorStopped' : 'lessorUnavailable';
+      reason = row.suspended ? 'suspended' : lessor?.type === 'app' || (lessor?.type === 'user' && ctx.users.status(row.lessor).status === 'stopped') ? 'lessorStopped' : 'lessorUnavailable';
     }
-    leases.push({id, name: lease.name, lessor: row.lessor, lessorName: lessor?.name ?? null, holder, active: !reason, ...(reason ? {reason} : {})});
+    leases.push({id, name: lease.name, lessor: row.lessor, lessorName: lessor?.name ?? null, holder, holderStatus: ctx.users.status(holder).status, active: !reason, ...(reason ? {reason} : {})});
   }
   return leases;
 }

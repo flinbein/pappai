@@ -101,6 +101,13 @@ export class McpSession {
     this.ctx = ctx;
     this.conn = new Connection(ctx, identity, line => this.#onLine(line), builtinOps);
     ctx.bus.attach(this.conn);
+    // A connection closed by the controller (a stopped USER, a revoked lease) fails what waits instead of hanging.
+    this.conn.onClose(() => { for (const [id, resolve] of [...this.#pending]) { this.#pending.delete(id); resolve({id, error: this.#closedError()}); } });
+  }
+
+  #closedError() {
+    try { this.ctx.users.check(this.conn.identity); } catch (e: any) { return e.toJSON(); }
+    return {code: 'pappai.cancelled', message: 'The session is closed'};
   }
 
   close() { this.conn.close(); }
@@ -116,6 +123,7 @@ export class McpSession {
 
   #send(method: string, params: unknown): {id: number; reply: Promise<any>} {
     const id = ++this.#n;
+    if (this.conn.closed) return {id, reply: Promise.resolve({id, error: this.#closedError()})};
     const reply = new Promise<any>(resolve => this.#pending.set(id, resolve));
     this.conn.receive(Buffer.from(JSON.stringify({id, method, params}) + '\n'));
     return {id, reply};

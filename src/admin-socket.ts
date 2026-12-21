@@ -10,6 +10,7 @@ import { LineReader } from './protocol.ts';
 // A connection whose first line is {"mcp": {as?}} speaks MCP JSON-RPC lines with the socket's identity (pappai mcp).
 function serveMcp(socket: Socket, ctx: Context, identity: Connection['identity'], rest: Buffer, opts: {as?: unknown}) {
   const session = new McpSession(ctx, identity);
+  session.conn.onClose(() => socket.destroy());
   const ready = typeof opts?.as === 'string' ? session.as(opts.as).then(() => true, () => { socket.destroy(); return false; }) : Promise.resolve(true);
   let chain = ready;
   const reader = new LineReader(line => {
@@ -72,15 +73,16 @@ function serveProtocol(socket: Socket, ctx: Context, identity: Connection['ident
   // A connection closed by the controller (a line over the limit) ends its side after the error reply and keeps
   // reading and discarding what the client still sends: destroying it with unread input would reset the
   // connection and lose the reply. A client that does not hang up within 5 seconds is disconnected.
+  // The same happens when the controller closes the connection for another reason (a stopped USER, a revoked lease).
   let ending = false;
-  const onData = (chunk: Buffer) => {
-    conn.receive(chunk);
-    if (!conn.closed || ending) return;
+  conn.onClose(() => {
+    if (ending || socket.destroyed) return;
     ending = true;
     socket.end();
     if (socket.isPaused()) socket.resume();
     setTimeout(() => socket.destroy(), 5000).unref();
-  };
+  });
+  const onData = (chunk: Buffer) => conn.receive(chunk);
   socket.on('data', onData);
   socket.on('close', () => conn.close());
   socket.on('error', () => conn.close());

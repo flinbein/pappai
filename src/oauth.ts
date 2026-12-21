@@ -134,6 +134,7 @@ export async function consent(ctx: Context, req: IncomingMessage, res: ServerRes
   if (body.approve !== true) { back.searchParams.set('error', 'access_denied'); return send(res, 200, {redirect: back.toString()}); }
   const user = ctx.db.prepare("SELECT account, status FROM nodes WHERE id = ? AND type = 'user'").get(String(body.as)) as {account: string; status: string | null} | undefined;
   if (!user || user.account !== s.account || user.status === 'error') throw new HttpError(403, 'This identity is not available to your account');
+  if (user.status === 'stopped') throw new HttpError(403, 'This user is stopped');
   const template = TEMPLATES[String(body.template ?? 'isolated')];
   if (!template) throw new HttpError(400, 'Unknown template');
   const conn = new Connection(ctx, {nodeId: String(body.as), owner: false, account: s.account}, () => {});
@@ -216,7 +217,7 @@ export async function mcpEndpoint(ctx: Context, req: IncomingMessage, res: Serve
     return;
   }
   const map = sessionMap(ctx);
-  for (const [k, v] of map) if (!ctx.leases.get(v.lease)) endSession(map, k);
+  for (const [k, v] of map) if (!ctx.leases.get(v.lease) || v.session.conn.closed) endSession(map, k);
   if (req.method === 'GET') { res.writeHead(405, {allow: 'POST, DELETE'}); res.end(); return; }
   const sid = req.headers['mcp-session-id'] as string | undefined;
   let entry = sid ? map.get(sid) : undefined;

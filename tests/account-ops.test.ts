@@ -85,7 +85,7 @@ test('account.leases lists the leases held by the account\'s USERs, inactive one
   const forBob = (await w.owner.call(`${w.user}/+`, '$.new.lease', {name: 'Held by Bob', to: [lender]})).result.id;
   const leases = (await w.web(w.ana.id)('account.leases')).result.leases;
   const byId = new Map(leases.map((l: any) => [l.id, l]));
-  assert.deepEqual(byId.get(active), {id: active, name: 'Shell from Bob', lessor: lender, lessorName: 'Bob', holder: w.user, active: true});
+  assert.deepEqual(byId.get(active), {id: active, name: 'Shell from Bob', lessor: lender, lessorName: 'Bob', holder: w.user, holderStatus: 'running', active: true});
   assert.equal((byId.get(paused) as any).active, false);
   assert.equal((byId.get(paused) as any).reason, 'suspended');
   assert.equal((byId.get(fromApp) as any).reason, 'lessorStopped');

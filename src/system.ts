@@ -174,7 +174,10 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     }},
   '$.accounts.delete': {readOnly: false, types: ['workspace'], schema: obj({account: id}, ['account']), access: ownerProtected,
     handler: (conn, _node, {account}) => {
-      for (const u of deleteAccount(conn.ctx, account)) conn.ctx.bus.emit(u, '$.lifecycle.changed', {status: 'error', reason: 'account deleted'});
+      for (const u of deleteAccount(conn.ctx, account)) {
+        conn.ctx.bus.emit(u, '$.lifecycle.changed', {status: 'error', reason: 'account deleted'});
+        conn.ctx.users.closeAll(u);
+      }
       conn.ctx.bus.emit('~', '$.accounts.changed', {account});
       return {};
     }},
@@ -255,12 +258,12 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     })},
   '$.files.state': {readOnly: true, types: FILE_NODES, schema: obj(),
     handler: (conn, node) => { const snap = conn.ctx.tree.snapshot(); return filesState(snap, computeKeys(snap), node); }},
-  '$.lifecycle.get': {readOnly: true, types: ['app', 'lease'], schema: obj(), access: byParties('lessor', 'holder'),
-    handler: (conn, node) => isLease(conn, node) ? conn.ctx.leases.status(node) : requireApps(conn).status(node)},
-  '$.lifecycle.start': {readOnly: false, types: ['app', 'lease'], schema: obj(), access: byParties('lessor'),
-    handler: (conn, node) => isLease(conn, node) ? conn.ctx.leases.resume(node) : requireApps(conn).start(node)},
-  '$.lifecycle.stop': {readOnly: false, types: ['app', 'lease'], schema: obj(), access: byParties('lessor'),
-    handler: (conn, node) => isLease(conn, node) ? conn.ctx.leases.suspend(node) : requireApps(conn).stop(node)},
+  '$.lifecycle.get': {readOnly: true, types: ['app', 'lease', 'user'], schema: obj(), access: byParties('lessor', 'holder'),
+    handler: (conn, node) => kindOf(conn, node) === 'lease' ? conn.ctx.leases.status(node) : kindOf(conn, node) === 'user' ? conn.ctx.users.status(node) : requireApps(conn).status(node)},
+  '$.lifecycle.start': {readOnly: false, types: ['app', 'lease', 'user'], schema: obj(), access: byParties('lessor'),
+    handler: (conn, node) => kindOf(conn, node) === 'lease' ? conn.ctx.leases.resume(node) : kindOf(conn, node) === 'user' ? conn.ctx.users.start(node) : requireApps(conn).start(node)},
+  '$.lifecycle.stop': {readOnly: false, types: ['app', 'lease', 'user'], schema: obj(), access: byParties('lessor'),
+    handler: (conn, node) => kindOf(conn, node) === 'lease' ? conn.ctx.leases.suspend(node) : kindOf(conn, node) === 'user' ? conn.ctx.users.stop(node) : requireApps(conn).stop(node)},
   '$.app.get': {readOnly: true, types: ['app'], schema: obj(),
     handler: (conn, node) => { const a = conn.ctx.tree.app(node); return {status: a.status, reason: a.reason, manifestVersion: a.version}; }},
   // A setup session needs the right to configure the APP (equivalent to sudo on it).
@@ -357,9 +360,9 @@ export const INTERFACES: Record<string, Interface> = {
     methods: {'$.new.team': 'Create a TEAM.', '$.new.app': 'Create an APP.', '$.new.user': 'Create a USER bound to an account.', '$.new.lease': 'Lend part of this node\'s rights.',
       '$.new.move': 'Move a node here (needs $.node.move on it).', '$.new.clone': 'Clone a node here (needs $.node.clone on it).'},
     events: {}},
-  '$.lifecycle': {types: ['app', 'lease', 'user'], description: 'Running state of an APP or a lease.',
-    doc: 'An APP is `unconfigured`, `stopped`, `running`, `stopping` or `error`; a lease is running or suspended (`stopped`). A USER has no methods here; it reports `error` when its account is deleted.',
-    methods: {'$.lifecycle.get': 'Read the status.', '$.lifecycle.start': 'Start the APP or resume the lease.', '$.lifecycle.stop': 'Stop the APP or suspend the lease.'},
+  '$.lifecycle': {types: ['app', 'lease', 'user'], description: 'Running state of an APP, a USER or a lease.',
+    doc: 'An APP is `unconfigured`, `stopped`, `running`, `stopping` or `error`; a lease is running or suspended (`stopped`). A USER is `running`, `stopped` or `error` (its account was deleted): a stopped USER cannot be used as an identity, its connections, terminals and processes end and the leases it lends are suspended; `start` brings it back, from `error` only while its account exists. The owner can always start a USER.',
+    methods: {'$.lifecycle.get': 'Read the status.', '$.lifecycle.start': 'Start the APP or USER, or resume the lease.', '$.lifecycle.stop': 'Stop the APP or USER, or suspend the lease.'},
     events: {'$.lifecycle.changed': {description: 'The status changed.', data: obj({status: {type: 'string'}, reason: {type: 'string'}}, ['status'])}}},
   '$.permissions': {types: [...SETTABLE, 'lease'], description: 'Permission rules of the node (a lease\'s rpc rules).',
     doc: SETTINGS_DOC('The rules decide what the node may do to others.'),
@@ -429,7 +432,7 @@ export function systemCatalog(type: NodeType, virtual: boolean): Map<string, Cat
   return out;
 }
 
-const isLease = (conn: Connection, node: string) => conn.ctx.tree.get(node)?.type === 'lease';
+const kindOf = (conn: Connection, node: string) => conn.ctx.tree.get(node)?.type;
 
 function requireApps(conn: Connection) {
   if (!conn.ctx.apps) throw new PappaiError('pappai.failed', 'The application runtime is not available');

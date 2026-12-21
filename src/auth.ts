@@ -9,6 +9,7 @@ import { accountByEmail, getAccount, normalizeEmail } from './accounts.ts';
 import type { Context } from './context.ts';
 import { requireMailer } from './mail.ts';
 import { PappaiError } from './protocol.ts';
+import { userStopped } from './users.ts';
 
 const MINUTE = 60_000;
 export const LINK_TTL = 10 * MINUTE;
@@ -256,14 +257,16 @@ export function resolveWebIdentity(ctx: Context, req: {cookie?: string; as?: str
     return {nodeId: '~', owner: true, ...base};
   }
   const node = ctx.tree.get(as);
-  const usable = (id: string) => {
-    const r = ctx.db.prepare("SELECT account, status FROM nodes WHERE id = ? AND type = 'user'").get(id) as {account: string; status: string | null} | undefined;
-    return !!r && r.account === session.account && r.status !== 'error';
-  };
+  // One of the account's USERs; a stopped one is refused with its own message.
+  const mine = (id: string) => (ctx.db.prepare("SELECT account FROM nodes WHERE id = ? AND type = 'user'").get(id) as {account: string} | undefined)?.account === session.account;
+  const usable = (id: string) => mine(id) && ctx.users.status(id).status === 'running';
+  const stopped = (id: string) => mine(id) && ctx.users.status(id).status === 'stopped';
   if (node?.type === 'user' && usable(as)) return {nodeId: as, owner: false, ...base};
+  if (node?.type === 'user' && stopped(as)) throw userStopped();
   if (node?.type === 'lease') {
     const row = ctx.leases.get(as);
     const holder = row?.holders.find(h => usable(h.node));
+    if (row && !holder && row.holders.some(h => stopped(h.node))) throw userStopped();
     if (row && holder) {
       ctx.leases.check(as);
       return {nodeId: as, owner: false, lease: {id: as, lessor: row.lessor, holder: holder.node}, ...base};

@@ -1,6 +1,6 @@
 # Accounts and sign-in
 
-An account is a person outside the tree: an ID, an email address, passkeys, sessions and an `owner` flag. It has no rights of its own. A person signs in to the account and then acts as one of its USER nodes, which carry the rights. A USER is bound to one account for good: `$.new.user` needs an existing `account`, and the binding never changes. A USER of a deleted account stays in `error` and its leases are suspended.
+An account is a person outside the tree: an ID, an email address, passkeys, sessions and an `owner` flag. It has no rights of its own. A person signs in to the account and then acts as one of its USER nodes, which carry the rights. A USER is bound to one account for good: `$.new.user` needs an existing `account`, and the binding never changes. A USER is `running`, `stopped` or `error` (its account was deleted); see [stopping a USER](#stopping-a-user).
 
 ## Signing in
 
@@ -14,7 +14,7 @@ There are no passwords and no self-registration, and only a passkey signs in. An
 
 **Planned:** the panel's `/enroll` and `/confirm-email` pages. The controller side above is in place; the current panel still shows the older code form.
 
-A session is a cookie (`HttpOnly`, `SameSite=Strict`, `Path=/`): `__Host-pappai_session` with `Secure` on an https origin, `pappai_session` on http (such as `http://localhost`). The `__Host-` prefix keeps the cookie on the panel's host: a page on an [APP host](apps.md) under the same domain can neither set nor shadow it. Each sign-in records the account's last sign-in time (`lastSignInAt`, `null` if it never signed in). It lasts 30 days and ends after 7 idle days. `GET /api/auth/session` returns the account, its USER nodes and the leases they hold (`leases`, as `account.leases` answers), so a tab acting through a lease still lists them; `POST /api/auth/logout` ends the session. Every request that changes state must carry the configured `Origin`.
+A session is a cookie (`HttpOnly`, `SameSite=Strict`, `Path=/`): `__Host-pappai_session` with `Secure` on an https origin, `pappai_session` on http (such as `http://localhost`). The `__Host-` prefix keeps the cookie on the panel's host: a page on an [APP host](apps.md) under the same domain can neither set nor shadow it. Each sign-in records the account's last sign-in time (`lastSignInAt`, `null` if it never signed in). It lasts 30 days and ends after 7 idle days. `GET /api/auth/session` returns the account, its USER nodes with their statuses (`userStatus`) and the leases they hold (`leases`, as `account.leases` answers), so a tab acting through a lease still lists them; `POST /api/auth/logout` ends the session. Every request that changes state must carry the configured `Origin`.
 
 Links go only to the account's own address. Nobody receives a link on behalf of someone else, not even an owner: `$.accounts.link` (below) only sends the email.
 
@@ -22,8 +22,8 @@ Links go only to the account's own address. Nobody receives a link on behalf of 
 
 Each tab picks its identity with `?as=ID`, checked on every connection and request (`GET /api/auth/identity?as=ID` shows the result):
 
-- one of the account's USER nodes, unless it is in `error`;
-- a [lease](leases.md) held by one of those USER nodes: the tab works through the lease;
+- one of the account's USER nodes while it is `running` (a stopped one answers 403 `This user is stopped`);
+- a [lease](leases.md) held by one of those running USER nodes: the tab works through the lease;
 - `~` for an owner who elevated this tab.
 
 **Elevation.** An owner confirms a passkey again (`POST /api/auth/elevate/options`, then `POST /api/auth/elevate {challengeId, response}`) and receives a token for this tab. The tab sends it as the `X-Pappai-Elevation` header together with `as=~`. The query parameter `elevation=` is accepted only where a browser cannot set headers: web socket upgrades and downloads (`GET /api/files/…`, `GET /api/files-zip`); everywhere else it is ignored. The token belongs to the session and lapses after 15 idle minutes.
@@ -34,11 +34,11 @@ A signed-in web connection manages its account without permits:
 
 | Operation | Effect |
 | --- | --- |
-| `account.get` | The account and its USER nodes |
+| `account.get` | The account, its USER nodes (`users`) and their statuses (`userStatus: {ID: "running" | "stopped" | "error"}`) |
 | `account.passkeys.list`, `rename({id, name})`, `delete({id})` | Own passkeys |
 | `account.passkeys.add({challengeId?, response?})`, `register({challengeId, response, name?})` | Add a passkey from a signed-in session, after confirming an existing passkey (below) |
 | `account.sessions.list`, `end({id})` | Own sessions; `current` marks this one |
-| `account.leases` | Leases held by the account's USERs: `{id, name, lessor, lessorName, holder, active, reason?}`; `reason` is `suspended`, `lessorStopped` or `lessorUnavailable` |
+| `account.leases` | Leases held by the account's USERs: `{id, name, lessor, lessorName, holder, holderStatus, active, reason?}`; `reason` is `suspended`, `lessorStopped` (an APP or USER lessor is stopped) or `lessorUnavailable` (a USER lessor is in `error`) |
 | `account.email.change({email})` | A confirmation link goes to the new address (below) |
 
 **Adding a passkey** needs a fresh confirmation with an existing passkey, so that a stolen session cannot plant its own passkey. `account.passkeys.add()` answers `{confirm: "passkey", challengeId, options}`; `account.passkeys.add({challengeId, response})` with the assertion returns the registration options for `account.passkeys.register`. An account whose passkeys were all removed cannot confirm: `account.passkeys.add` then emails the account's address an enroll link and answers `{confirm: "email"}`, and the passkey is created on the link's page, as in recovery.
@@ -56,7 +56,17 @@ Nobody can delete their own account.
 - `create` sends no email; the person asks for a link on the sign-in page. Only owners create owner accounts.
 - `link` emails the account's address an enroll link, as the sign-in page does, and answers `{sent: true}`; it never returns the token. It shares the hourly limit of the address.
 - `revoke` removes every passkey and session of the account and cancels its pending links and passkey registrations.
-- `delete` removes the account; its USER nodes stay, in `error` with the reason `account deleted`.
+- `delete` removes the account; its USER nodes stay, in `error` with the reason `account deleted`, and what acts as them ends as for a stop.
 - `setEmail` and `setOwner` are for owners only. `setEmail` cancels links sent before the change and tells the old address about the change. An owner account is deleted or revoked only by an owner, and the last owner can be neither removed nor deleted.
 
 `$.accounts.changed {account}` is published by `~`.
+
+## Stopping a USER
+
+A USER has `$.lifecycle.get`, `start` and `stop`, like an APP. It is `running` by default; the status survives a restart.
+
+- `stop` closes every connection, web socket, terminal and MCP session acting as the USER or through a lease it holds, stops its processes (SIGINT, then SIGKILL after 10 seconds) and suspends the leases it lends (`pappai.lease.suspended` with `lessorStopped`). The USER is refused as an identity with `This user is stopped`: the panel's `as=`, `/api/auth/identity`, `--as` on the administrator socket and `pappai mcp`. `$.lifecycle.changed` reports `stopped`.
+- `start` makes it `running` again and its leases resume (`pappai.lease.resumed`).
+- A USER in `error` starts only by hand and only while its account exists; otherwise `start` fails with `pappai.failed` (`The account of this user was deleted; the user cannot start`). `stop` leaves `error` as it is.
+
+Ordinary `methods` permits on `$.lifecycle.start` and `$.lifecycle.stop` of the USER decide who may do this. A USER may stop itself if its permits allow it; it then cannot start itself again, but an owner always can.

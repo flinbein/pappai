@@ -120,6 +120,8 @@ export class Connection {
       const setupSecret = method.startsWith('secret.') && !!this.#identity.lease && !!this.ctx.leases.get(this.#identity.lease.id)?.setup;
       const op = this.#identity.lease && SELF_OPS.has(method) && !setupSecret ? undefined : this.#ops.get(method);
       if (!op) throw new PappaiError('pappai.not_found', `Unknown operation: ${method}`);
+      // A stopped USER (or a lease held by one) does nothing, whatever connection still acts as it.
+      this.ctx.users?.check(this.#identity);
       if (this.#identity.lease) this.ctx.leases.check(this.#identity.lease.id);
       this.#current = id;
       let value;

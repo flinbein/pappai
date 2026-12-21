@@ -37,7 +37,7 @@ A holder switches a connection to the lease with `as({node: LEASE})` (`pappai --
 
 ## Lifecycle
 
-A lease works while it is not suspended and an APP lessor is `running`; a USER lessor never stops. Otherwise actions through it fail with `pappai.lease_suspended`. `$.lifecycle.stop` on the lease suspends it and `$.lifecycle.start` resumes it.
+A lease works while it is not suspended and its lessor (an APP or a USER) is `running`. Otherwise actions through it fail with `pappai.lease_suspended`. `$.lifecycle.stop` on the lease suspends it and `$.lifecycle.start` resumes it.
 
 Suspending the lease or stopping the lessor closes the connections, processes and request streams working through it. Narrowing `exec` or changing `files` stops its processes and closes the streams of requests through it (including a launch still under way). An expired lease is refused at once, even before it is deleted.
 

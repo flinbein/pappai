@@ -44,7 +44,8 @@ export function usersOf(ctx: Context, account: string): string[] {
 }
 
 export function accountView(ctx: Context, a: Account) {
-  return {...a, users: usersOf(ctx, a.id)};
+  const users = usersOf(ctx, a.id);
+  return {...a, users, userStatus: Object.fromEntries(users.map(u => [u, ctx.users.status(u).status]))};
 }
 
 const owners = (ctx: Context) => (ctx.db.prepare('SELECT COUNT(*) AS n FROM accounts WHERE owner = 1').get() as {n: number}).n;

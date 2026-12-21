@@ -6,6 +6,7 @@ import { EventBus } from './events.ts';
 import { LeasesRuntime } from './leases.ts';
 import { StreamHub } from './streams.ts';
 import { Tree } from './tree.ts';
+import { UsersRuntime } from './users.ts';
 
 export type Apps = {
   reconfigured(node: string): void; usesSecret?(node: string, key: string): boolean;
@@ -14,13 +15,14 @@ export type Apps = {
   httpSocket?(node: string): Promise<string>; httpDirs?(node: string): {app: string; live: string};
   call(node: string, method: string, input: unknown, opts: {from: string; lease?: string | null; holder?: string | null; signal?: AbortSignal; terminal?: import('./apps.ts').CallTerminal; stdio?: {stdin?: import('node:stream').Readable; stdout?: import('node:stream').Writable}}): Promise<unknown>;
 };
-export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; streams: StreamHub; cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number; apps?: Apps; leases: LeasesRuntime;
+export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; streams: StreamHub; cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number; apps?: Apps; leases: LeasesRuntime; users: UsersRuntime;
   mail?: (message: {to: string; subject: string; text: string}) => Promise<void>;
   httpWaitMs?: number; webCheckMs?: number; httpBodyIdleMs?: number; batchDetachMs?: number};
 
 export function createContext(db: DatabaseSync, extra: {cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number} = {}): Context {
   const tree = new Tree(db);
   const ctx = {db, tree, bus: new EventBus(tree), streams: new StreamHub(), ...extra} as Context;
+  ctx.users = new UsersRuntime(ctx);
   ctx.leases = new LeasesRuntime(ctx);
   return ctx;
 }

@@ -46,6 +46,8 @@ export class EventBus {
 
   attach(conn: Connection): void { if (!this.#subs.has(conn)) this.#subs.set(conn, []); }
   detach(conn: Connection): void { this.#subs.delete(conn); }
+  // The open connections (for closing those of a stopped USER).
+  connections(): Connection[] { return [...this.#subs.keys()].filter(c => !c.closed); }
 
   get(conn: Connection): Subscription[] { return this.#subs.get(conn) ?? []; }
   set(conn: Connection, list: Subscription[]): void { this.#subs.set(conn, list); }

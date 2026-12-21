@@ -77,6 +77,8 @@ export function serveWeb(ctx: Context, req: IncomingMessage, ws: WebSocket, iden
     }
     conn = new Connection(ctx, identity, line => { if (ws.readyState === ws.OPEN) ws.send(line.trimEnd()); }, builtinOps);
     ctx.bus.attach(conn);
+    // A connection the controller closes (a stopped USER, a revoked lease) closes its socket.
+    conn.onClose(() => { if (ws.readyState === ws.OPEN) ws.close(1008, 'Identity no longer valid'); });
     const onMessage = (data: unknown) => {
       if (!stillValid(ctx, req, identity)) {
         let id: unknown = null;
