@@ -408,13 +408,15 @@ async function signInAndPasskeys() {
   await ready(page);
   assert(await identityLabel(page) === 'Alice', 'the tab acts as Alice');
 
-  // The account page: the passkey from the first sign-in, removed; adding one then goes through an emailed link.
+  // The account page: the passkey from the first sign-in, removed (confirmed with that passkey); adding one then goes
+  // through an emailed link.
   await go(page, `/nodes/${S.alice}/account`);
   const account = page.locator('.account-page');
   await seen(account.getByRole('heading', {name: 'Your account'}));
   const keys = account.locator('table').first().locator('tbody tr');
   await until(async () => (await keys.count()) === 1, 'one passkey after the first sign-in');
   await keys.first().getByRole('button', {name: /^Remove /}).click();
+  await seen(account.getByText(/^Removed /));
   await until(async () => (await keys.count()) === 0, 'the passkey is removed');
   await A.cdp.send('WebAuthn.clearCredentials', {authenticatorId: A.authenticatorId});
   const since = smtp.mails.length;
@@ -1005,6 +1007,27 @@ mkdir -p /workspace/e2e/many && cd /workspace/e2e/many && i=0 && while [ $i -lt 
   await dismissBar(page);
 }
 
+// Moving /a/x/x onto /a: the existing /a/x holds the source, so only Skip and Keep both are offered and the source survives.
+async function holdsSource() {
+  const {page} = S.A;
+  sh('mkdir -p /workspace/hs/x/x && printf kept > /workspace/hs/x/x/f.txt');
+  await go(page, '/');
+  await openFiles(page, '/workspace', '/workspace/hs', '/workspace/hs/x');
+  await selectFiles(page, '/workspace/hs/x/x');
+  await transferTo(page, await fileMenu(page, '/workspace/hs/x/x'), 'Move to…', '/workspace/hs');
+  const conflicts = page.locator('#files-conflict-dialog');
+  await seen(conflicts.getByRole('heading', {name: 'An item already exists'}));
+  await seen(conflicts.getByText('holds the item itself'));
+  const options = sel => sel.locator('option').evaluateAll(os => os.map(o => o.value).filter(Boolean));
+  assert(JSON.stringify(await options(conflicts.getByLabel('For all items'))) === '["skip","keep-both"]', 'only Skip and Keep both for all items');
+  assert(JSON.stringify(await options(conflicts.getByLabel('Answer for /workspace/hs/x/x'))) === '["skip","keep-both"]', 'only Skip and Keep both for the row');
+  await conflicts.getByLabel('For all items').selectOption('keep-both');
+  await conflicts.getByRole('button', {name: 'Continue'}).click();
+  await barSays(page, 'Moved 1');
+  assert(sh('cat "/workspace/hs/x (2)/f.txt"') === 'kept', 'the source was kept beside its old parent');
+  await dismissBar(page);
+}
+
 async function cloneScenario() {
   const {page, context} = S.A;
   // Alice ops is cloned into the workspace (select it, then Copy here on the workspace).
@@ -1180,6 +1203,30 @@ async function connectScenario() {
   await seen(editor(page).locator('.lease-facts').getByText('client.e2e.test'));
 }
 
+async function emailChange() {
+  const {page} = S.A;
+  // The new address gets a confirmation link once a passkey confirmed the change.
+  await go(page, `/nodes/${S.alice}/account`);
+  const account = page.locator('.account-page');
+  await account.getByRole('button', {name: 'Change email'}).click();
+  const d = page.locator('#email-change');
+  const email = 'alice.new@e2e.test';
+  await d.getByLabel('New email address').fill(email);
+  const since = smtp.mails.length;
+  await d.getByRole('button', {name: 'Send confirmation link'}).click();
+  await seen(d.getByText('A confirmation link is on its way'));
+  const link = await smtp.link(email, since);
+  assert(link.startsWith(`${ORIGIN}/confirm-email?token=`), `a confirmation link: ${link}`);
+  const confirm = await S.A.context.newPage();
+  track(confirm, 'confirm-email');
+  await confirm.goto(link);
+  await seen(confirm.getByText('Your account now uses the new address'));
+  await confirm.close();
+  assert(pcall('~', '$.accounts.get', {account: S.aliceAccount}).email === email, 'the account uses the new address');
+  S.aliceEmail = email;
+  await d.getByRole('button', {name: 'Close'}).click();
+}
+
 async function consoleScenario() {
   const {page, context} = S.A;
   await go(page, '/');
@@ -1215,9 +1262,9 @@ try {
     ['access', accessScenario, ['create']], ['files-settings', filesSettings, ['create']], ['environment', environmentScenario, ['create']],
     ['limits', limitsScenario, ['create']], ['members', membersScenario, ['create']],
     ['app', appScenario, ['create']], ['features', featuresScenario, ['create']], ['lease', leaseScenario, ['create']],
-    ['user-stop', userStop, ['two-tabs']], ['files', filesScenario, ['sign-in']], ['clone', cloneScenario, ['create', 'files', 'two-tabs']],
+    ['user-stop', userStop, ['two-tabs']], ['files', filesScenario, ['sign-in']], ['holds-source', holdsSource, ['sign-in']], ['clone', cloneScenario, ['create', 'files', 'two-tabs']],
     ['terminal', terminalScenario, ['sign-in']], ['method-terminal', methodTerminal, ['create']],
-    ['accounts', accountsScenario, ['create']], ['connect', connectScenario, ['sign-in']], ['console', consoleScenario, ['sign-in']],
+    ['accounts', accountsScenario, ['create']], ['connect', connectScenario, ['sign-in']], ['email-change', emailChange, ['sign-in']], ['console', consoleScenario, ['sign-in']],
   ];
   // PAPPAI_E2E_ONLY also runs the scenarios the chosen ones need.
   for (const [name, , needs] of [...all].reverse()) if (ONLY?.has(name)) for (const n of needs) ONLY.add(n);
