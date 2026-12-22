@@ -247,6 +247,7 @@ const choice = (page, name) => chooser(page).locator('.identity-choice', {has: p
 // The account menu at the bottom left.
 const accountMenu = page => page.locator('.account-menu');
 async function openMenu(page) {
+  await page.bringToFront();
   if (!(await accountMenu(page).evaluate(d => d.open))) await accountMenu(page).locator('summary').click();
   await seen(accountMenu(page).locator('.account-items'));
 }
@@ -256,6 +257,7 @@ async function closeMenu(page) {
 const option = (page, name) => accountMenu(page).locator('.identity-option', {has: page.locator('.identity-name', {hasText: new RegExp(`^${escapeRe(name)}$`)})});
 const identityLabel = async page => (await accountMenu(page).locator('summary strong').textContent()).trim();
 async function chooseIdentity(page, name) {
+  await page.bringToFront();
   await openMenu(page);
   await option(page, name).click();
   await until(async () => (await identityLabel(page)) === name, `identity ${name} chosen`);
@@ -263,13 +265,17 @@ async function chooseIdentity(page, name) {
 }
 // After a sign-in: pick a USER when the tab asks.
 async function enterAs(page, name) {
+  await page.bringToFront();
   await seen(page.locator('#nodes, .identity-chooser'));
   if (await chooser(page).isVisible()) await choice(page, name).click();
   await ready(page);
   await until(async () => (await identityLabel(page)) === name, `the tab acts as ${name}`);
 }
 
+// A tab in the background gets no animation frames in headless Chrome, and Playwright waits for them before it acts:
+// the page a scenario works in is brought to the front.
 async function go(page, where) {
+  await page.bringToFront();
   await page.goto(ORIGIN + where);
   await ready(page);
 }
@@ -277,6 +283,7 @@ const nodeId = page => decodeURIComponent(new URL(page.url()).pathname.split('/'
 const heading = page => page.locator('#node-name');
 const treeRow = (page, id) => page.locator(`#nodes .tree-row:has(> .tree-node[data-node="${id}"])`).first();
 async function treeMenu(page, id) {
+  await page.bringToFront();
   await page.locator('#nav-workspace').click();
   await treeRow(page, id).locator('.tree-node').click({button: 'right'});
   const menu = page.locator('#node-tree-menu');
@@ -737,7 +744,8 @@ async function appScenario() {
   assert(url === `http://pappai-app-${S.app}.localhost:${S.port}/`, `the public address: ${url}`);
   const site = await S.A.context.newPage();
   track(site, 'app-site');
-  await site.goto(url);
+  // The handler's server may still be starting (503): load the page again until it answers.
+  await until(async () => (await site.goto(url)).status() === 200, 'the APP\'s site answers', 30_000);
   await seen(site.getByRole('heading', {name: 'Hello from the Greeter app'}));
   await site.close();
 }
@@ -865,6 +873,7 @@ async function expandFolder(page, p) {
   await until(async () => (await toggle.getAttribute('aria-expanded')) === 'true', `${p} expanded`);
 }
 async function openFiles(page, ...folders) {
+  await page.bringToFront();
   await page.locator('#nav-files').click();
   await seen(fileRow(page, '/'));
   for (const f of ['/', ...folders]) await expandFolder(page, f);
@@ -1027,9 +1036,9 @@ async function cloneScenario() {
   await tab.close();
 
   // The same for an APP with an own key: cloned, the original deleted, its Files still open the key.
-  const reader = pcall(`${S.research}/+`, '$.new.app', {name: 'Reader', files: {open: [{action: 'open'}], keys: {docs: {path: '/workspace/e2e', access: 'R'}}}}).id;
+  const reader = pcall(`${S.guests}/+`, '$.new.app', {name: 'Reader', files: {open: [{action: 'open'}], keys: {docs: {path: '/workspace/e2e', access: 'R'}}}}).id;
   await go(page, `/nodes/${reader}`);
-  await menuItem(await treeMenu(page, S.research), 'Copy here').click();
+  await menuItem(await treeMenu(page, S.guests), 'Copy here').click();
   const readerClone = await until(() => discover().find(n => n.name === 'Reader' && n.id !== reader)?.id, 'the APP clone appears');
   pcall(reader, '$.node.delete');
   await go(page, `/nodes/${readerClone}/files`);
@@ -1183,12 +1192,12 @@ async function consoleScenario() {
   await ready(page);
   await seen(con.getByRole('cell', {name: S.alice, exact: true}));
   await con.getByLabel('Identity').fill(S.alice);
-  const rows = con.locator('.console-table tbody tr');
+  const rows = con.getByRole('tabpanel', {name: 'Log'}).locator('.console-table tbody tr');
   let ids = [];
   await until(async () => {
     ids = await rows.locator('td.console-id').allTextContents();
     return ids.length > 0 && ids.every(t => t === S.alice);
-  }, 'the log is filtered by the identity').catch(e => { throw new Failure(`${e.message}: ${[...new Set(ids)].join(', ')} (${ids.length} rows)`); });
+  }, 'the log is filtered by the identity').catch(async e => { throw new Failure(`${e.message}: ${[...new Set(ids)].join(', ')} (${ids.length} rows, filter "${await con.getByLabel('Identity').inputValue()}")`); });
   // The window list shows the identity of each tab.
   await con.getByRole('tab', {name: 'Windows'}).click();
   await seen(con.getByRole('cell', {name: S.alice, exact: true}));
