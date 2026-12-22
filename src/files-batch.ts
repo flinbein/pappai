@@ -15,7 +15,9 @@ import { PappaiError } from './protocol.ts';
 type Op = 'move' | 'copy' | 'remove' | 'upload';
 type Resolution = 'skip' | 'replace' | 'keep-both' | 'merge';
 type Entry = {type: string; size: number; mtime: number; bytes: number};
-type Item = {path: string; target?: string; type?: string; noop?: boolean; conflict?: {kind: 'file' | 'directory'; existing: Entry}};
+// holdsSource: the existing target is the source or one of its parents (/a/x/x to /a, a folder copied into its own
+// folder); replacing or merging it would destroy the source, so only skip and keep-both are accepted.
+type Item = {path: string; target?: string; type?: string; noop?: boolean; conflict?: {kind: 'file' | 'directory'; existing: Entry; holdsSource?: boolean}};
 type Failure = {path: string; code: string; message: string};
 type Batch = {
   id: string; owner: string; identity: Identity; op: Op; to?: string; items: Item[];
@@ -169,7 +171,8 @@ export async function planBatch(conn: Connection, params: Record<string, unknown
         if (op === 'move' && targets[i] === p) item.noop = true;
         else {
           const e = existing[i];
-          if (!('error' in e)) item.conflict = {kind: e.type === 'directory' && s.type === 'directory' ? 'directory' : 'file', existing: e};
+          if (!('error' in e)) item.conflict = {kind: e.type === 'directory' && s.type === 'directory' ? 'directory' : 'file', existing: e,
+            ...(within(p, targets[i]) ? {holdsSource: true} : {})};
           else if (e.error.code !== 'pappai.not_found') { errors.push({...e.error, path: p}); return; }
         }
       }
@@ -188,7 +191,8 @@ export async function planBatch(conn: Connection, params: Record<string, unknown
   return {
     planId: b.id, bytes, errors,
     items: planned.map(i => ({path: i.path, ...(i.target ? {target: i.target} : {}), type: i.type, ...(i.noop ? {noop: true} : {})})),
-    conflicts: planned.filter(i => i.conflict).map(i => ({path: i.path, target: i.target, kind: i.conflict!.kind, existing: i.conflict!.existing})),
+    conflicts: planned.filter(i => i.conflict).map(i => ({path: i.path, target: i.target, kind: i.conflict!.kind, existing: i.conflict!.existing,
+      ...(i.conflict!.holdsSource ? {holdsSource: true} : {})})),
   };
 }
 
@@ -203,6 +207,8 @@ function resolutionFor(b: Batch, params: Record<string, unknown>): (item: Item) 
     const choice = pick(i);
     if (choice === undefined) throw invalid(`A resolution is needed for ${i.path}`);
     if (!RESOLUTIONS.has(choice as string)) throw invalid('A resolution is skip, replace, keep-both or merge');
+    if (i.conflict!.holdsSource && (choice === 'replace' || choice === 'merge'))
+      throw invalid(`The target ${i.target} holds ${i.path}; replace or merge would destroy it, choose skip or keep-both`);
     if (choice === 'merge' && i.conflict!.kind !== 'directory') throw invalid(`merge joins two folders; ${i.path} is not a folder over a folder`);
   }
   return i => pick(i) as Resolution;
@@ -289,8 +295,9 @@ async function runItem(ctx: Context, b: Batch, i: Item, choose: (i: Item) => Res
     }
     if (r === 'keep-both') target = (await helper({op: 'free', path: target})).path;
     if (r === 'replace') {
-      // A folder (or a different kind) in the way is removed first; a file over a file is replaced in one step.
-      if (i.conflict.existing.type === 'directory' || i.type === 'directory') await helper({op: 'remove', path: target, recursive: true});
+      // A folder (or a different kind) in the way is removed first; a file over a file is replaced in one step. keep:
+      // the helper refuses to remove a target that has come to contain the source since the plan.
+      if (i.conflict.existing.type === 'directory' || i.type === 'directory') await helper({op: 'remove', path: target, recursive: true, keep: i.path});
       else overwrite = true;
     }
   }

@@ -26,6 +26,14 @@ export class HttpError extends Error {
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
+// The client address for per-client quotas: with http.trustProxy, the last X-Forwarded-For entry (the one the trusted
+// proxy appended); otherwise null, and only the global caps apply (a direct peer address would be the proxy's).
+export function clientAddress(ctx: Context, req: IncomingMessage): string | null {
+  if (!ctx.config?.http?.trustProxy) return null;
+  const entries = [req.headers['x-forwarded-for'] ?? []].flat().join(',').split(',').map(s => s.trim()).filter(Boolean);
+  return (entries.at(-1) ?? req.socket.remoteAddress ?? '').slice(0, 100) || null;
+}
+
 export function originAllowed(ctx: Context, req: IncomingMessage): boolean {
   return req.headers.origin === new URL(ctx.config?.origin ?? 'http://localhost:3000').origin;
 }
@@ -94,11 +102,11 @@ const openSession = (ctx: Context, req: IncomingMessage, res: ServerResponse, ac
 
 export const AUTH_ROUTES: Record<string, Route> = {
   // Emailed one-time links: an enroll link lets the person create a passkey (no session); only a passkey signs in.
-  'POST /api/auth/link': async (ctx, _req, res, body) => send(res, 200, await requestLink(ctx, body.email)),
+  'POST /api/auth/link': async (ctx, req, res, body) => send(res, 200, await requestLink(ctx, body.email, {client: clientAddress(ctx, req)})),
   'POST /api/auth/enroll/options': async (ctx, _req, res, body) => send(res, 200, await enrollOptions(ctx, body.token)),
   'POST /api/auth/enroll/verify': async (ctx, _req, res, body) => send(res, 200, await enrollPasskey(ctx, body.token, body.challengeId, body.response, body.name)),
   'POST /api/auth/email/confirm': async (ctx, _req, res, body) => send(res, 200, await confirmEmail(ctx, body.token)),
-  'POST /api/auth/passkey/options': async (ctx, _req, res) => send(res, 200, await authenticationOptions(ctx)),
+  'POST /api/auth/passkey/options': async (ctx, req, res) => send(res, 200, await authenticationOptions(ctx, 'login', null, clientAddress(ctx, req))),
   'POST /api/auth/passkey/login': async (ctx, req, res, body) => openSession(ctx, req, res, await verifyPasskey(ctx, body.challengeId, body.response)),
   'GET /api/auth/session': (ctx, req, res) => {
     const s = signedIn(ctx, req);

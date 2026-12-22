@@ -6,7 +6,7 @@ import { Connection } from '../src/connection.ts';
 import { createHttpServer } from '../src/http.ts';
 import { builtinOps } from '../src/ops.ts';
 import { appWorld } from './apps-helpers.ts';
-import { authenticator, client, enroll, firstSignIn, linkOf } from './webauthn-helpers.ts';
+import { authenticator, client, confirmed, enroll, firstSignIn, givePasskey, linkOf } from './webauthn-helpers.ts';
 
 type Mail = {to: string; subject: string; text: string};
 const ORIGIN = 'http://localhost:3000';
@@ -37,7 +37,7 @@ const fails = async (p: Promise<unknown>) => { try { await p; return 'ok'; } cat
 test('an email change never reveals that another account uses the address', async t => {
   const w = world(); t.after(() => w.stopAll());
   const me = w.web(w.ana.id);
-  assert.deepEqual((await me('account.email.change', {email: 'bob@example.test'})).result, {sent: true});
+  assert.deepEqual((await confirmed(me, await givePasskey(w.ctx, w.ana.id), 'account.email.change', {email: 'bob@example.test'})).result, {sent: true});
   const notice = w.mails.at(-1)!;
   assert.equal(notice.to, 'bob@example.test');
   assert.doesNotMatch(notice.text, /token=/, 'a notice, not a link');
@@ -48,7 +48,7 @@ test('an emailed confirmation link works without a session; a failed notice to t
   const w = world(); t.after(() => w.stopAll());
   const server = createHttpServer(w.ctx); t.after(() => server.close());
   const me = w.web(w.ana.id);
-  await me('account.email.change', {email: 'ana2@example.test'});
+  await confirmed(me, await givePasskey(w.ctx, w.ana.id), 'account.email.change', {email: 'ana2@example.test'});
   const {token} = linkOf(w.mails, 'ana2@example.test');
   w.ctx.mail = async () => { throw new Error('SMTP down'); };
   const anon = await client(server, ORIGIN);
@@ -66,7 +66,7 @@ test('a link serves only its purpose', async t => {
   const c = await client(server, ORIGIN);
   await c.req('POST', '/api/auth/link', {email: 'ana@example.test'});
   const enrollToken = linkOf(w.mails).token;
-  await w.web(w.ana.id)('account.email.change', {email: 'ana2@example.test'});
+  await confirmed(w.web(w.ana.id), await givePasskey(w.ctx, w.ana.id), 'account.email.change', {email: 'ana2@example.test'});
   const emailToken = linkOf(w.mails).token;
   assert.equal((await c.req('POST', '/api/auth/email/confirm', {token: enrollToken})).status, 401, 'an enroll link does not change the email');
   assert.equal((await c.req('POST', '/api/auth/enroll/options', {token: emailToken})).status, 401, 'an email link does not add a passkey');

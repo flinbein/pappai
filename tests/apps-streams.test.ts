@@ -98,3 +98,24 @@ test('pappai call connects declared streams; publish and subscribe', {skip: !lin
   assert.equal(live.code, 0);
   void w;
 });
+
+test('the version is checked against the manifest the call runs with, after the streams arrive', {skip: !linux}, async t => {
+  const {w, id, path} = await world(t);
+  const manifest = (version: string) => ({
+    handlers: {dump: sh('printf "bytes:"; cat')},
+    features: {'x.dump': method('dump', {version, streams: {stdout: 'required'}})},
+  });
+  assert.equal((await w.owner.call(id, '$.app.configure', {manifest: manifest('1')})).error, undefined);
+  const key = 'k'.repeat(24) + Math.random().toString(36).slice(2);
+  const ctl = connect(path, () => ctl.write(JSON.stringify({id: 1, method: 'call', params: {node: id, method: 'x.dump', input: {}, version: '1', streamKey: key, streams: ['stdout']}}) + '\n'));
+  const reply = new Promise<any>(resolve => ctl.on('data', d => { resolve(JSON.parse(String(d))); ctl.end(); }));
+  // While the call waits for its stream, the APP is configured with a newer version of the method.
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal((await w.owner.call(id, '$.app.configure', {manifest: manifest('2')})).error, undefined);
+  const s = connect(path, () => s.write(JSON.stringify({stream: {key, channel: 'stdout'}}) + '\n'));
+  s.on('error', () => {});
+  const r = await reply;
+  s.destroy();
+  assert.equal(r.error?.code, 'pappai.version_mismatch');
+  assert.equal(r.error?.data?.version, '2');
+});

@@ -127,6 +127,12 @@ def free_name(path):
         n += 1
 
 
+def contains(directory, path):
+    """Whether path (resolved) is directory (resolved) or lies inside it."""
+    d, p = os.path.realpath(directory), os.path.realpath(path)
+    return p == d or p.startswith(d.rstrip('/') + '/')
+
+
 def remove_any(path):
     if os.path.isdir(path) and not os.path.islink(path):
         shutil.rmtree(path)
@@ -212,6 +218,11 @@ def handle(req):
         (os.makedirs if req.get('parents') else os.mkdir)(path)
         return {}
     if op == 'remove':
+        # keep: an entry that must survive (a batch's source when it replaces the target). A path that contains it is
+        # refused; a link is only unlinked, so it never counts as containing.
+        keep = req.get('keep')
+        if keep is not None and not os.path.islink(path) and contains(path, keep):
+            raise Fail('pappai.invalid_input', 'The target contains the source; it was not removed')
         if os.path.isdir(path) and not os.path.islink(path):
             if req.get('recursive'):
                 shutil.rmtree(path)
@@ -238,7 +249,8 @@ def handle(req):
             else:
                 os.unlink(src)
                 return {}
-        move_one(src, dst, True)
+        # The fallback keeps the request's overwrite: a target that appeared meanwhile is not replaced.
+        move_one(src, dst, bool(req.get('overwrite')))
         return {}
     if op == 'copy':
         copy(req['from'], req['to'], req.get('overwrite'), req.get('recursive'))

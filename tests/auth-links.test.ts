@@ -31,7 +31,7 @@ test('the same answer for known and unknown addresses; a link only to the known 
   assert.equal((await enrollOptions(w.ctx, token)).email, 'ana@example.test');
 });
 
-test('expiry, unknown tokens, at most five links an hour, and a newer link replaces the older one', async t => {
+test('expiry, unknown tokens, at most five links in ten minutes, and a newer link replaces the older one', async t => {
   const w = world(); t.after(() => w.stopAll());
   await requestLink(w.ctx, 'ana@example.test');
   const first = linkOf(w.mails).token;
@@ -44,7 +44,7 @@ test('expiry, unknown tokens, at most five links an hour, and a newer link repla
   w.ctx.db.prepare('UPDATE email_links SET expires = 1').run();
   assert.equal(await fails(enrollOptions(w.ctx, second)), 'pappai.permission_denied');
   for (let i = 0; i < 5; i++) await requestLink(w.ctx, 'ana@example.test');
-  assert.equal(w.mails.length, 5, 'at most five links an hour');
+  assert.equal(w.mails.length, 5, 'at most five links in ten minutes');
 });
 
 test('pending link requests are capped and expire', async t => {

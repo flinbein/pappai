@@ -11,6 +11,7 @@ import { launch } from './process.ts';
 import { LineReader, PappaiError, encode } from './protocol.ts';
 import { matchesName } from './rules.ts';
 import { selects, type Selector } from './selectors.ts';
+import { versionMismatch } from './system.ts';
 import { listSecrets, readSecret, setSecret } from './secrets.ts';
 import { resolveArgs, resolveString, type Scope } from './substitute.ts';
 import { PTY_FORWARD, terminalArgv, terminalControl, type TerminalSize } from './terminal.ts';
@@ -20,7 +21,8 @@ import type { Snapshot } from './tree.ts';
 export type CallInfo = {id: string; method: string; from: string; lease: string | null; holder: string | null; createdBy: string | null; streams: Record<string, boolean>; terminal: TerminalSize | null};
 // A terminal for the call: its byte stream, its size, and the control that receives later sizes.
 export type CallTerminal = {stream: Duplex; size: TerminalSize; control: ReturnType<typeof terminalControl>};
-export type CallOptions = {from: string; lease?: string | null; holder?: string | null; signal?: AbortSignal; terminal?: CallTerminal; stdio?: {stdin?: Readable; stdout?: Writable}};
+// version: the method version the caller expects, checked against the manifest this call runs with.
+export type CallOptions = {from: string; version?: string; lease?: string | null; holder?: string | null; signal?: AbortSignal; terminal?: CallTerminal; stdio?: {stdin?: Readable; stdout?: Writable}};
 
 // Validators are cached by schema text: the tree snapshot parses schemas into new objects on every request.
 const ajv = new Ajv({strict: false, addUsedSchema: false, unicodeRegExp: false});
@@ -214,6 +216,7 @@ export class AppsRuntime {
     const manifest = this.effective(app);
     const feature: Feature | undefined = manifest?.features[method];
     if (!manifest || !feature || feature.type !== 'method') throw new PappaiError('pappai.not_found', `Unknown method ${method}`);
+    if (opts.version !== undefined && (feature.version ?? '1') !== opts.version) throw versionMismatch(method, opts.version, String(feature.version ?? '1'));
     if (a.status !== 'running') throw new PappaiError('pappai.app_stopped', 'The app is not running');
     check(feature.schema?.input, input, 'pappai.invalid_input', 'input');
     const declared = feature.streams ?? {};

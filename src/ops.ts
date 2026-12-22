@@ -180,6 +180,7 @@ const call: Op = async (params, conn) => {
     throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
   const target = conn.ctx.tree.get(node);
   if (!target || target.type !== 'app' || !conn.ctx.apps) throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
+  // An early answer before waiting for streams; apps.call checks again against the manifest the call runs with.
   const feature = conn.ctx.tree.snapshot().nodes.get(node)?.contract[method];
   if (version !== undefined && feature?.type === 'method' && (feature.version ?? '1') !== version) throw versionMismatch(method, version, String(feature.version ?? '1'));
   if (!Array.isArray(streams) || !streams.every(c => c === 'stdin' || c === 'stdout' || c === 'terminal')) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and terminal');
@@ -226,7 +227,7 @@ const call: Op = async (params, conn) => {
     const control = terminalControl();
     if (size) resizers(conn).set(requestId, control.resize);
     const result = await conn.ctx.apps.call(node, method, data, {
-      ...(size ? {terminal: {stream: sockets.get('terminal')!, size, control}} : {}),from: lease ? lease.lessor : conn.identity.nodeId, lease: lease?.id ?? callLease, holder: lease?.holder ?? null, signal: abort.signal,
+      ...(size ? {terminal: {stream: sockets.get('terminal')!, size, control}} : {}),from: lease ? lease.lessor : conn.identity.nodeId, version, lease: lease?.id ?? callLease, holder: lease?.holder ?? null, signal: abort.signal,
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout')}});
     const out = sockets.get('stdout');
     if (out) await new Promise(r => { out.end(); out.once('close', r); setTimeout(r, 2000); });

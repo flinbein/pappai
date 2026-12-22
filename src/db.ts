@@ -147,6 +147,12 @@ const migrations: string[] = [
     expires INTEGER NOT NULL
   );
   CREATE INDEX email_links_account ON email_links(account_id);`,
+  // Quotas per client address (behind a trusted proxy) and per account.
+  `ALTER TABLE challenges ADD COLUMN client TEXT;
+  ALTER TABLE link_requests ADD COLUMN client TEXT;
+  CREATE INDEX challenges_account ON challenges(account_id);
+  CREATE INDEX challenges_client ON challenges(client);
+  CREATE INDEX link_requests_client ON link_requests(client);`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

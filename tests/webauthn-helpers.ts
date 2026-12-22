@@ -76,3 +76,20 @@ export async function client(server: Server, origin: string) {
   };
   return {req, base, get cookie() { return cookie; }, set cookie(v: string) { cookie = v; }};
 }
+
+// Gives an account a real passkey (as an enroll link would) and returns its authenticator.
+export async function givePasskey(ctx: import('../src/context.ts').Context, account: string, origin = 'http://localhost:3000'): Promise<Key> {
+  const { registrationOptions, registerPasskey } = await import('../src/auth.ts');
+  const key = authenticator(origin);
+  const opts = await registrationOptions(ctx, account);
+  await registerPasskey(ctx, opts.challengeId, key(opts.options.challenge, true), 'Key');
+  return key;
+}
+
+// An operation that asks for a fresh passkey confirmation: the first call gets {confirm: 'passkey', challengeId, options},
+// the second repeats the parameters with the assertion. Returns the last reply.
+export async function confirmed(me: (method: string, params?: unknown) => Promise<any>, key: Key, method: string, params: Record<string, unknown> = {}) {
+  const ask = await me(method, params);
+  if (ask.result?.confirm !== 'passkey') return ask;
+  return me(method, {...params, challengeId: ask.result.challengeId, response: key(ask.result.options.challenge, false)});
+}
