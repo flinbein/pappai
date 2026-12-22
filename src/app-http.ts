@@ -17,18 +17,25 @@ export { appHostId, appUrl } from './app-host.ts';
 const isLink = (p: string) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 const isSocket = (p: string) => { try { return lstatSync(p).isSocket(); } catch { return false; } };
 
-// The host path of the socket the controller connects to, after taking it over from the APP. A socket the APP offers
-// again (a handler that binds anew, as uvicorn --reload does) is taken over again; stale: the live socket refused a
-// connection, so it is not used and the call waits for a new one.
-async function appSocket(ctx: Context, id: string, stale = false): Promise<string> {
+const connected = (path: string) => new Promise<Socket>((resolve, reject) => {
+  const s = connect(path);
+  s.once('connect', () => { s.removeAllListeners('error'); resolve(s); });
+  s.once('error', reject);
+});
+
+// A connection to the APP's HTTP socket, starting its handler when needed and waiting up to httpWaitMs (10 s).
+// The APP controls the directory of the socket it offers and could put a link there: the controller moves the entry
+// into its own directory first (rename never follows a link), then checks that what it moved is a socket. A socket the
+// APP offers again (a handler that binds anew, as uvicorn --reload does) replaces the one taken over. A socket that
+// refuses connections or is gone is tried again until the deadline: a server binds before it listens, and a reloading
+// handler offers its new socket a moment after the old one stops.
+async function appConnection(ctx: Context, id: string): Promise<Socket> {
   if (!httpAllowed(ctx, id)) throw new HttpError(404, 'Not found');
   let offered: string;
   try { offered = await ctx.apps!.httpSocket!(id); } catch (e) {
     if (e instanceof PappaiError && e.code === 'pappai.not_found') throw new HttpError(404, 'The app has no HTTP handler');
     throw new HttpError(503, 'The app is not running');
   }
-  // The APP controls the directory of the socket it offers and could put a link there. The controller moves the entry
-  // into its own directory first (rename never follows a link), then checks that what it moved is a socket.
   const live = join(ctx.apps!.httpDirs!(id).live, 'http.sock');
   const deadline = Date.now() + (ctx.httpWaitMs ?? 10_000);
   for (;;) {
@@ -36,29 +43,14 @@ async function appSocket(ctx: Context, id: string, stale = false): Promise<strin
       mkdirSync(dirname(live), {recursive: true, mode: 0o700});
       renameSync(offered, live);
       if (!isSocket(live)) { rmSync(live, {force: true}); throw new HttpError(503, 'The app did not open its HTTP socket'); }
-      return live;
     }
-    if (!stale && isSocket(live)) return live;
-    if (Date.now() > deadline) throw new HttpError(503, 'The app did not open its HTTP socket');
+    if (isSocket(live)) {
+      try { return await connected(live); } catch (e: any) {
+        if (e?.code !== 'ECONNREFUSED' && e?.code !== 'ENOENT') throw new HttpError(503, 'The app did not answer');
+      }
+    }
+    if (Date.now() > deadline) throw new HttpError(503, isSocket(live) ? 'The app did not answer' : 'The app did not open its HTTP socket');
     await new Promise(r => setTimeout(r, 50));
-  }
-}
-
-const connected = (path: string) => new Promise<Socket>((resolve, reject) => {
-  const s = connect(path);
-  s.once('connect', () => { s.removeAllListeners('error'); resolve(s); });
-  s.once('error', reject);
-});
-
-// A connection to the APP's socket. A live socket that nobody listens on any more (ECONNREFUSED) or that is gone
-// (ENOENT) is dropped, and the socket the APP offers next is taken over.
-async function appConnection(ctx: Context, id: string): Promise<Socket> {
-  try { return await connected(await appSocket(ctx, id)); } catch (e: any) {
-    if (e instanceof HttpError) throw e;
-    if (e?.code !== 'ECONNREFUSED' && e?.code !== 'ENOENT') throw new HttpError(503, 'The app did not answer');
-  }
-  try { return await connected(await appSocket(ctx, id, true)); } catch (e) {
-    throw e instanceof HttpError ? e : new HttpError(503, 'The app did not answer');
   }
 }
 

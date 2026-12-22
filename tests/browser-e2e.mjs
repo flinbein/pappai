@@ -746,8 +746,9 @@ async function appScenario() {
   assert(url === `http://pappai-app-${S.app}.localhost:${S.port}/`, `the public address: ${url}`);
   const site = await S.A.context.newPage();
   track(site, 'app-site');
-  // The handler's server may still be starting (503): load the page again until it answers.
-  await until(async () => (await site.goto(url)).status() === 200, 'the APP\'s site answers', 30_000);
+  // The handler has been running since the APP started: its site answers the first request.
+  const first = await site.goto(url);
+  assert(first.status() === 200, `the APP's site answers the first request: ${first.status()}`);
   await seen(site.getByRole('heading', {name: 'Hello from the Greeter app'}));
   await site.close();
 }

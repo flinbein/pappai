@@ -271,3 +271,28 @@ test('a handler that binds its socket again is taken over again', {skip: !linux}
   await offeredAgain();
   assert.equal((await w.get(w.host(app), '/')).body, 'third');
 });
+
+// A server binds its socket a moment before it listens; a request in between is refused once.
+const SLOW_LISTEN = String.raw`
+import socket, time
+s = socket.socket(socket.AF_UNIX)
+s.bind('/run/pappai/http.sock')
+time.sleep(0.5)
+s.listen(4)
+while True:
+    c, _ = s.accept()
+    head = b''
+    while b'\r\n\r\n' not in head:
+        head += c.recv(1024)
+    c.sendall(b'HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok')
+    c.close()
+`;
+
+test('a socket that is bound but not yet listening is used once it listens', {skip: !linux}, async t => {
+  const w = await world(t);
+  const app = await w.app({handlers: {web: {run: {command: '/usr/bin/python3', args: ['-c', SLOW_LISTEN]}, persistent: true, http: true}}, features: {}},
+    {permissions: [{http: true}]});
+  const r = await w.get(w.host(app), '/');
+  assert.equal(r.status, 200);
+  assert.equal(r.body, 'ok');
+});
