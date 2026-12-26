@@ -41,7 +41,7 @@ A method that takes files or rights for the time of a call declares `lease`: `tr
 | `run` | `command` (a literal path), `args`, `env`, `cwd`, `stdin`, `stdout` (`json` or `text`: the result is the process output) and `tempFiles` |
 | `persistent` | One long-running process receives calls and events on descriptor 3. Otherwise each call or event starts a process |
 | `autorun` | Start the persistent process when the APP starts |
-| `subscriptions` | `{ID: {node?, events?}}`: events that wake the handler. The APP needs the `events` permission on the source |
+| `subscriptions` | `{ID: {node?, events?}}`: events that wake the handler. `events` is a name pattern, a list, or `{PATTERN: true or a JSON Schema}`, where the schema filters by the data of the event: `{"mail.received": {"properties": {"folder": {"const": "inbox"}}, "required": ["folder"]}}`. The APP needs the `events` permission on the source |
 | `concurrency`, `queue` | Simultaneous calls (default 16 persistent, 4 per call) and waiting calls (default 100); a full queue fails with `pappai.queue_full` |
 | `timeoutMs` | Time limit of a call including the queue (default 5 minutes, `null` for none). A feature's `timeoutMs` overrides it |
 | `onFailure` | `"error"` moves the APP to `error` when a process fails; otherwise only the call fails |

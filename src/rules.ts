@@ -104,6 +104,12 @@ export function matchesName(filter: NameSelector, name: string): boolean {
   return false;
 }
 
+// Whether an event passes the filter of a subscription: its name and, for {pattern: schema}, its data.
+export function matchesEvent(filter: NameSelector, name: string, data: unknown): boolean {
+  if (typeof filter !== 'object' || filter === null || Array.isArray(filter)) return matchesName(filter, name);
+  return Object.entries(filter).some(([pattern, schema]) => matchesName(pattern, name) && (schema === true || compile(schema)(data ?? {}) === true));
+}
+
 type Match = 'no' | 'yes' | 'unknown';
 
 // Whether the rule's capability field matches the action (name and data), ignoring the node selector.

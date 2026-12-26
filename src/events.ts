@@ -2,7 +2,7 @@
 import { authorize } from './authorize.ts';
 import type { Connection } from './connection.ts';
 import { PappaiError } from './protocol.ts';
-import { matchesName, validateNames, type NameSelector } from './rules.ts';
+import { matchesEvent, validateNames, type NameSelector } from './rules.ts';
 import { selects, validateSelector, type Selector } from './selectors.ts';
 import type { Snapshot, Tree } from './tree.ts';
 
@@ -82,7 +82,7 @@ export class EventBus {
   #deliver(conn: Connection, list: Subscription[], snap: Snapshot, from: string, name: string, data: unknown) {
     const me = conn.identity.nodeId;
     const ids = list.filter(s => (s.node === undefined || selects(snap, s.node, me, from, me)) &&
-      (s.events === undefined || matchesName(s.events, name))).map(s => s.id);
+      (s.events === undefined || matchesEvent(s.events, name, data))).map(s => s.id);
     if (!ids.length) return;
     const decision = authorize(snap, me, {type: 'event', node: from, event: name, data}, {owner: conn.identity.owner, isReadOnly: () => false});
     if (decision === 'allowed') conn.notify('$.event', {name, from, data, subscriptionIds: ids});

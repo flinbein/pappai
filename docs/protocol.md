@@ -31,7 +31,7 @@ These are methods of the connection itself, not of a node:
 | `cancel({id})`, `resize({id, rows, cols})` | Cancel a call or resize its terminal, by request ID; a size may follow the request at once, before its streams connect |
 | `publish({event, data, to?, version?})` | Publish an event of the caller's APP contract, optionally checking its version |
 | `run({argv, cwd?, env?, rpc?, forward?, streamKey, streams})` | Start a process in the identity's sandbox ([`pappai run`](processes.md#pappai-run)) |
-| `subscriptions.add`, `set`, `delete`, `get` | Manage the connection's subscriptions: `[{id, node?, events?}]` |
+| `subscriptions.add`, `set`, `delete`, `get` | Manage the connection's subscriptions: `[{id, node?, events?}]`. `events` takes the same forms as in [permissions](permissions.md), a JSON Schema for the event's data included |
 | `files.*`, `files.batch.*` | [File operations](files.md#file-operations) and [batches](files.md#batches) |
 | `account.*` | [Your own account](accounts.md#your-own-account), on web connections only |
 

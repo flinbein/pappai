@@ -79,6 +79,26 @@ test('autorun and events to handlers', {skip: !linux}, async (t) => {
   assert.equal((await w.owner.call(id, 'x.peek')).result.trim(), 'src.happened 7');
 });
 
+test('a schema in a handler subscription filters by the data of the event', {skip: !linux}, async (t) => {
+  const w = appWorld();
+  t.after(() => w.stopAll());
+  const source = await w.app({handlers: {}, features: {'msg.new': {type: 'event', description: 'A message.'}}});
+  const five = {'msg.new': {type: 'object', properties: {chat: {const: 5}}, required: ['chat']}};
+  const id = await w.app({
+    handlers: {
+      srv: persistent({subscriptions: {s: {node: source, events: five}}}),
+      once: {...sh('echo "{{event.data.chat}}" >> /tmp/chats'), subscriptions: {e: {node: source, events: five}}},
+      peek: sh('cat /tmp/chats', {stdout: 'text'}),
+    },
+    features: {'x.last': method('srv'), 'x.peek': method('peek')},
+  }, {permissions: [{node: true, events: true, methods: true}]});
+  const pub = w.open(source);
+  for (const chat of [5, 4]) assert.deepEqual((await pub.req('publish', {event: 'msg.new', data: {chat}})).result, {});
+  await new Promise(r => setTimeout(r, 1500));
+  assert.deepEqual((await w.owner.call(id, 'x.last')).result.data, {chat: 5});
+  assert.equal((await w.owner.call(id, 'x.peek')).result.trim(), '5');
+});
+
 test('update changes the contract until restart', {skip: !linux}, async (t) => {
   const w = appWorld();
   t.after(() => w.stopAll());

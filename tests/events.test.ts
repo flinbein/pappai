@@ -82,3 +82,17 @@ test('invalid subscription filters are rejected and cannot break delivery', asyn
   assert.doesNotThrow(() => ctx.bus.emit(x, '$.node.changed', {}));
   assert.equal(good.events().length, 1);
 });
+
+test('a schema in a subscription filters by the data of the event', async () => {
+  const {ctx, x, watcher, open} = world();
+  const w = open(watcher);
+  const chat = {type: 'object', properties: {chat: {const: 5}}, required: ['chat']};
+  w.send({id: 1, method: 'subscriptions.add', params: {subscriptions: [{id: 'five', events: {'msg.*': chat}}, {id: 'all', events: {'msg.new': true}}]}});
+  await settle();
+  ctx.bus.emit(x, 'msg.new', {chat: 4});
+  ctx.bus.emit(x, 'msg.new', {chat: 5});
+  ctx.bus.emit(x, 'msg.edited', {chat: 4});
+  ctx.bus.emit(x, 'msg.edited', {chat: 5});
+  assert.deepEqual(w.events().map(e => [e.params.name, e.params.data.chat, e.params.subscriptionIds]),
+    [['msg.new', 4, ['all']], ['msg.new', 5, ['five', 'all']], ['msg.edited', 5, ['five']]]);
+});

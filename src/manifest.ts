@@ -1,6 +1,8 @@
 // The manifest of the built-in controller: named handlers that run processes and the features (contract) they serve.
 import { Ajv } from 'ajv';
 import { PappaiError } from './protocol.ts';
+import { validateNames } from './rules.ts';
+import { validateSelector } from './selectors.ts';
 
 export type Streams = {stdin?: 'optional' | 'required'; stdout?: 'optional' | 'required'; terminal?: 'optional' | 'required'};
 export type Run = {command: string; args?: unknown[]; env?: Record<string, unknown>; cwd?: unknown; stdin?: unknown; stdout?: 'json' | 'text'; tempFiles?: Record<string, {content: unknown; mode?: string}>};
@@ -84,6 +86,9 @@ export function validateManifest(value: unknown): Manifest {
       for (const [id, s] of Object.entries(h.subscriptions)) {
         if (!isObject(s)) throw invalid('A subscription must be an object', `${at}/subscriptions/${id}`);
         fields(s, ['node', 'events'], `${at}/subscriptions/${id}`);
+        const wrong = 'node' in s ? validateSelector(s.node) : null;
+        if (wrong) throw invalid(wrong, `${at}/subscriptions/${id}/node`);
+        if ('events' in s) validateNames(s.events, `${at}/subscriptions/${id}/events`);
       }
     }
   }

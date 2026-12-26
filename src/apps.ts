@@ -9,7 +9,7 @@ import { Connection, type Context, type Op, type Tag } from './connection.ts';
 import { contractOf, validateManifest, type Feature, type Handler, type Manifest } from './manifest.ts';
 import { launch } from './process.ts';
 import { LineReader, PappaiError, encode, leaseNotAccepted } from './protocol.ts';
-import { matchesName } from './rules.ts';
+import { matchesEvent } from './rules.ts';
 import { selects, type Selector } from './selectors.ts';
 import { versionMismatch } from './system.ts';
 import { listSecrets, readSecret, setSecret } from './secrets.ts';
@@ -541,7 +541,7 @@ export class AppsRuntime {
       const manifest = this.effective(app);
       for (const [hname, h] of Object.entries(manifest?.handlers ?? {})) {
         const ids = Object.entries(h.subscriptions ?? {}).filter(([, sub]) =>
-          selects(snap, (sub.node ?? true) as never, app, from) && matchesName((sub.events ?? true) as never, name)).map(([id]) => id);
+          selects(snap, (sub.node ?? true) as never, app, from) && matchesEvent((sub.events ?? true) as never, name, data)).map(([id]) => id);
         if (!ids.length) continue;
         if (authorize(snap, app, {type: 'event', node: from, event: name, data}, {isReadOnly: () => false}) !== 'allowed') continue;
         const event = {name, from, data, subscriptionIds: ids};

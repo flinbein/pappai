@@ -52,6 +52,14 @@ function world() {
   return {ctx, out, req};
 }
 
+test('the filters of handler subscriptions are checked', () => {
+  const manifest = (sub: object) => ({handlers: {h: {run: {command: 'x'}, subscriptions: {s: sub}}}, features: {}});
+  validateManifest(manifest({node: ['~/**', '!./**'], events: {'msg.*': {type: 'object', properties: {chat: {const: 5}}}, 'msg.new': true}}));
+  assert.throws(() => validateManifest(manifest({events: {'msg.*': {type: 'nope'}}})), (e: any) => e.code === 'pappai.invalid_input' && e.data.path === '/handlers/h/subscriptions/s/events');
+  assert.throws(() => validateManifest(manifest({events: 'msg..new'})), {code: 'pappai.invalid_input'});
+  assert.throws(() => validateManifest(manifest({node: '!x'})), (e: any) => e.code === 'pappai.invalid_input' && e.data.path === '/handlers/h/subscriptions/s/node');
+});
+
 test('configure an app, contract, events and help', async () => {
   const {ctx, out, req} = world();
   const app = ctx.tree.create('~', 'app', {name: 'echo'}).id;
