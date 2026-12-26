@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """pappai command: a client of the pappai protocol over a unix socket."""
 import base64
+import itertools
 import json
 import os
 import socket
@@ -13,7 +14,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE [--tag NAME=VALUE]...] COMMA
   pappai discover [--description]
   pappai help NODE [FEATURE...] [--schema] [--doc] [--no-description]
   pappai checkPermissions JSON|@FILE
-  pappai call NODE METHOD [JSON|@FILE] [--read PATH]... [--write PATH]... [--lease JSON] [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]
+  pappai call NODE METHOD [JSON|@FILE] [--read PATH]... [--write PATH]... [--lease JSON|@FILE] [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]
   pappai subscribe [NODE [PATTERN]]
   pappai publish EVENT [JSON] [--to SELECTOR]
   pappai secret list | secret set KEY [VALUE|-] [--delete]   (inside a handler process or a setup session)
@@ -34,7 +35,7 @@ def usage(message=None):
     sys.exit(2)
 
 
-def parse_json(text):
+def parse_json(text, invalid='input is not valid JSON'):
     if text.startswith('@'):
         try:
             with open(text[1:], encoding='utf-8') as f:
@@ -44,7 +45,7 @@ def parse_json(text):
     try:
         return json.loads(text)
     except ValueError:
-        usage('input is not valid JSON')
+        usage(invalid)
 
 
 def build_request(args):
@@ -144,10 +145,7 @@ def build_request(args):
                 path = next(it, None) or usage(f'{a} requires PATH')
                 flags.setdefault('lend', []).append((os.path.abspath(path), 'R' if a == '--read' else 'RW'))
             elif a == '--lease':
-                try:
-                    flags['lease'] = json.loads(next(it, None) or usage('--lease takes JSON'))
-                except ValueError:
-                    usage('--lease takes JSON')
+                flags['lease'] = parse_json(next(it, None) or usage('--lease takes JSON'), '--lease takes JSON')
                 if not isinstance(flags['lease'], dict):
                     usage('--lease takes JSON: an object {files?, rpc?, exec?}')
             else:
@@ -316,7 +314,7 @@ def lend_for_call(conn, reader, flags):
         usage('--lease: files is true or an object')
     keys = files.setdefault('keys', {})
     for i, (path, access) in enumerate(lends):
-        name = f'cli{i}'
+        name = next(n for n in (f'cli{j}' for j in itertools.count(i)) if n not in keys)
         if path.startswith('/tmp/'):
             keys[name] = {'path': path, 'access': access}
             continue

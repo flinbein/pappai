@@ -1,7 +1,7 @@
 // Bubblewrap sandboxes built from a node's mount plan. Every path is checked on the host before launch;
 // a failed check is a launch error, never a launch without the sandbox.
 import { spawnSync } from 'node:child_process';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Mount } from './mount-plan.ts';
 import { PappaiError } from './protocol.ts';
@@ -52,7 +52,7 @@ export function prepareMounts(plan: Mount[], canCreate: (dir: string) => boolean
       while (!existsSync(parent)) parent = dirname(parent);
       if (!canCreate(parent)) throw failed('exclude_missing', m.path);
       checkSafe(parent, 'exclude_missing');
-      mkdirSync(m.path, {recursive: true});
+      createWithin(parent, m.path, 'directory', 0o777);
     }
     const stat = checkSafe(m.path, 'exclude_missing');
     if (!stat.isDirectory()) throw failed('unsafe_path', m.path);
@@ -82,6 +82,22 @@ export function pinPath(path: string): number {
     if (name !== path) throw failed('unsafe_path', path);
     return fd;
   } catch (e) { closeSync(fd); throw e; }
+}
+
+// Creates path beneath base, an existing directory, one component at a time. Each is made through the descriptor of its
+// pinned parent, so a link planted or swapped in by a sandboxed process never leads the controller elsewhere.
+export function createWithin(base: string, path: string, kind: 'file' | 'directory', mode: number): void {
+  const names = path.slice(base.length).split('/').filter(Boolean);
+  let at = base;
+  for (const [i, name] of names.entries()) {
+    const fd = pinPath(at);
+    try {
+      const target = join(process.platform === 'linux' ? `/proc/self/fd/${fd}` : at, name);
+      if (kind === 'file' && i === names.length - 1) writeFileSync(target, '', {flag: 'wx', mode});
+      else try { mkdirSync(target, {mode}); } catch (e: any) { if (e.code !== 'EEXIST') throw failed('unsafe_path', path); }
+    } finally { closeSync(fd); }
+    at = join(at, name);
+  }
 }
 
 // The node's private /tmp on the host. With a size, it is a tmpfs of that size so that a node cannot fill the data volume.

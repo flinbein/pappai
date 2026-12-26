@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { listenAdminSocket } from '../src/admin-socket.ts';
+import { removeStaleTmp } from '../src/process.ts';
 import { appWorld, method, sh } from './apps-helpers.ts';
 
 const linux = process.env.PAPPAI_TEST_BWRAP === '1';
@@ -168,4 +169,38 @@ test('the holder\'s own /tmp and the lessor\'s unnamed /tmp are never lent throu
   assert.equal((await c.lend('x.read', '/tmp/x.txt', {files: true})).error?.code, 'pappai.permission_denied');
   const whole = await w.lease({files: true});
   assert.equal((await whole.lend('x.read', '/tmp/x.txt', w.key1('/tmp/x.txt'))).result, 'LESSOR', 'files: true lends the lessor\'s /tmp');
+});
+
+test('the controller creates nothing through a link that a process of the lease planted in its /tmp', {skip: !linux}, async t => {
+  const w = await world(); t.after(() => w.stopAll());
+  const c = await w.lease();
+  const target = join(w.dir, 'outside');
+  mkdirSync(target);
+  const given = (key: object) => JSON.stringify({files: {open: [], keys: {k: key}}});
+  const call = (key: object) => `pappai call ${w.reader} x.read '{"path":"/tmp/d"}' --lease '${given(key)}' || true`;
+  const r = await c.req('run', {rpc: true, argv: ['sh', '-c', `mkdir /tmp/d; ln -s ${target} /tmp/d/a; ln -s ${target}/file /tmp/f
+    ${call({path: '/tmp/d', access: 'R', exclude: ['/a/pwned']})}
+    ${call({path: '/tmp/d/a/new', access: 'RW'})}
+    ${call({path: '/tmp/f', access: 'RW'})}`]});
+  assert.equal(r.result?.exitCode, 0, JSON.stringify(r));
+  assert.deepEqual(readdirSync(target), []);
+  // Missing exclusions in real directories are still created and hidden.
+  const f = `mkdir -p /tmp/e; printf OK > /tmp/e/ok; test "$(pappai call ${w.reader} x.read '{"path":"/tmp/e/ok"}' --lease '${given({path: '/tmp/e', access: 'R', exclude: ['/x/y']})}')" = '"OK"' && test -d /tmp/e/x/y`;
+  assert.equal((await c.req('run', {rpc: true, argv: ['sh', '-c', f]})).result?.exitCode, 0);
+});
+
+test('--read keeps a key of the same name given in --lease; --lease reads @FILE', {skip: !linux}, async t => {
+  const w = await world(); t.after(() => w.stopAll());
+  const c = await w.lease();
+  const lease = JSON.stringify({files: {open: [], keys: {cli0: {path: `${w.base}/data/f`, access: 'R'}}}});
+  const script = `printf '%s' '${lease}' > /tmp/lease; printf X > /tmp/x; pappai call ${w.reader} x.read '{"path":"${w.base}/data/f"}' --lease @/tmp/lease --read /tmp/x | grep -q DATA`;
+  assert.equal((await c.req('run', {rpc: true, argv: ['sh', '-c', script]})).result?.exitCode, 0);
+});
+
+test('a starting controller removes the /tmp directories of processes that a killed one left', {skip: !linux}, async t => {
+  const w = await world(); t.after(() => w.stopAll());
+  const runs = join(w.ctx.config!.paths.tmp, '.runs');
+  mkdirSync(join(runs, 'left'), {recursive: true}); writeFileSync(join(runs, 'left/f'), 'x');
+  removeStaleTmp(w.ctx);
+  assert.deepEqual(readdirSync(runs), []);
 });

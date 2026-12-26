@@ -14,7 +14,7 @@ import { accessOf, computeKeys } from './keys.ts';
 import { mountPlan } from './mount-plan.ts';
 import { openProcessSocket } from './process-sockets.ts';
 import { PappaiError } from './protocol.ts';
-import { bwrapArgs, checkForwardSource, pinPath, prepareMounts, privateTmp, removeTmp, sandboxEnv, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
+import { bwrapArgs, checkForwardSource, createWithin, pinPath, prepareMounts, privateTmp, removeTmp, sandboxEnv, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
 import type { Mount } from './mount-plan.ts';
 import type { TmpSource } from './leases.ts';
 
@@ -56,8 +56,12 @@ function hostSource(ctx: Context, identity: Identity, f: Forward, keys: ReturnTy
     if (host !== tmp && !host.startsWith(tmp + '/')) throw denied(`No access to ${f.src}`);
     return host;
   }
-  const mode = accessOf(keys.get(identity.nodeId)!, f.src).mode;
-  if (mode === 'none' || (f.mode === 'rw' && mode !== 'RW')) throw denied(`No access to ${f.src}`);
+  const own = keys.get(identity.nodeId)!;
+  const reaches = (path: string) => { const {mode} = accessOf(own, path); return mode === 'RW' || (mode === 'R' && f.mode !== 'rw'); };
+  if (!reaches(f.src)) throw denied(`No access to ${f.src}`);
+  // The whole directory is bound, so nothing a key excludes may be inside it, unless another key gives the same access.
+  const hidden = own.opened.flatMap(o => o.grants.flatMap(g => g.exclude)).find(x => covers(f.src, x) && !reaches(x));
+  if (hidden) throw denied(`No access to ${hidden}, which ${f.src} contains`);
   checkForwardSource(host);
   return host;
 }
@@ -74,6 +78,12 @@ function holderSource(ctx: Context, identity: Identity, f: Forward, keys: Return
   if ([socketDir(ctx), ...(ctx.adminSocket ? [ctx.adminSocket] : [])].some(p => covers(p, host) || covers(host, p))) throw denied('pappai sockets cannot be forwarded');
   if (holder.owner) checkForwardSource(host);
   return host;
+}
+
+// Private /tmp directories of single processes that a controller left behind when it was killed.
+export function removeStaleTmp(ctx: Context): void {
+  const runs = join(tmpRoot(ctx), '.runs');
+  if (existsSync(runs)) for (const id of readdirSync(runs)) removeTmp(join(runs, id));
 }
 
 // The node's /tmp size: its own tmp limit or the nearest ancestor's.
@@ -213,7 +223,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
       if (!existsSync(host)) {
         if (access !== 'RW') continue;
         checkForwardSource(dirname(host));
-        try { writeFileSync(host, '', {flag: 'wx', mode: 0o600}); } catch { throw denied(`Cannot create ${def.path}`); }
+        try { createWithin(dirname(host), host, 'file', 0o600); } catch { throw denied(`Cannot create ${def.path}`); }
       }
       checkForwardSource(host);
       leaseForward.push({src: host, dst: def.path, mode: access === 'RW' ? 'rw' : 'ro'});
@@ -225,7 +235,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
         if (!st) {
           if (!lstatSync(host).isDirectory()) continue;
           checkForwardSource(host);
-          mkdirSync(hx, {recursive: true, mode: 0o700});
+          createWithin(host, hx, 'directory', 0o700);
           st = lstatSync(hx);
         }
         checkForwardSource(hx);

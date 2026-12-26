@@ -97,3 +97,22 @@ test('a terminal process receives forwards too', {skip: !linux}, async t => {
   assert.equal(w.ctx.streams.accept(term, {nodeId: w.holder, owner: false}, {key, channel: 'terminal'}), true);
   assert.equal((await pending).result?.exitCode, 0);
 });
+
+test('a forward cannot carry paths that the key excludes from its source', {skip: !linux}, async t => {
+  const w = await world(); t.after(() => w.stopAll());
+  mkdirSync(join(w.base, 'own/secret')); writeFileSync(join(w.base, 'own/secret/s'), 'SECRET');
+  mkdirSync(join(w.base, 'own/open')); writeFileSync(join(w.base, 'own/open/o'), 'OPEN');
+  const path = `${w.base.slice('/workspace'.length)}/own`;
+  w.ctx.tree.setFiles(w.holder, {open: [], keys: {own: {origin: '~', key: 'workspace', path, access: 'RW', exclude: ['/secret']}}});
+  const c = await w.through();
+  const refused = await w.run(c, `${w.base}/own`, 'cat /mnt/x/secret/s');
+  assert.equal(refused.error?.code, 'pappai.permission_denied', JSON.stringify(refused));
+  assert.match(refused.error.message, /own\/secret/);
+  assert.equal((await w.run(c, `${w.base}/own/open`, 'grep -q OPEN /mnt/x/o')).result?.exitCode, 0);
+  const plain = await w.open(w.holder).req('run', {argv: ['true'], forward: [{src: `${w.base}/own`, dst: '/mnt/x'}]});
+  assert.equal(plain.error?.code, 'pappai.permission_denied', 'nor an ordinary forward');
+  // Excluded from the RW key but readable through another: no writable forward over it.
+  w.ctx.tree.setFiles(w.holder, {open: [], keys: {own: {origin: '~', key: 'workspace', path, access: 'RW', exclude: ['/secret']}, see: {origin: '~', key: 'workspace', path: path + '/secret', access: 'R'}}});
+  assert.equal((await w.run(c, `${w.base}/own`, 'grep -q SECRET /mnt/x/secret/s')).result?.exitCode, 0);
+  assert.equal((await w.run(c, `${w.base}/own`, 'true', {}, 'rw')).error?.code, 'pappai.permission_denied');
+});
