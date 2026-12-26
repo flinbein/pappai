@@ -108,6 +108,12 @@ export class AppsRuntime {
 
   #bump(app: string) { this.#generation.set(app, (this.#generation.get(app) ?? 0) + 1); }
 
+  // Whether the APP still runs as it does now, without a stop or a restart in between.
+  #sameRun(app: string): () => boolean {
+    const generation = this.#generation.get(app) ?? 0;
+    return () => (this.#generation.get(app) ?? 0) === generation && this.status(app).status === 'running';
+  }
+
   start(app: string) {
     this.#manifest(app);
     const {status} = this.status(app);
@@ -158,8 +164,16 @@ export class AppsRuntime {
     return {status};
   }
 
+  // A stop and a start in one step. An APP that was stopped or failed stays so: starting it is another right.
+  restart(app: string) {
+    this.#manifest(app);
+    if (this.status(app).status !== 'running') throw new PappaiError('pappai.app_stopped', 'The app is not running');
+    this.stop(app);
+    return this.start(app);
+  }
+
   reconfigured(app: string) {
-    if (this.status(app).status === 'running') { this.stop(app); this.start(app); }
+    if (this.status(app).status === 'running') this.restart(app);
   }
 
   // True when a running persistent handler of the app substitutes this secret, so a restart would apply a change.
@@ -240,6 +254,7 @@ export class AppsRuntime {
       streams: {...(stdio.stdin ? {stdin: true} : {}), ...(stdio.stdout ? {stdout: true} : {})}, terminal: terminal?.size ?? null};
     // A terminal session has no default time limit.
     const timeoutMs = feature.timeoutMs !== undefined ? feature.timeoutMs : handler.timeoutMs !== undefined ? handler.timeoutMs : terminal ? null : DEFAULT_TIMEOUT;
+    const sameRun = this.#sameRun(app);
     return this.#schedule(app, handlerName, handler, timeoutMs, opts.signal, async signal => {
       try {
         const result = handler.persistent
@@ -249,7 +264,7 @@ export class AppsRuntime {
         return result;
       } catch (e) {
         if (handler.onFailure === 'error' && e instanceof PappaiError && e.code === 'pappai.failed' && !signal.aborted)
-          setImmediate(() => { if (this.status(app).status === 'running') this.stop(app, 'error', `handler ${handlerName}: ${e.message}`); });
+          setImmediate(() => { if (sameRun()) this.stop(app, 'error', `handler ${handlerName}: ${e.message}`); });
         throw e;
       }
     });
@@ -324,10 +339,15 @@ export class AppsRuntime {
   }
 
   // Operations an app may perform on itself from its own channel or socket, without permits.
+  // Taken when a process starts: one that is still ending after a restart must not fail or change the new run.
   selfOps(app: string): [string, Op][] {
+    const sameRun = this.#sameRun(app);
     return [
-      ['fail', params => { const reason = String((params as {reason?: unknown}).reason ?? 'failed'); setImmediate(() => { if (this.status(app).status === 'running') this.stop(app, 'error', reason); }); return {}; }],
-      ['update', params => this.update(app, params as {handlers?: Record<string, unknown>; features?: Record<string, unknown>})],
+      ['fail', params => { const reason = String((params as {reason?: unknown}).reason ?? 'failed'); setImmediate(() => { if (sameRun()) this.stop(app, 'error', reason); }); return {}; }],
+      ['update', params => {
+        if (!sameRun()) throw new PappaiError('pappai.app_stopped', 'The app is not running');
+        return this.update(app, params as {handlers?: Record<string, unknown>; features?: Record<string, unknown>});
+      }],
       // Through a setup lease (the APP configures another APP), the secrets are the lease's lessor's: the setup operation runs.
       ['secret.set', (params, conn) => {
         if (conn.identity.lease) return this.#leaseOp('secret.set')(params, conn);
@@ -366,7 +386,7 @@ export class AppsRuntime {
     if (existing) return Promise.resolve(existing);
     const starting = this.#starting.get(key);
     if (starting) return starting;
-    const generation = this.#generation.get(app) ?? 0;
+    const sameRun = this.#sameRun(app);
     const promise = new Promise<Persistent>((resolve, reject) => {
       let p: Prepared;
       try { p = this.#prepare(app, handler, {}); } catch (e) { reject(e); return; }
@@ -394,7 +414,7 @@ export class AppsRuntime {
         channel: socket => {
           proc = {key, handle, pending: new Map(), send: m => { if (!socket.destroyed) socket.write(encode(m as never)); },
             stop: () => { stopping = true; socket.destroy(); killer?.(); }};
-          if ((this.#generation.get(app) ?? 0) !== generation || this.status(app).status !== 'running') {
+          if (!sameRun()) {
             proc.stop();
             reject(new PappaiError('pappai.app_stopped', 'The app stopped'));
             return;
@@ -407,7 +427,7 @@ export class AppsRuntime {
       }).then(r => {
         p.cleanup();
         exited(r.exitCode === null ? 'The handler was killed' : `The handler exited with status ${r.exitCode}`);
-        if (stopping || r.exitCode === 0 || this.status(app).status !== 'running') return;
+        if (stopping || r.exitCode === 0 || !sameRun()) return;
         if (handler.onFailure === 'error') { this.stop(app, 'error', `handler ${name} exited with status ${r.exitCode}`); return; }
         const now = Date.now();
         const recent = [...(this.#crashes.get(key) ?? []), now].filter(t => now - t < CRASH_WINDOW_MS);

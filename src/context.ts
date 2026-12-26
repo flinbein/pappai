@@ -10,7 +10,7 @@ import { UsersRuntime } from './users.ts';
 
 export type Apps = {
   reconfigured(node: string): void; usesSecret?(node: string, key: string): boolean;
-  start(node: string): {status: string}; stop(node: string): {status: string}; status(node: string): {status: string; reason: string | null};
+  start(node: string): {status: string}; stop(node: string): {status: string}; restart(node: string): {status: string}; status(node: string): {status: string; reason: string | null};
   acceptCallStream?(socket: import('node:stream').Duplex, listener: {nodeId: string}, header: {call?: unknown; channel?: unknown}): boolean;
   httpSocket?(node: string): Promise<string>; httpDirs?(node: string): {app: string; live: string};
   call(node: string, method: string, input: unknown, opts: {from: string; version?: string; lease?: string | null; holder?: string | null; lent?: string | null; tag?: import('./connection.ts').Tag | null; signal?: AbortSignal; terminal?: import('./apps.ts').CallTerminal; stdio?: {stdin?: import('node:stream').Readable; stdout?: import('node:stream').Writable}}): Promise<unknown>;

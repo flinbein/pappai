@@ -18,7 +18,7 @@ An APP is configured with a manifest of the built-in controller: named **handler
 }
 ```
 
-Configure with `$.app.configure({manifest, baseVersion?})` (`baseVersion` is 0 for the first manifest) and read it with `$.app.manifest.get`. `$.app.contract.changed` reports a new contract: after `configure`, `pappai update`, and a stop that drops the run-time `update` layer. An APP is `unconfigured` until its first manifest, then `stopped` (reported by `$.lifecycle.changed`). Start and stop it with `$.lifecycle.start` and `$.lifecycle.stop`; `$.lifecycle.changed` reports `running`, `stopping`, `stopped` and `error`. A new manifest restarts a running APP. Calls to a stopped APP fail with `pappai.app_stopped`.
+Configure with `$.app.configure({manifest, baseVersion?})` (`baseVersion` is 0 for the first manifest) and read it with `$.app.manifest.get`. `$.app.contract.changed` reports a new contract: after `configure`, `pappai update`, and a stop that drops the run-time `update` layer. An APP is `unconfigured` until its first manifest, then `stopped` (reported by `$.lifecycle.changed`). Start and stop it with `$.lifecycle.start` and `$.lifecycle.stop`; `$.lifecycle.changed` reports `running`, `stopping`, `stopped` and `error`. `$.lifecycle.restart` stops and starts a running APP in one step; an APP that was stopped or failed is refused with `pappai.app_stopped`. Running processes keep the network and the secrets they started with, so restart the APP after granting `network` or changing a secret that a persistent handler uses (`$.secrets.set` then answers `restartRequired: true`). A new manifest restarts a running APP by itself. Calls to a stopped APP fail with `pappai.app_stopped`.
 
 ## Features and documents
 

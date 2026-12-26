@@ -19,7 +19,7 @@ Call `$.new.lease` on `LESSOR/+`:
 | `exec` | `true` lets holders run processes with the lease's keys and the lessor's network; `{"network": false}` drops the network. Requires `files` |
 | `delegate` | Who may add holders: `false` (default), `true`, a depth (holders added by the original holders have depth 1) or a selector of new holders. Only the lessor sets it |
 | `expires` | An ISO time after which the lease is deleted |
-| `bind` | `"process"`: deleted when the process that created it exits (only from a process socket). `"app"`: deleted when the running APP lessor stops; a lease created while the APP is down lives until the APP has run and stopped again. The state survives a controller restart |
+| `bind` | `"process"`: deleted when the process that created it exits (only from a process socket). `"app"`: deleted when the running APP lessor stops, also for a restart; a lease created while the APP is down lives until the APP has run and stopped again. The state survives a controller restart |
 
 The lessor may create its own leases. Anyone else needs the right to call `$.new.lease` on `LESSOR/+`. Either way the lessor's rules need a `lease` permit on every holder, `true` or a JSON Schema the lease must match. A connection through a lease never creates a lease.
 

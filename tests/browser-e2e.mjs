@@ -783,6 +783,9 @@ async function featuresScenario() {
   pcall(S.docs, '$.lifecycle.start');
   await go(page, `/nodes/${S.docs}`);
   await seen(heading(page).filter({hasText: 'Deployer'}));
+  await page.locator('#lifecycle-restart').click();
+  await seen(page.locator('.overview-lifecycle[data-state=running]'));
+  assert(pcall(S.docs, '$.lifecycle.get').status === 'running', 'the APP runs after a restart');
   await page.locator('#feature-title').click();
   const tree = page.locator('#feature-tree');
   const link = short => tree.locator('a', {has: page.locator('code', {hasText: new RegExp(`^${escapeRe(short)}$`)})});
