@@ -41,6 +41,28 @@ def decode(req):
     return data
 
 
+def write_in_place(path, data):
+    """Overwrites an existing regular file without following a link."""
+    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'wb') as f:
+        f.truncate(0)
+        f.write(data)
+
+
+def write_atomically(path, data):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or '/', prefix='.pappai-write-')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+        if os.path.exists(path):
+            shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
 def write(req):
     path, mode = req['path'], req.get('mode', 'replace')
     data = decode(req)
@@ -52,19 +74,18 @@ def write(req):
         with open(path, 'ab') as f:
             f.write(data)
     elif mode == 'replace':
-        if req.get('atomic', True):
-            directory = os.path.dirname(path) or '/'
-            fd, tmp = tempfile.mkstemp(dir=directory, prefix='.pappai-write-')
+        atomic = req.get('atomic')
+        if atomic is None and os.path.isfile(path) and not os.path.islink(path):
+            # A file opened by a key of its own is a mount point: it cannot be renamed over (EBUSY), and its directory
+            # may be closed to the node. It is then written in place.
             try:
-                with os.fdopen(fd, 'wb') as f:
-                    f.write(data)
-                if os.path.exists(path):
-                    shutil.copymode(path, tmp)
-                os.replace(tmp, path)
-            except BaseException:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
-                raise
+                write_atomically(path, data)
+            except OSError as e:
+                if e.errno not in (errno.EBUSY, errno.EROFS, errno.EACCES):
+                    raise
+                write_in_place(path, data)
+        elif atomic is None or atomic:
+            write_atomically(path, data)
         else:
             with open(path, 'wb') as f:
                 f.write(data)

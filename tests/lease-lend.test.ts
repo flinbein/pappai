@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { listenAdminSocket } from '../src/admin-socket.ts';
@@ -21,9 +21,10 @@ async function world() {
   const reader = await w.app({handlers: {
     read: sh('pappai --as "$LEASE" files read "$P"', {stdout: 'text', env}),
     write: sh('printf NEW | pappai --as "$LEASE" files write --append "$P"', {env}),
+    put: sh('printf N | pappai --as "$LEASE" files write "$P"', {env}),
     late: sh('touch /tmp/started; while ! test -e /tmp/go; do sleep 0.05; done; pappai --as "$LEASE" files read "$P" 2>&1 || true', {stdout: 'text', env}),
     chain: sh('pappai --as "$LEASE" call "$T" x.read "{\\"path\\":\\"$P\\"}" --read "$P" 2>&1 || true', {stdout: 'text', env: {...env, T: '{{input.target}}'}}),
-  }, features: {'x.read': method('read', lend), 'x.write': method('write', lend), 'x.late': method('late', lend), 'x.chain': method('chain', lend)}});
+  }, features: {'x.read': method('read', lend), 'x.write': method('write', lend), 'x.put': method('put', lend), 'x.late': method('late', lend), 'x.chain': method('chain', lend)}});
   const holder = w.ctx.tree.create('~', 'user', {name: 'h', account: 'a1', permissions: []}).id;
   const key = (name: string, access: 'R' | 'RW') => ({origin: '~', key: 'workspace', path: `${sub}/${name}`, access});
   const lessor = w.ctx.tree.create('~', 'user', {name: 'l', account: 'a2', permissions: [{node: true, lease: true}, {node: reader, methods: true}],
@@ -203,4 +204,30 @@ test('a starting controller removes the /tmp directories of processes that a kil
   mkdirSync(join(runs, 'left'), {recursive: true}); writeFileSync(join(runs, 'left/f'), 'x');
   removeStaleTmp(w.ctx);
   assert.deepEqual(readdirSync(runs), []);
+});
+
+test('files write replaces a single file that is lent or opened on its own', {skip: !linux}, async t => {
+  const w = await world(); t.after(() => w.stopAll());
+  const f = `${w.base}/data/f`;
+  const given = {files: {open: [], keys: {k: {origin: '..', key: 'data', path: '/f', access: 'RW'}}}};
+  const put = await w.open(w.lessor).req('call', {node: w.reader, method: 'x.put', input: {path: f}, lease: given});
+  assert.deepEqual(put.result, {}, JSON.stringify(put));
+  assert.equal(readFileSync(f, 'utf8'), 'N');
+  // Alone in a directory the node has no key for, in one it may only read, and lent from /tmp.
+  const sub = w.base.slice('/workspace'.length);
+  const key = (path: string, access: 'R' | 'RW') => ({origin: '~', key: 'workspace', path: sub + path, access});
+  const node = w.ctx.tree.create('~', 'user', {name: 'n', account: 'a3', permissions: [], files: {open: [], keys: {one: key('/data/f', 'RW'), dir: key('/docs', 'R'), two: key('/docs/f', 'RW')}}}).id;
+  const n = w.open(node);
+  for (const path of [f, `${w.base}/docs/f`]) {
+    const r = await n.req('files.write', {path, mode: 'replace', content: 'LONGER THAN BEFORE'});
+    assert.ok(r.result, JSON.stringify(r));
+    assert.ok((await n.req('files.write', {path, mode: 'replace', content: 'S'})).result);
+    assert.equal(readFileSync(path, 'utf8'), 'S');
+    assert.ok((await n.req('files.write', {path, mode: 'replace', content: 'A', atomic: true})).error, 'atomic: true is a promise');
+    assert.equal(readFileSync(path, 'utf8'), 'S');
+  }
+  const c = await w.lease();
+  const tmp = await c.req('run', {rpc: true, argv: ['sh', '-c', `printf OLD > /tmp/o; pappai call ${w.reader} x.put '{"path":"/tmp/o"}' --write /tmp/o; test "$(cat /tmp/o)" = N`]});
+  assert.equal(tmp.result?.exitCode, 0);
+  assert.deepEqual(readdirSync(join(w.base, 'docs')), ['f']);
 });

@@ -58,7 +58,7 @@ The `files.*` operations see exactly what a process of the identity would see: e
 | `files.move`, `files.copy` | `from`, `to`, `overwrite?`, `recursive?` (copy) |
 | `files.access` | `path` → `{mode, sources, masked}` |
 
-`files.move` without `overwrite` never replaces a file that appears at `to` during the move. Inline content is limited to 1 MiB. Errors: `pappai.permission_denied`, `pappai.not_found`, `pappai.file_exists`, `pappai.not_empty`, `pappai.wrong_type` and `pappai.io`. A path inside an exclusion always gives `pappai.permission_denied`, whether or not it exists. The CLI offers `pappai files ls|stat|read|write|mkdir|rm|mv|cp|access`; `--` ends the options, so a later path may start with `-`.
+`files.move` without `overwrite` never replaces a file that appears at `to` during the move. `files.write` with `replace` swaps the file in one step; a file opened by a key of its own cannot be swapped and is written in place, unless `atomic: true` asks to fail instead. Inline content is limited to 1 MiB. Errors: `pappai.permission_denied`, `pappai.not_found`, `pappai.file_exists`, `pappai.not_empty`, `pappai.wrong_type` and `pappai.io`. A path inside an exclusion always gives `pappai.permission_denied`, whether or not it exists. The CLI offers `pappai files ls|stat|read|write|mkdir|rm|mv|cp|access`; `--` ends the options, so a later path may start with `-`.
 
 A move between two keys is a move between mounts. The helper copies the item, checks that the copy has the same paths, types, sizes and link targets, and only then removes the source.
 
