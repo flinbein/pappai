@@ -153,6 +153,8 @@ const migrations: string[] = [
   CREATE INDEX challenges_account ON challenges(account_id);
   CREATE INDEX challenges_client ON challenges(client);
   CREATE INDEX link_requests_client ON link_requests(client);`,
+  // The lease through which a lease for one call was made: it bounds the lent files and ends with it.
+  `ALTER TABLE leases ADD COLUMN parent_lease TEXT;`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

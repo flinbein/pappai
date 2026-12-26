@@ -3,7 +3,9 @@
 // intersection with the lessor's rights; its files are the open rules of its node over the keys the lessor opened.
 import { authorize } from './authorize.ts';
 import type { Connection, Context } from './connection.ts';
-import { validateFiles, type FilesSettings } from './files-format.ts';
+import { validateFiles, type FilesSettings, type Mode } from './files-format.ts';
+import { covers, modeAt, rank } from './grants.ts';
+import { computeKeys } from './keys.ts';
 import { atField, PappaiError } from './protocol.ts';
 import { validateRules, type Rules } from './rules.ts';
 import { selects, validateSelector, type Selector } from './selectors.ts';
@@ -13,7 +15,11 @@ export type Delegate = boolean | number | Selector;
 export type Holder = {node: string; depth: number};
 export type LeaseRow = {id: string; lessor: string; holders: Holder[]; exec: Exec | null; delegate: Delegate; expires: number | null;
   bind: 'process' | 'app' | null; createdBy: string; clientHost: string | null; suspended: boolean; tmp: boolean; ephemeral: boolean; setup: boolean;
-  tmpDir: string | null};   // the host /tmp of the lessor's process that created the lease, if it had its own
+  tmpDir: string | null;    // the host /tmp of the process that created the lease, if it had its own
+  parentLease: string | null};   // for a lease for one call: the lease through which it was made
+// Where a /tmp path that a lease names lives: the host directory that is /tmp (null: the lessor's shared one), the
+// highest access and the paths hidden below it.
+export type TmpSource = {dir: string | null; mode: Mode; exclude: string[]};
 // What works through a lease: connections through it, its processes, streams of requests through it, and calls
 // that were given it by ID.
 type Kind = 'connection' | 'process' | 'stream' | 'call';
@@ -85,7 +91,29 @@ export class LeasesRuntime {
     const r = this.ctx.db.prepare('SELECT l.*, n.parent_id FROM leases l JOIN nodes n ON n.id = l.node_id WHERE l.node_id = ?').get(id) as any;
     if (!r) return undefined;
     return {id, lessor: r.parent_id, holders: JSON.parse(r.holders), exec: JSON.parse(r.exec), delegate: JSON.parse(r.delegate), expires: r.expires,
-      bind: r.bind, createdBy: r.created_by, clientHost: r.client_host, suspended: !!r.suspended, tmp: !!r.tmp, ephemeral: !!r.ephemeral, setup: !!r.setup, tmpDir: r.tmp_dir ?? null};
+      bind: r.bind, createdBy: r.created_by, clientHost: r.client_host, suspended: !!r.suspended, tmp: !!r.tmp, ephemeral: !!r.ephemeral, setup: !!r.setup, tmpDir: r.tmp_dir ?? null, parentLease: r.parent_lease ?? null};
+  }
+
+  // The source of a /tmp path (or of the whole '/tmp') of a lease; undefined when the lease has no right to it. A lease
+  // made through another one has the /tmp paths which that lease names and, when a process of that lease made it, the
+  // rest of the process's own /tmp.
+  tmpSource(row: LeaseRow, path: string): TmpSource | undefined {
+    const parent = row.parentLease ? this.get(row.parentLease) : undefined;
+    if (!row.parentLease) return {dir: row.tmpDir, mode: 'RW', exclude: []};
+    if (!parent) return undefined;
+    if (parent.tmp) return {dir: parent.tmpDir, mode: 'RW', exclude: []};
+    const named = Object.values(this.ctx.tree.files(parent.id).files.keys ?? {})
+      .filter(k => k.origin === undefined && k.path.startsWith('/tmp/') && covers(k.path, path)).sort((a, b) => b.path.length - a.path.length)[0];
+    if (named) {
+      const hidden = (named.exclude ?? []).map(x => named.path + x);
+      if (hidden.some(x => covers(x, path))) return undefined;
+      return {dir: parent.tmpDir, mode: named.access, exclude: hidden.filter(x => covers(path, x)).map(x => x.slice(path.length))};
+    }
+    return row.tmpDir ? {dir: row.tmpDir, mode: 'RW', exclude: []} : undefined;
+  }
+
+  #children(id: string): string[] {
+    return (this.ctx.db.prepare('SELECT node_id FROM leases WHERE parent_lease = ?').all(id) as {node_id: string}[]).map(r => r.node_id);
   }
 
   ofLessor(lessor: string): LeaseRow[] {
@@ -118,6 +146,7 @@ export class LeasesRuntime {
       if (s === 'stopped') throw new PappaiError('pappai.lease_suspended', 'The lessor is stopped');
       if (s === 'error') throw new PappaiError('pappai.lease_suspended', 'The lessor is unavailable');
     }
+    if (row.parentLease) this.check(row.parentLease);
     return row;
   }
 
@@ -131,7 +160,9 @@ export class LeasesRuntime {
     return () => { set!.delete(entry); };
   }
 
+  // Leases made through this one follow it.
   #closeAll(id: string, kinds: Kind[] = ['connection', 'process', 'stream', 'call']) {
+    for (const child of this.#children(id)) this.#closeAll(child, kinds);
     for (const e of [...this.#open.get(id) ?? []]) if (kinds.includes(e.kind)) { this.#open.get(id)!.delete(e); try { e.close(); } catch { /* already closed */ } }
   }
 
@@ -144,7 +175,8 @@ export class LeasesRuntime {
 
   // $.new.lease on LESSOR/+.
   // opts.ephemeral: a lease for the duration of one call, hidden from the tree; with files only it needs no lend permit.
-  create(conn: Connection, lessor: string, input: any, opts: {ephemeral?: boolean; noPermit?: boolean} = {}): {id: string} {
+  // opts.parentLease: the lease through which it is made (files only); it bounds what is lent.
+  create(conn: Connection, lessor: string, input: any, opts: {ephemeral?: boolean; noPermit?: boolean; parentLease?: string} = {}): {id: string} {
     const lessorNode = this.ctx.tree.get(lessor)!;
     const rpc: Rules = input.rpc === undefined ? [] : input.rpc === true ? null : atField('rpc', () => validateRules(input.rpc));
     const tmp = input.files === true;
@@ -167,17 +199,34 @@ export class LeasesRuntime {
         throw denied(`The lessor may not lend to ${h}`);
     }
     // A lease made by one of the lessor's processes lends that process's /tmp (a call's private /tmp with its tempFiles),
-    // not the lessor's shared one.
-    const tmpDir = !conn.identity.lease && conn.identity.nodeId === lessor ? conn.identity.process?.tmp ?? null : null;
+    // not the lessor's shared one. Through a lease only a process of that lease has a /tmp here (see enterLease).
+    const tmpDir = opts.parentLease || conn.identity.nodeId === lessor ? conn.identity.process?.tmp ?? null : null;
     if (this.#isDown(lessor)) this.#lessorsDown.add(lessor);
     const node = this.ctx.tree.create(lessor, 'lease', {name: input.name, icon: input.icon, description: input.description, permissions: rpc, files});
-    this.ctx.db.prepare('INSERT INTO leases (node_id, holders, exec, delegate, expires, bind, created_by, tmp, ephemeral, tmp_dir) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    this.ctx.db.prepare('INSERT INTO leases (node_id, holders, exec, delegate, expires, bind, created_by, tmp, ephemeral, tmp_dir, parent_lease) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(node.id, JSON.stringify(to.map(n => ({node: n, depth: 0}))), JSON.stringify(exec), JSON.stringify(delegate), expires, bind,
-        conn.identity.owner ? '~' : conn.identity.nodeId, tmp ? 1 : 0, opts.ephemeral ? 1 : 0, tmpDir);
+        conn.identity.owner ? '~' : conn.identity.nodeId, tmp ? 1 : 0, opts.ephemeral ? 1 : 0, tmpDir, opts.parentLease ?? null);
+    if (opts.parentLease) try { this.#checkWithinParent(node.id); } catch (e) { this.ctx.tree.remove(node.id); throw e; }
     if (bind === 'process') conn.identity.process!.onExit(() => this.revoke(node.id, 'processExited'));
     if (!opts.ephemeral) this.ctx.bus.emit(node.id, '$.node.created', {parentId: lessor});
     this.#notify(this.get(node.id)!, 'pappai.lease.added', {});
     return {id: node.id};
+  }
+
+  // Refuses named paths that the parent lease does not give, so that the caller learns it before the call runs. Later
+  // narrowing of the parent needs no check here: the keys and /tmp sources are computed from it at every use.
+  #checkWithinParent(id: string) {
+    const row = this.get(id)!;
+    if (row.tmp && !this.tmpSource(row, '/tmp')) throw denied('The lease does not give the whole /tmp');
+    const keys = this.ctx.tree.files(id).files.keys ?? {};
+    const own = computeKeys(this.ctx.tree.snapshot()).get(id)!.own;
+    for (const [name, def] of Object.entries(keys)) {
+      const inTmp = def.origin === undefined && def.path.startsWith('/tmp/');
+      const key = own[name];
+      const mode = inTmp ? this.tmpSource(row, def.path)?.mode ?? 'none' : key.error || key.root === null ? 'none' : modeAt(key.grants, key.root).mode;
+      if (mode === 'none') throw denied(`No access to ${key.root ?? def.path}`);
+      if (rank[mode] < rank[def.access]) throw denied(`The lease gives only read access to ${key.root ?? def.path}`);
+    }
   }
 
   // $.app.setup: a lease of the APP's files and /tmp for its configurator, with secret writes and submit. It lives as
@@ -314,6 +363,7 @@ export class LeasesRuntime {
   // After a deletion: close what worked through the leases and tell their holders why.
   removed(rows: LeaseRow[], deletedRoot: string, by?: string) {
     for (const row of rows) {
+      for (const child of this.#children(row.id)) this.revoke(child, 'parentRevoked');
       this.#closeAll(row.id);
       this.#open.delete(row.id);
       this.#notify(row, 'pappai.lease.revoked', row.id === deletedRoot ? {reason: 'revoked', ...(by ? {by} : {})} : {reason: 'lessorDeleted'});
@@ -328,6 +378,7 @@ export class LeasesRuntime {
   revoke(id: string, reason: string) {
     const row = this.get(id);
     if (!row) return;
+    for (const child of this.#children(id)) this.revoke(child, 'parentRevoked');
     const before = this.ctx.tree.snapshot();
     this.ctx.tree.remove(id);
     if (!row.ephemeral) this.ctx.bus.emit(id, '$.node.deleted', {}, before);

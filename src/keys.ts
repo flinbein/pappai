@@ -107,7 +107,8 @@ export function computeKeys(snap: Snapshot): Map<string, NodeKeys> {
   const givers = new Map<string, string[]>();
   const dependents = new Map<string, string[]>(order.map(n => [n, []]));
   for (const node of order) {
-    const parent = snap.nodes.get(node)!.parentId;
+    // What a lease lends for one call comes from that lease, not from the lessor, so it can never be wider.
+    const parent = snap.leaseParents?.get(node) ?? snap.nodes.get(node)!.parentId;
     const list = [...(parent ? [parent] : []), ...activeMemberships(snap, node, noReadOnly)];
     givers.set(node, list);
     for (const g of list) dependents.get(g)?.push(node);

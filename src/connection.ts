@@ -45,7 +45,9 @@ export class Connection {
   // A holder (or the owner) works through a lease from here on; the switch is final.
   enterLease(lease: LeaseIdentity): void {
     if (this.#identity.lease) throw new PappaiError('pappai.permission_denied', 'A connection through a lease cannot switch again');
-    this.#identity = {nodeId: lease.id, owner: false, lease, process: this.#identity.process};
+    // The holder's process keeps its handle, but its /tmp is the holder's own and is not part of the lease.
+    const process = this.#identity.process;
+    this.#identity = {nodeId: lease.id, owner: false, lease, process: process && {onExit: fn => process.onExit(fn)}};
     this.#switched = true;
     const unregister = this.ctx.leases.register(lease.id, 'connection', () => this.close());
     this.onClose(unregister);

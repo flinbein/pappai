@@ -14,8 +14,9 @@ import { accessOf, computeKeys } from './keys.ts';
 import { mountPlan } from './mount-plan.ts';
 import { openProcessSocket } from './process-sockets.ts';
 import { PappaiError } from './protocol.ts';
-import { bwrapArgs, checkForwardSource, pinPath, prepareMounts, privateTmp, sandboxEnv, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
+import { bwrapArgs, checkForwardSource, pinPath, prepareMounts, privateTmp, removeTmp, sandboxEnv, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
 import type { Mount } from './mount-plan.ts';
+import type { TmpSource } from './leases.ts';
 
 export type Forward = {src: string; dst: string; mode: 'ro' | 'rw'};
 export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: boolean; forward?: Forward[];
@@ -171,32 +172,38 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   const chain = [...ctx.tree.ancestors(node).reverse(), node];
   // The lessor's /tmp: the one of the lessor's process that made the lease (a call's /tmp with its tempFiles), or the
   // lessor's shared /tmp, sized by the lessor's tmp limit.
-  let lessorTmp: string | undefined;
-  if (lease?.tmpDir) {
-    if (!existsSync(lease.tmpDir)) throw new PappaiError('pappai.failed', 'Cannot launch: the /tmp this lease lends is gone', {reason: 'tmp_gone'});
-    lessorTmp = lease.tmpDir;
-  } else if (lease) lessorTmp = privateTmp(tmpRoot(ctx), lease.lessor, tmpSize(ctx, [...ctx.tree.ancestors(lease.lessor).reverse(), lease.lessor]));
+  // A lease for one call made through a lease may take single paths from different places (LeasesRuntime.tmpSource).
+  const hostTmp = (path: string): {dir: string; source: TmpSource} => {
+    const source = ctx.leases.tmpSource(lease!, path);
+    if (!source) throw denied(`No access to ${path}`);
+    if (source.dir === null) return {source, dir: privateTmp(tmpRoot(ctx), lease!.lessor, tmpSize(ctx, [...ctx.tree.ancestors(lease!.lessor).reverse(), lease!.lessor]))};
+    if (!existsSync(source.dir)) throw new PappaiError('pappai.failed', 'Cannot launch: the /tmp this lease lends is gone', {reason: 'tmp_gone'});
+    return {source, dir: source.dir};
+  };
+  const lessorTmp = lease?.tmp ? hostTmp('/tmp').dir : undefined;
   // A TEAM has no /tmp of its own (spec 12): its processes get an empty one that goes away with them.
   const team = snap.nodes.get(node)?.type === 'team';
-  const forward = (opts.forward ?? []).map(f => ({...f, src: hostSource(ctx, identity, f, all, lease ? (lease.tmp ? lessorTmp : null) : team ? null : undefined)}));
+  const forward = (opts.forward ?? []).map(f => ({...f, src: hostSource(ctx, identity, f, all, lease ? lessorTmp ?? null : team ? null : undefined)}));
   const leaseForward: Forward[] = [];
   const masks: {path: string; file: boolean}[] = [];
   if (lease && !lease.tmp) {
     for (const def of Object.values(snap.nodes.get(node)!.files.keys ?? {})) {
       if (def.origin !== undefined || !def.path.startsWith('/tmp/')) continue;
-      const host = lessorTmp + def.path.slice(4);
+      const {dir, source} = hostTmp(def.path);
+      const access = source.mode === 'R' ? 'R' : def.access;
+      const host = dir + def.path.slice(4);
       // A path that does not exist yet: an RW key creates an empty file in a real directory of the lessor's /tmp,
       // an R key shows nothing.
       if (!existsSync(host)) {
-        if (def.access !== 'RW') continue;
+        if (access !== 'RW') continue;
         checkForwardSource(dirname(host));
         try { writeFileSync(host, '', {flag: 'wx', mode: 0o600}); } catch { throw denied(`Cannot create ${def.path}`); }
       }
       checkForwardSource(host);
-      leaseForward.push({src: host, dst: def.path, mode: def.access === 'RW' ? 'rw' : 'ro'});
+      leaseForward.push({src: host, dst: def.path, mode: access === 'RW' ? 'rw' : 'ro'});
       // Exclusions of the key hide their paths: an empty tmpfs over a directory (created when missing, as the lessor
       // may write its own /tmp), /dev/null over a file.
-      for (const x of def.exclude ?? []) {
+      for (const x of [...def.exclude ?? [], ...source.exclude]) {
         const hx = host + x;
         let st = existsSync(hx) ? lstatSync(hx) : undefined;
         if (!st) {
@@ -227,7 +234,10 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   }
   const cwd = opts.cwd !== undefined && visible(opts.cwd) ? opts.cwd : fallback;
   // A process through a lease without the lessor's whole /tmp, and a TEAM process, get a fresh tmpfs sized by the tmp limit.
-  const tmp: SandboxSpec['tmp'] = lease?.tmp ? lessorTmp! : (lease || team) ? {size: tmpSize(ctx, chain)} : privateTmp(tmpRoot(ctx), node, tmpSize(ctx, chain));
+  // One that can call methods through the lease has it as a host directory of its own, so that it can lend paths from it.
+  const runTmp = lease && !lease.tmp && opts.rpc ? {root: join(tmpRoot(ctx), '.runs'), id: randomUUID()} : undefined;
+  const tmp: SandboxSpec['tmp'] = lease?.tmp ? lessorTmp! : runTmp ? privateTmp(runTmp.root, runTmp.id, tmpSize(ctx, chain)) :
+    (lease || team) ? {size: tmpSize(ctx, chain)} : privateTmp(tmpRoot(ctx), node, tmpSize(ctx, chain));
   let points: string[] = [];
   let filterFd: number | undefined;
   const exitFns: (() => void)[] = [];
@@ -318,6 +328,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     }
     if (filterFd !== undefined) closeSync(filterFd);
     releaseMountPoints(points);
+    if (runTmp) removeTmp(join(runTmp.root, runTmp.id));
     for (const fd of pinned) closeSync(fd);
     for (const fn of exitFns) { try { fn(); } catch (e) { console.error('[pappai] exit handler failed:', e); } }
   }

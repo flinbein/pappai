@@ -14,6 +14,7 @@ export type Snapshot = {
   children: Map<string, string[]>;
   members: Map<string, string[]>;
   groupsOf: Map<string, string[]>;
+  leaseParents?: Map<string, string>;   // a lease for one call made through a lease → that lease
 };
 type Fields = {name?: string; icon?: string | null; description?: string | null};
 
@@ -58,7 +59,8 @@ export class Tree {
       (members.get(r.group_id) ?? members.set(r.group_id, []).get(r.group_id)!).push(r.member_id);
       (groupsOf.get(r.member_id) ?? groupsOf.set(r.member_id, []).get(r.member_id)!).push(r.group_id);
     }
-    return {nodes, children, members, groupsOf};
+    const leaseParents = new Map((this.db.prepare('SELECT node_id, parent_lease FROM leases WHERE parent_lease IS NOT NULL').all() as any[]).map(r => [r.node_id, r.parent_lease]));
+    return {nodes, children, members, groupsOf, leaseParents};
   }
 
   get(id: string): NodeRow | undefined {

@@ -196,15 +196,18 @@ const call: Op = async (params, conn) => {
   // A lease for this call: it lives with the call. Files alone need only the right to call; rpc needs the lend permit.
   let lent: string | null = null;
   if (lend !== undefined) {
-    if (conn.identity.lease) throw new PappaiError('pappai.permission_denied', 'A connection through a lease cannot lend');
-    const lessor = conn.identity.nodeId;
+    const parent = conn.identity.lease && conn.ctx.leases.check(conn.identity.lease.id);
+    if (parent?.ephemeral) throw new PappaiError('pappai.permission_denied', 'A lease for one call cannot lend');
+    const lessor = parent?.lessor ?? conn.identity.nodeId;
     const kind = conn.ctx.tree.get(lessor)?.type;
     if (kind !== 'app' && kind !== 'user') throw new PappaiError('pappai.invalid_input', 'Only an app or a user can lend for a call');
     if (typeof lend !== 'object' || lend === null || Array.isArray(lend)) throw new PappaiError('pappai.invalid_input', 'lease is an object {files?, rpc?, exec?}', {path: '/lease'});
     const spec = lend as Record<string, unknown>;
     for (const k of Object.keys(spec)) if (!['rpc', 'files', 'exec'].includes(k)) throw new PappaiError('pappai.invalid_input', `Unknown lease field: ${k}`, {path: `/lease/${k}`});
     const withRpc = (spec.rpc !== undefined && !(Array.isArray(spec.rpc) && spec.rpc.length === 0)) || (spec.exec !== undefined && spec.exec !== false && spec.exec !== null);
-    lent = conn.ctx.leases.create(conn, lessor, {name: `call ${method}`, to: [node], ...spec}, {ephemeral: true, noPermit: !withRpc}).id;
+    // Through a lease: files within that lease, and nothing else.
+    if (parent && withRpc) throw new PappaiError('pappai.permission_denied', 'A connection through a lease lends only files');
+    lent = conn.ctx.leases.create(conn, lessor, {name: `call ${method}`, to: [node], ...spec}, {ephemeral: true, noPermit: !withRpc, parentLease: parent?.id}).id;
   }
   const requestId = conn.currentRequestId;
   const abort = new AbortController();

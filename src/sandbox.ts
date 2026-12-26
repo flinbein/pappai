@@ -1,7 +1,7 @@
 // Bubblewrap sandboxes built from a node's mount plan. Every path is checked on the host before launch;
 // a failed check is a launch error, never a launch without the sandbox.
 import { spawnSync } from 'node:child_process';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Mount } from './mount-plan.ts';
 import { PappaiError } from './protocol.ts';
@@ -120,6 +120,12 @@ export function privateTmp(root: string, node: string, size?: number): string {
     }
   }
   return path;
+}
+
+// Removes a private /tmp made for one process: its tmpfs, when it has one, and the directory.
+export function removeTmp(path: string): void {
+  if (process.platform === 'linux' && mountedTmpSize(readFileSync('/proc/self/mountinfo', 'utf8'), path) !== undefined) spawnSync('umount', ['-l', path]);
+  try { rmSync(path, {recursive: true, force: true}); } catch (e: any) { console.warn(`[pappai] cannot remove ${path}: ${e.message}`); }
 }
 
 export function sandboxEnv(spec: SandboxSpec): Record<string, string> {
