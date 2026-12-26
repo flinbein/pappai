@@ -3,7 +3,9 @@ import type { Context } from './context.ts';
 import { encode, LineReader, PappaiError, parseMessage, type Id, type Message } from './protocol.ts';
 
 // Through a lease, nodeId is the LEASE node: rights are the lessor's narrowed by the lease.
-export type LeaseIdentity = {id: string; lessor: string; holder: string};
+// tag: set by the holder when it enters the lease; processes of the lease inherit it and cannot change it.
+export type Tag = Record<string, string>;
+export type LeaseIdentity = {id: string; lessor: string; holder: string; tag?: Tag};
 export type ProcessHandle = {onExit(fn: () => void): void; tmp?: string};   // tmp: the host directory that is its /tmp
 // account: the signed-in account of a web connection (absent on sockets).
 export type Identity = {nodeId: string; owner: boolean; lease?: LeaseIdentity; process?: ProcessHandle; account?: string; session?: string};

@@ -2,7 +2,7 @@
 // A lease's rpc rules are the permissions of its node, so its structural path (LEASE → lessor → …) gives the
 // intersection with the lessor's rights; its files are the open rules of its node over the keys the lessor opened.
 import { authorize } from './authorize.ts';
-import type { Connection, Context } from './connection.ts';
+import type { Connection, Context, Tag } from './connection.ts';
 import { validateFiles, type FilesSettings, type Mode } from './files-format.ts';
 import { covers, modeAt, rank } from './grants.ts';
 import { computeKeys } from './keys.ts';
@@ -51,6 +51,14 @@ export function parseExpires(value: unknown): number | null {
   const t = typeof value === 'string' ? Date.parse(value) : NaN;
   if (!Number.isFinite(t)) throw invalid('expires is an ISO time', '/expires');
   return t;
+}
+
+// A holder's mark on its connection: up to 8 short strings.
+export function validateTag(value: unknown): Tag {
+  const entries = isObject(value) ? Object.entries(value) : [];
+  if (!entries.length || entries.length > 8 || !entries.every(([k, v]) => /^[a-z][a-z0-9_-]{0,31}$/.test(k) && typeof v === 'string' && !v.includes('\0') && Buffer.byteLength(v) <= 256))
+    throw invalid('tag is an object of 1-8 strings of at most 256 bytes; names are lowercase letters, digits, - and _', '/tag');
+  return value as Tag;
 }
 
 // The rank of exec, for deciding whether a change narrows it: none < without network < with network.

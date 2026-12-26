@@ -10,6 +10,7 @@ import { acceptsMembership, authorize, levelOf } from './authorize.ts';
 import { isAbsolutePath } from './files-format.ts';
 import { computeEnv } from './env.ts';
 import { accessOf, computeKeys } from './keys.ts';
+import { validateTag } from './leases.ts';
 import { matchesName, validPattern, type Action, type NameSelector } from './rules.ts';
 import { FILE_OPS, fileOperation } from './files-api.ts';
 import { attachBatch, cancelBatch, planBatch, startBatch } from './files-batch.ts';
@@ -30,7 +31,7 @@ const me: Op = (_params, conn) => {
   const lease = conn.identity.lease;
   const node = getNode(conn.ctx.db, lease ? lease.lessor : conn.identity.nodeId);
   if (!node) throw new PappaiError('pappai.not_found', 'The connection identity no longer exists');
-  return {id: node.id, type: node.type, name: node.name, ...(lease ? {lease: lease.id, holder: lease.holder} : {})};
+  return {id: node.id, type: node.type, name: node.name, ...(lease ? {lease: lease.id, holder: lease.holder, ...(lease.tag ? {tag: lease.tag} : {})} : {})};
 };
 
 const isOwnerAction = (conn: Parameters<Op>[1]) => conn.identity.owner;
@@ -154,7 +155,7 @@ const checkPermissions: Op = (params, conn) => {
 // as: the owner switches to any node once; a holder (or the owner) switches to a lease, after which the connection
 // works through it and cannot switch again.
 const as: Op = (params, conn) => {
-  const {node} = object(params);
+  const {node, tag} = object(params);
   if (typeof node !== 'string' || !conn.ctx.tree.get(node)) throw new PappaiError('pappai.not_found', `No node ${node}`);
   if (conn.ctx.tree.get(node)!.type === 'lease') {
     const denied = new PappaiError('pappai.permission_denied', 'Not a holder of this lease');
@@ -163,9 +164,10 @@ const as: Op = (params, conn) => {
     if (!row) throw new PappaiError('pappai.not_found', `No node ${node}`);
     if (!conn.identity.owner && !row.holders.some(h => h.node === conn.identity.nodeId)) throw denied;
     conn.ctx.leases.check(node);
-    conn.enterLease({id: node, lessor: row.lessor, holder: conn.identity.owner ? '~' : conn.identity.nodeId});
+    conn.enterLease({id: node, lessor: row.lessor, holder: conn.identity.owner ? '~' : conn.identity.nodeId, ...(tag !== undefined ? {tag: validateTag(tag)} : {})});
     return me({}, conn);
   }
+  if (tag !== undefined) throw new PappaiError('pappai.invalid_input', 'A tag applies to a lease', {path: '/tag'});
   if (!conn.identity.owner) throw new PappaiError('pappai.permission_denied', 'Only an owner connection can switch its identity, once');
   conn.ctx.users.check({nodeId: node, owner: false});
   conn.become(node);
@@ -228,7 +230,7 @@ const call: Op = async (params, conn) => {
     const control = terminalControl();
     if (size) resizers(conn).set(requestId, control.resize);
     const result = await conn.ctx.apps.call(node, method, data, {
-      ...(size ? {terminal: {stream: sockets.get('terminal')!, size, control}} : {}), from: lease ? lease.lessor : conn.identity.nodeId, version, lease: lease?.id ?? null, holder: lease?.holder ?? null, lent, signal: abort.signal,
+      ...(size ? {terminal: {stream: sockets.get('terminal')!, size, control}} : {}), from: lease ? lease.lessor : conn.identity.nodeId, version, lease: lease?.id ?? null, holder: lease?.holder ?? null, lent, tag: lease?.tag ?? null, signal: abort.signal,
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout')}});
     const out = sockets.get('stdout');
     if (out) await new Promise(r => { out.end(); out.once('close', r); setTimeout(r, 2000); });

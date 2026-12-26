@@ -45,7 +45,7 @@ The adapter offers these tools:
 
 `pappai_exec` is marked `destructiveHint`; `pappai_discover`, `pappai_help` and `pappai_subscribe` are marked `readOnlyHint`. An error is returned as `isError: true` with the error object as text. A stream buffers up to 1000 events or 4 MiB of output and reports what it dropped as `{"dropped": N}`. Output is decoded as UTF-8, each channel apart, so a character split between reads stays whole; invalid bytes become U+FFFD. A finished stream is released after the read that returns `closed: true`, or 10 minutes after it finished if nobody reads it; later reads answer `pappai.not_found`.
 
-`pappai mcp` serves MCP on stdio with the identity of its socket; `pappai --as LEASE mcp` works through a lease.
+`pappai mcp` serves MCP on stdio with the identity of its socket; `pappai --as LEASE mcp` works through a lease, with `--tag NAME=VALUE` under a [tag](leases.md#working-through-a-lease). `--tools pappai_call,pappai_help` offers only the named tools: others are not listed and calling one fails. When the session cannot start (a closed lease, an unknown tool), its first request is answered with the reason and the connection ends.
 
 ## Connecting an MCP client
 

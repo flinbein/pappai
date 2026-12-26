@@ -186,3 +186,31 @@ test('a lessor checks the permissions of its own leases without a permit', async
   assert.equal((await check(foreign)).error?.message, 'Not allowed to check permissions of this node');
   assert.equal((await w.open(w.stranger).req('checkPermissions', {action: {type: 'network'}, as: lease})).error?.code, 'pappai.permission_denied');
 });
+
+test('a holder tags its connection to a lease', {skip: !linux}, async t => {
+  const w = leaseWorld(); t.after(() => w.stopAll());
+  const target = await w.app({handlers: {who: sh('cat', {stdout: 'json', stdin: {$json: {$: 'call'}}})}, features: {'x.who': method('who')}});
+  await w.startLessor();
+  const lease = (await w.newLease(w.owner, {rpc: true, files: true, exec: true})).result.id;
+  const H = w.open(w.holder);
+  assert.deepEqual((await H.req('as', {node: lease, tag: {session: 's1'}})).result.tag, {session: 's1'});
+  assert.deepEqual((await H.req('me', {})).result.tag, {session: 's1'});
+  assert.deepEqual((await H.call(target, 'x.who')).result.tag, {session: 's1'});
+  const P = w.open(w.holder);
+  assert.ok(!('tag' in (await P.req('as', {node: lease})).result));
+  assert.equal((await P.call(target, 'x.who')).result.tag, null);
+});
+
+test('a tag is a small flat object and applies only to a lease', async t => {
+  const w = leaseWorld(); t.after(() => w.stopAll());
+  await w.startLessor();
+  const lease = (await w.newLease(w.owner, {rpc: true})).result.id;
+  const many = Object.fromEntries(Array.from({length: 9}, (_, i) => [`k${i}`, 'v']));
+  for (const tag of [many, {Session: 'x'}, {s: 'x'.repeat(300)}, {s: 'я'.repeat(129)}, {s: 1}, {s: 'a\0'}, 's', [], null, {}]) {
+    const r = await w.open(w.holder).req('as', {node: lease, tag});
+    assert.equal(r.error?.code, 'pappai.invalid_input', JSON.stringify(tag));
+    assert.equal(r.error.data.path, '/tag');
+  }
+  const r = await w.open('~', true).req('as', {node: w.holder, tag: {s: 'x'}});
+  assert.equal(r.error?.message, 'A tag applies to a lease');
+});

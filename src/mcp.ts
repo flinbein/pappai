@@ -98,6 +98,7 @@ export class McpSession {
   readonly ctx: Context;
   readonly conn: Connection;
   #n = 0;
+  #tools = TOOLS;
   #pending = new Map<number, (m: any) => void>();
   #streams = new Map<string, StreamState>();
 
@@ -140,7 +141,15 @@ export class McpSession {
   }
 
   // Switches the session to a lease (or, for an owner, to any node), as the `as` operation does.
-  async as(node: string) { return this.request('as', {node}) as Promise<any>; }
+  async as(node: string, tag?: unknown) { return this.request('as', {node, ...(tag !== undefined ? {tag} : {})}) as Promise<any>; }
+
+  // Offers only the named tools from here on.
+  limitTools(names: unknown) {
+    if (!Array.isArray(names) || !names.every(n => typeof n === 'string')) throw new PappaiError('pappai.invalid_input', 'tools is a list of tool names');
+    const unknown = names.find(n => !TOOLS.some(t => t.name === n));
+    if (unknown !== undefined) throw new PappaiError('pappai.invalid_input', `Unknown tool: ${unknown}`);
+    this.#tools = TOOLS.filter(t => names.includes(t.name));
+  }
 
   // Opens the streams of a call or run in-process: input from the session, output into the stream state.
   #withStreams(method: string, params: Record<string, unknown>, channels: string[]): string {
@@ -174,6 +183,7 @@ export class McpSession {
       if (!s) throw Object.assign(new Error('No such stream'), {pappai: {code: 'pappai.not_found', message: 'No such stream'}});
       return s;
     };
+    if (TOOLS.some(t => t.name === name) && !this.#tools.some(t => t.name === name)) throw new PappaiError('pappai.permission_denied', 'The tool is not enabled');
     switch (name) {
       case 'pappai_me': return this.request('me', {});
       case 'pappai_discover': return this.request('discover', {...(a.node ? {node: a.node} : {}), ...(a.description ? {description: true} : {})});
@@ -221,7 +231,7 @@ export class McpSession {
           capabilities: {tools: {}}, serverInfo: {name: 'pappai', version: '2'}}});
       case 'notifications/initialized': case 'notifications/cancelled': return undefined;
       case 'ping': return reply({result: {}});
-      case 'tools/list': return reply({result: {tools: TOOLS}});
+      case 'tools/list': return reply({result: {tools: this.#tools}});
       case 'tools/call': {
         try {
           const value = await this.#tool(String(m.params?.name), m.params?.arguments ?? {});

@@ -5,22 +5,30 @@ import { dirname } from 'node:path';
 import { Connection, type Context, type Op } from './connection.ts';
 import { builtinOps } from './ops.ts';
 import { McpSession } from './mcp.ts';
-import { LineReader } from './protocol.ts';
+import { LineReader, PappaiError } from './protocol.ts';
 
-// A connection whose first line is {"mcp": {as?}} speaks MCP JSON-RPC lines with the socket's identity (pappai mcp).
-function serveMcp(socket: Socket, ctx: Context, identity: Connection['identity'], rest: Buffer, opts: {as?: unknown}) {
+// A connection whose first line is {"mcp": {as?, tag?, tools?}} speaks MCP JSON-RPC lines with the socket's identity
+// (pappai mcp). When it cannot start so, the first request is answered with the reason and the connection ends.
+function serveMcp(socket: Socket, ctx: Context, identity: Connection['identity'], rest: Buffer, opts: {as?: unknown; tag?: unknown; tools?: unknown}) {
   const session = new McpSession(ctx, identity);
   session.conn.onClose(() => socket.destroy());
-  const ready = typeof opts?.as === 'string' ? session.as(opts.as).then(() => true, () => { socket.destroy(); return false; }) : Promise.resolve(true);
-  let chain = ready;
+  let refused: {code: string; message: string} | undefined;
+  const start = async () => {
+    if (opts.tools !== undefined) session.limitTools(opts.tools);
+    if (typeof opts.as === 'string') await session.as(opts.as, opts.tag);
+    else if (opts.tag !== undefined) throw new PappaiError('pappai.invalid_input', 'A tag applies to a lease');
+  };
+  let chain: Promise<unknown> = start().catch(e => { refused = e?.pappai ?? (e instanceof PappaiError ? e.toJSON() : {code: 'pappai.failed', message: 'Internal error'}); });
   const reader = new LineReader(line => {
     let m: any;
     try { m = JSON.parse(line); } catch { socket.write(JSON.stringify({jsonrpc: '2.0', id: null, error: {code: -32700, message: 'Parse error'}}) + '\n'); return; }
-    chain = chain.then(async ok => {
-      if (!ok) return false;
+    chain = chain.then(async () => {
+      if (refused) {
+        if (m?.id !== undefined && m.id !== null && socket.writable) socket.end(JSON.stringify({jsonrpc: '2.0', id: m.id, error: {code: -32000, message: refused.message, data: refused}}) + '\n');
+        return;
+      }
       const reply = await session.handle(m);
       if (reply && !socket.destroyed) socket.write(JSON.stringify(reply) + '\n');
-      return true;
     });
   });
   socket.on('data', d => { try { reader.push(d); } catch { socket.destroy(); } });

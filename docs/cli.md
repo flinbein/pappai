@@ -11,6 +11,7 @@
 
 - `--socket PATH` selects a socket explicitly.
 - `--as NODE` switches this connection once: to a lease the identity holds, or, on the administrator socket, to any node or lease (the new identity has no owner rights).
+- `--tag NAME=VALUE`, with `--as LEASE`, [marks the connection](leases.md#working-through-a-lease) for the methods it calls; it may be repeated.
 
 A result is one JSON line on stdout with exit status 0. An error is the error object on stderr with status 1, as is a missing connection; invalid arguments exit with status 2. `JSON` arguments also accept `@FILE`.
 
@@ -27,7 +28,7 @@ A result is one JSON line on stdout with exit status 0. An error is the error ob
 | `publish EVENT [JSON] [--to SELECTOR]` | Publish an event of the caller's APP |
 | `files ls\|stat\|read\|write\|mkdir\|rm\|mv\|cp\|access [OPTION...] [--] PATH...` | [File operations](files.md#file-operations) |
 | `run [--rpc] [--forward SRC:DST[:ro\|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]` | Start a process in the identity's sandbox ([processes](processes.md#pappai-run)) |
-| `mcp` | Serve MCP on stdio ([MCP](transports.md#mcp)) |
+| `mcp [--tools NAME,...]` | Serve MCP on stdio ([MCP](transports.md#mcp)) |
 | `setup APP -- PROGRAM [ARG...]`, `submit MANIFEST_JSON` | [Setup sessions](app-setup.md#setup-sessions) |
 | `secret list`, `secret set KEY [VALUE\|-] [--delete]` | Secrets of the APP, inside its handler or a setup session; `-` reads the value from stdin |
 | `return JSON`, `throw ERROR_JSON`, `fail REASON`, `update JSON` | Inside a handler process ([applications](apps.md#handlers)) |
