@@ -39,9 +39,16 @@ export function attachWebSockets(server: Server, ctx: Context, routes: Record<st
     try { identity = webIdentity(ctx, req); } catch (e) {
       return reject(socket, e instanceof HttpError ? e.status : 500, e instanceof HttpError && e.status === 401 ? 'Unauthorized' : 'Forbidden');
     }
-    wss.handleUpgrade(req, socket, head, ws => route(ctx, req, ws, identity));
+    wss.handleUpgrade(req, socket, head, ws => { keepAlive(ctx, ws); route(ctx, req, ws, identity); });
   });
   return wss;
+}
+
+// Proxies close a web socket without traffic (Cloudflare after 100 s), and a closed protocol socket cancels its calls,
+// such as a method terminal whose bytes travel on another socket. A browser answers a ping by itself.
+function keepAlive(ctx: Context, ws: WebSocket) {
+  const timer = setInterval(() => { if (ws.readyState === ws.OPEN) ws.ping(); }, ctx.webPingMs ?? 30_000);
+  ws.once('close', () => clearInterval(timer));
 }
 
 // Re-resolves the identity of the request; false when it is no longer available.

@@ -89,3 +89,23 @@ test('an elevated owner opens the web socket with elevation= in the URL (browser
   assert.equal(await without.opened, false);
   assert.equal(without.status, 403);
 });
+
+// Proxies close a web socket without traffic (Cloudflare after 100 s); a call in the panel lives as long as its socket.
+test('a quiet web socket and a quiet stream get pings', async t => {
+  const w = await world(t);
+  w.ctx.webPingMs = 50;
+  const quiet = w.open(w.user);
+  const stream = w.open(w.user);
+  t.after(() => { quiet.ws.terminate(); stream.ws.terminate(); });
+  let pings = 0, streamPings = 0;
+  quiet.ws.on('ping', () => { pings++; });
+  stream.ws.on('ping', () => { streamPings++; });
+  assert.equal(await quiet.opened && await stream.opened, true);
+  const key = 'p'.repeat(32);
+  const pending = w.ctx.streams.expect(key, w.user, ['stdout'], 5000);
+  stream.ws.send(JSON.stringify({stream: {key, channel: 'stdout'}}));
+  await pending;
+  streamPings = 0;
+  for (let i = 0; i < 100 && (pings < 2 || streamPings < 2); i++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(pings >= 2 && streamPings >= 2, `${pings} and ${streamPings} pings`);
+});

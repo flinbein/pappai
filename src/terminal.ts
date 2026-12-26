@@ -25,6 +25,8 @@ export function terminalControl() {
   let socket: Duplex | undefined;
   let last: TerminalSize | undefined;
   return {
+    // The last size set by resize(), undefined before the first one.
+    get size() { return last; },
     channel: (s: Duplex) => { socket = s; s.on('error', () => {}); s.resume(); if (last) s.write(JSON.stringify(last) + '\n'); },
     resize: (size: TerminalSize) => { last = size; if (socket && !socket.destroyed) socket.write(JSON.stringify(size) + '\n'); },
   };

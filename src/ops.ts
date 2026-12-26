@@ -218,6 +218,9 @@ const call: Op = async (params, conn) => {
   // Revoking a lease given to the call cancels it; revoking or narrowing the lease the request goes through (or the
   // lease given to it) closes its streams.
   const unregister: (() => void)[] = [];
+  // Before the wait for the streams: the caller may send a new size at once.
+  const control = terminalControl();
+  if (size) resizers(conn).set(requestId, control.resize);
   if (lent) unregister.push(conn.ctx.leases.register(lent, 'call', () => abort.abort(new PappaiError('pappai.lease_revoked', 'The lease was revoked'))));
   try {
   const sockets = streams.length
@@ -227,10 +230,8 @@ const call: Op = async (params, conn) => {
   if (through) for (const s of sockets.values()) unregister.push(conn.ctx.leases.register(through, 'stream', () => s.destroy()));
   try {
     const lease = conn.identity.lease;
-    const control = terminalControl();
-    if (size) resizers(conn).set(requestId, control.resize);
     const result = await conn.ctx.apps.call(node, method, data, {
-      ...(size ? {terminal: {stream: sockets.get('terminal')!, size, control}} : {}), from: lease ? lease.lessor : conn.identity.nodeId, version, lease: lease?.id ?? null, holder: lease?.holder ?? null, lent, tag: lease?.tag ?? null, signal: abort.signal,
+      ...(size ? {terminal: {stream: sockets.get('terminal')!, size: control.size ?? size, control}} : {}), from: lease ? lease.lessor : conn.identity.nodeId, version, lease: lease?.id ?? null, holder: lease?.holder ?? null, lent, tag: lease?.tag ?? null, signal: abort.signal,
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout')}});
     const out = sockets.get('stdout');
     if (out) await new Promise(r => { out.end(); out.once('close', r); setTimeout(r, 2000); });
@@ -280,15 +281,16 @@ const run: Op = async (params, conn) => {
   let sockets = new Map<string, Socket>();
   const lease = conn.identity.lease?.id;
   const unregister: (() => void)[] = [];
+  // Before the wait for the streams: the caller may send a new size at once.
   const control = terminalControl();
+  if (size) resizers(conn).set(requestId, control.resize);
   try {
     if (streams.length) sockets = await conn.ctx.streams.expect(streamKey as string, streamOwners(conn), streams as string[], conn.ctx.streamTimeoutMs ?? 10_000, abort.signal);
     // Revoking or narrowing the lease the request goes through closes its streams.
     if (lease) for (const s of sockets.values()) unregister.push(conn.ctx.leases.register(lease, 'stream', () => s.destroy()));
-    if (size) resizers(conn).set(requestId, control.resize);
     if (size) {
       const term = sockets.get('terminal')!;
-      return await launch(conn.ctx, conn.identity, terminalArgv(argv as string[], size), {cwd: cwd as string | undefined, cwdFallback: true,
+      return await launch(conn.ctx, conn.identity, terminalArgv(argv as string[], control.size ?? size), {cwd: cwd as string | undefined, cwdFallback: true,
         env: {TERM: 'xterm-256color', ...(env as Record<string, string> | undefined)}, rpc: rpc === true, forward: forwards, signal: abort.signal,
         stdio: {stdin: term, stdout: term}, trustedForward: [PTY_FORWARD], channel: control.channel});
     }

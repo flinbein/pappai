@@ -43,6 +43,23 @@ test('a method with a terminal: size, input, output and resize', {skip: !linux},
   assert.equal((await w.owner.call(id, 'x.tty')).error.code, 'pappai.terminal_required');
 });
 
+// The panel sends the real size at once, while the controller still waits for the terminal stream.
+test('a resize that comes before the terminal stream sets the size of a method and of a process', {skip: !linux}, async t => {
+  const w = appWorld(); t.after(() => w.stopAll());
+  const id = await w.app({handlers: {tty: sh('stty size')}, features: {'x.tty': method('tty', {streams: {terminal: 'required'}})}});
+  const c = w.open('~', true);
+  const requests = [['call', {node: id, method: 'x.tty', input: {}}], ['run', {argv: ['stty', 'size']}]] as const;
+  for (const [i, [name, params]] of requests.entries()) {
+    const key = String(i).repeat(32), request = 100 + i;
+    c.conn.receive(Buffer.from(JSON.stringify({id: request, method: name, params: {...params, terminal: {rows: 24, cols: 80}, streamKey: key, streams: ['terminal']}}) + '\n'));
+    assert.deepEqual((await c.req('resize', {id: request, rows: 40, cols: 120})).result, {}, name);
+    const end = terminalEnd();
+    assert.equal(w.ctx.streams.accept(end.d as never, {nodeId: '~', owner: true}, {key, channel: 'terminal'}), true);
+    await until(() => c.out.some(m => m.id === request));
+    assert.match(end.output, /^40 120/, name);
+  }
+});
+
 test('the web terminal runs a shell as the chosen identity and ends with the socket', {skip: !linux}, async t => {
   const w = appWorld(); t.after(() => w.stopAll());
   const acc = createAccount(w.ctx, 'ana@example.test', false, null);
