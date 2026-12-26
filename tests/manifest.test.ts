@@ -35,6 +35,10 @@ test('a valid manifest and invalid ones', () => {
   assert.equal(bad(m => { m.handlers.main.run.args = [{$lit: '{{a}}', replace: {a: '{{secret.x}}'}}]; }), '/handlers/main/run/args');
   assert.equal(bad(m => { m.handlers.main.run.command = '{{input.cmd}}'; }), '/handlers/main/run/command');
   assert.equal(bad(m => { m.handlers.main.bogus = 1; }), '/handlers/main/bogus');
+  for (const lease of [false, 1, '', {}]) assert.equal(bad(m => { m.features['echo.say'].lease = lease; }), '/features/echo.say/lease');
+  assert.equal(bad(m => { m.features['echo.said'].lease = true; }), '/features/echo.said/lease');
+  assert.equal(bad(m => { m.features.doc = {type: 'document', description: 'd', lease: true}; }), '/features/doc/lease');
+  for (const lease of [true, 'Pass the destination file.']) { const m: any = structuredClone(MANIFEST); m.features['echo.say'].lease = lease; assert.deepEqual(validateManifest(m), m); }
   assert.equal(bad(m => { m.features['echo.said'].schema.data = {type: 'nonsense'}; }), '/features/echo.said/schema');
 });
 

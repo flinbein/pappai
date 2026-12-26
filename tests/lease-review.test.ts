@@ -7,7 +7,7 @@ import { AppsRuntime } from '../src/apps.ts';
 import { createContext } from '../src/context.ts';
 import { openDatabase } from '../src/db.ts';
 import { builtinOps } from '../src/ops.ts';
-import { appWorld } from './apps-helpers.ts';
+import { appWorld, method, sh } from './apps-helpers.ts';
 
 const linux = process.env.PAPPAI_TEST_BWRAP === '1';
 
@@ -75,7 +75,7 @@ test('an ephemeral lease with exec needs the lend permit', async t => {
   const w = world(); t.after(() => w.stopAll());
   const target = w.ctx.tree.create('~', 'app', {name: 't', permissions: []}).id;
   w.ctx.tree.setPermissions(w.lessor, [{node: '~/**', methods: true}]);
-  await w.owner.call(target, '$.app.configure', {manifest: {handlers: {}, features: {}}});
+  await w.owner.call(target, '$.app.configure', {manifest: {handlers: {main: sh('true')}, features: {'x.y': method('main', {lease: true})}}});
   const c = w.open(w.lessor);
   assert.equal((await c.req('call', {node: target, method: 'x.y', input: {}, lease: {files: true, exec: true}})).error.code, 'pappai.permission_denied');
   writeFileSync(join(w.tmp, 'unused'), '');

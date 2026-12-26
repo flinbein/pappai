@@ -120,7 +120,7 @@ test('call data carries terminal and createdBy, and return passes null through',
   t.after(() => w.stopAll());
   const id = await w.app({
     handlers: {info: {run: {command: '/bin/sh', args: ['-c', 'printf %s "$1"', 'sh', {$: 'call', json: true}], stdout: 'json'}}, nil: sh('pappai return null')},
-    features: {'x.info': method('info'), 'x.nil': method('nil')},
+    features: {'x.info': method('info', {lease: true}), 'x.nil': method('nil')},
   });
   const plain = (await w.owner.call(id, 'x.info')).result;
   assert.equal(plain.terminal, null);
@@ -128,8 +128,8 @@ test('call data carries terminal and createdBy, and return passes null through',
   const lender = w.ctx.tree.create('~', 'app', {name: 'l', permissions: null}).id;
   const c = w.open(lender);
   const lent = (await c.req('call', {node: id, method: 'x.info', input: {}, lease: {files: {open: []}}})).result;
-  assert.ok(lent.lease);
-  assert.equal(lent.createdBy, lender);
+  assert.ok(lent.lent);
+  assert.deepEqual([lent.lease, lent.createdBy], [null, null], 'the lease given to the call is not the one the caller acts through');
   assert.equal(lent.from, lender);
   assert.equal((await w.owner.call(id, 'x.nil')).result, null);
 });

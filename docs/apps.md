@@ -26,11 +26,13 @@ Each feature has a `type` and a one-line `description`, and may have a `version`
 
 | Type | Fields |
 | --- | --- |
-| `method` | `handler`, `readOnly`, `timeoutMs`, `streams`, `schema: {input?, result?}` |
+| `method` | `handler`, `readOnly`, `timeoutMs`, `streams`, `lease`, `schema: {input?, result?}` |
 | `event` | `schema: {data?}` |
 | `document` | Only `description`, `doc` and `version`: a section of the APP's help |
 
 Names are dotted, and any feature may have children: a document `deploy` can introduce `deploy.run` and `deploy.finished`, and `help` shows only `deploy` until asked for `deploy.*`. A caller may pass `version` to `call`, and an APP to `publish`; a different version fails with `pappai.version_mismatch`. A call checks it against the manifest it actually runs with, so a configuration that changes the version while the call waits for its streams fails the call instead of running the newer method. Change the version when a method's input, result or meaning changes incompatibly. See [browsing a contract](workspace.md#browse-a-nodes-contract).
+
+A method that takes files or rights for the time of a call declares `lease`: `true`, or a string that tells callers what to pass and why. `help` shows it, and the panel offers file access only for such methods. A [lease for one call](leases.md#a-lease-for-one-call) passed to a method without it, or to a system method, fails with `pappai.invalid_input`. The declaration does not make the lease required: the handler finds `call.lent` empty and decides.
 
 ## Handlers
 

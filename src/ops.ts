@@ -4,7 +4,7 @@ import type { Socket } from 'node:net';
 import { getNode } from './db.ts';
 import { validateSubscriptions } from './events.ts';
 import { validatorFor } from './apps.ts';
-import { PappaiError } from './protocol.ts';
+import { leaseNotAccepted, PappaiError } from './protocol.ts';
 import { validateSelector } from './selectors.ts';
 import { acceptsMembership, authorize, levelOf } from './authorize.ts';
 import { isAbsolutePath } from './files-format.ts';
@@ -109,6 +109,7 @@ const help: Op = (params, conn) => {
       ...(description && e.description !== undefined ? {description: e.description} : {}),
       ...(e.type === 'method' && e.readOnly ? {readOnly: true} : {}),
       ...(e.type === 'method' && e.streams ? {streams: e.streams} : {}),
+      ...(e.type === 'method' && e.lease !== undefined ? {lease: e.lease} : {}),
       ...(provides.has(name) ? {provides: provides.get(name)} : {}),
       ...(schema && e.type !== 'document' && e.schema ? {schema: e.schema} : {}),
       ...(doc && e.doc !== undefined ? {doc: e.doc} : {}),
@@ -173,7 +174,10 @@ const call: Op = async (params, conn) => {
   const {node, method, input, streamKey, streams = [], lease: lend, terminal: wanted, version} = object(params);
   if (typeof node !== 'string' || typeof method !== 'string') throw new PappaiError('pappai.invalid_input', 'call requires string node and method');
   if (version !== undefined && typeof version !== 'string') throw new PappaiError('pappai.invalid_input', 'version is a string', {path: '/version'});
-  if (method.startsWith('$.')) return callSystem(conn, node, method, input ?? {}, version);
+  if (method.startsWith('$.')) {
+    if (lend !== undefined) throw leaseNotAccepted();
+    return callSystem(conn, node, method, input ?? {}, version);
+  }
   const data = input ?? {};
   // Permissions first, so that a caller without them learns nothing about the node (whether it exists, its type).
   if (authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method, data}, {owner: conn.identity.owner, isReadOnly}) !== 'allowed')
@@ -183,6 +187,7 @@ const call: Op = async (params, conn) => {
   // An early answer before waiting for streams; apps.call checks again against the manifest the call runs with.
   const feature = conn.ctx.tree.snapshot().nodes.get(node)?.contract[method];
   if (version !== undefined && feature?.type === 'method' && (feature.version ?? '1') !== version) throw versionMismatch(method, version, String(feature.version ?? '1'));
+  if (lend !== undefined && feature?.type === 'method' && feature.lease === undefined) throw leaseNotAccepted();
   if (!Array.isArray(streams) || !streams.every(c => c === 'stdin' || c === 'stdout' || c === 'terminal')) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and terminal');
   const size = wanted === undefined ? undefined : terminalSize(wanted);
   if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');

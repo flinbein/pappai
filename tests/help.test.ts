@@ -28,7 +28,7 @@ const DEPLOY = {
     'deploy.status': {type: 'method', handler: 'main', description: 'Read the status.', readOnly: true},
     'deploy.done': {type: 'event', description: 'A deployment finished.', schema: {data: {type: 'object'}}},
     'deploy.logs.tail': {type: 'method', handler: 'main', description: 'Tail logs.'},
-    other: {type: 'method', handler: 'main', description: 'Something else.'},
+    other: {type: 'method', handler: 'main', description: 'Something else.', lease: 'Pass the file to export.'},
   },
 };
 
@@ -89,7 +89,7 @@ test('an APP contract mixes documents, groups and versions', async () => {
   assert.deepEqual((await owner.call(bot, '$.app.configure', {manifest: DEPLOY})).result, {version: 1});
   const index = (await help({node: bot})).result;
   assert.deepEqual(index.deploy, {type: 'document', version: '2', description: 'Deployments.', provides: {methods: 3, events: 1}});
-  assert.deepEqual(index.other, {type: 'method', version: '1', description: 'Something else.'});
+  assert.deepEqual(index.other, {type: 'method', version: '1', description: 'Something else.', lease: 'Pass the file to export.'});
   assert.ok(!('deploy.run' in index) && !('deploy.logs.tail' in index));
   const deep = (await help({node: bot, features: ['deploy', 'deploy.**'], schema: true, doc: true})).result;
   assert.equal(deep.deploy.doc, '# Deploy\nRun `deploy.run`.');
@@ -146,4 +146,12 @@ test('every system method and every emitted system event is in the interface tab
   assert.ok(emitted.size > 10);
   for (const e of emitted) assert.ok(listed.has(e), `${e} is emitted but not listed`);
   for (const e of listed) assert.ok(emitted.has(e), `${e} is listed but never emitted`);
+});
+
+test('help shows that a method accepts a lease', async () => {
+  const {help, bot, owner} = world();
+  await owner.call(bot, '$.app.configure', {manifest: DEPLOY});
+  const r = (await help({node: bot, features: true})).result;
+  assert.equal(r.other.lease, 'Pass the file to export.');
+  assert.ok(!('lease' in r['deploy.run']));
 });

@@ -115,7 +115,7 @@ test('a lease process gets a sized tmpfs as /tmp; exclusions of /tmp keys are hi
 test('/tmp keys of a lease made by a call\'s process name that call\'s /tmp with its tempFiles', {skip: !linux}, async t => {
   const w = appWorld(); t.after(() => w.stopAll());
   const reader = await w.app({handlers: {read: sh('pappai --as "$LEASE" files read /tmp/in.txt', {stdout: 'text', env: {LEASE: '{{call.lent}}'}})},
-    features: {'x.read': method('read')}});
+    features: {'x.read': method('read', {lease: true})}});
   const lease = JSON.stringify({files: {open: [], keys: {k: {path: '/tmp/in.txt', access: 'R'}}}});
   const giver = await w.app({handlers: {give: sh(`pappai call ${reader} x.read --lease '${lease}'`, {stdout: 'text', tempFiles: {'/tmp/in.txt': {content: 'TEMPFILE'}}})},
     features: {'x.give': method('give')}});

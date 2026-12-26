@@ -47,7 +47,7 @@ Holders receive `pappai.lease.added`, `pappai.lease.suspended`, `pappai.lease.re
 
 ## A lease for one call
 
-`call` accepts `lease`, an object `{files?, rpc?, exec?}`: a lease for the target that exists only during the call and does not appear in the tree. The handler gets its ID as `call.lent`; `call.lease` names only a lease the caller itself acts through. A lease with only `files` needs nothing beyond the right to call; `rpc` or `exec` needs the lend permit. Leases for one call and `bind: "process"` leases are deleted when the controller starts. To give an app a lasting lease, create it with `$.new.lease` and pass its ID as an ordinary input field of the method; the app checks it with `$.lease.get`. A connection through a lease cannot lend.
+A method that declares [`lease`](apps.md#features-and-documents) accepts a lease in the `lease` field of `call`, an object `{files?, rpc?, exec?}`: a lease for the target that exists only during the call and does not appear in the tree. The handler gets its ID as `call.lent`; `call.lease` names only a lease the caller itself acts through. A lease with only `files` needs nothing beyond the right to call; `rpc` or `exec` needs the lend permit. Leases for one call and `bind: "process"` leases are deleted when the controller starts. To give an app a lasting lease, create it with `$.new.lease` and pass its ID as an ordinary input field of the method; the app checks it with `$.lease.get`. A connection through a lease cannot lend.
 
 ```sh
 pappai call REVIEWER_APP review.run --read /tmp/report.md --write /workspace/out

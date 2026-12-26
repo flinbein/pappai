@@ -415,7 +415,7 @@ export const INTERFACES: Record<string, Interface> = {
 };
 
 export type CatalogEntry = {type: 'method' | 'event' | 'document'; version?: string; description?: string; doc?: string; readOnly?: boolean;
-  streams?: object; schema?: Record<string, object>};
+  streams?: object; lease?: true | string; schema?: Record<string, object>};
 
 // The system part of a node's catalog: the interfaces of its type (of NODE/+ when virtual), their methods and events.
 export function systemCatalog(type: NodeType, virtual: boolean): Map<string, CatalogEntry> {

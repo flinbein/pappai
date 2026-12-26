@@ -78,7 +78,7 @@ test('acting through a lease: the lessor\'s rights narrowed by rpc, call metadat
   assert.equal((await H.call(target, 'x.who')).error.code, 'pappai.permission_denied', 'the holder itself has no right');
   assert.equal((await H.req('as', {node: lease})).result.id, w.lessor);
   const meta = (await H.call(target, 'x.who')).result;
-  assert.deepEqual({from: meta.from, lease: meta.lease, holder: meta.holder}, {from: w.lessor, lease, holder: w.holder});
+  assert.deepEqual({from: meta.from, lease: meta.lease, holder: meta.holder, createdBy: meta.createdBy, lent: meta.lent}, {from: w.lessor, lease, holder: w.holder, createdBy: '~', lent: null});
   assert.equal((await H.call(target, 'y.other')).error.code, 'pappai.permission_denied', 'the lessor has no right on y.*');
   assert.equal((await H.req('as', {node: wide})).error.code, 'pappai.permission_denied', 'no second switch through a lease');
   const W = w.open(w.holder);

@@ -93,3 +93,5 @@ export class LineReader {
     this.#chunks.push(part);
   }
 }
+
+export const leaseNotAccepted = () => new PappaiError('pappai.invalid_input', 'The method does not accept a lease', {path: '/lease'});

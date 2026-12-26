@@ -8,7 +8,7 @@ import { authorize } from './authorize.ts';
 import { Connection, type Context, type Op } from './connection.ts';
 import { contractOf, validateManifest, type Feature, type Handler, type Manifest } from './manifest.ts';
 import { launch } from './process.ts';
-import { LineReader, PappaiError, encode } from './protocol.ts';
+import { LineReader, PappaiError, encode, leaseNotAccepted } from './protocol.ts';
 import { matchesName } from './rules.ts';
 import { selects, type Selector } from './selectors.ts';
 import { versionMismatch } from './system.ts';
@@ -218,6 +218,7 @@ export class AppsRuntime {
     const feature: Feature | undefined = manifest?.features[method];
     if (!manifest || !feature || feature.type !== 'method') throw new PappaiError('pappai.not_found', `Unknown method ${method}`);
     if (opts.version !== undefined && (feature.version ?? '1') !== opts.version) throw versionMismatch(method, opts.version, String(feature.version ?? '1'));
+    if (opts.lent && feature.lease === undefined) throw leaseNotAccepted();
     if (a.status !== 'running') throw new PappaiError('pappai.app_stopped', 'The app is not running');
     check(feature.schema?.input, input, 'pappai.invalid_input', 'input');
     const declared = feature.streams ?? {};
