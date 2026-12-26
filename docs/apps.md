@@ -63,11 +63,11 @@ Every handler process can use `/run/pappai/rpc.sock` as the APP. From there it m
 
 ## Substitutions
 
-Substitutions work only in `run`. A string is a template: `"--name={{input.name}}"`; a template takes strings and numbers only, and any other value fails the launch with `reason: "substitution"`. `{"$": "input.list", "spread": true}` passes a list as separate arguments, `join` joins it, `json` serializes a value and `default` covers a missing one. `{"$lit": …}` is taken literally (with `replace: {NAME: substitution}` it fills only the `{{NAME}}` placeholders of its text), `{"$json": …}` builds a JSON value, and `{"$opt": [...]}` is a group of arguments that disappears when a value is missing (a value of the wrong type still fails the launch). Namespaces: `input`, `call`, `event`, `app` (`id`, `name`), `manifest` (the effective manifest, including `update` layers) and `secret`. Secrets cannot appear in `args`; pass them through `env`, `stdin` or `tempFiles`.
+Substitutions work only in `run`. A string is a template: `"--name={{input.name}}"`; a template takes strings and numbers only, and any other value fails the launch with `reason: "substitution"`. `{"$": "input.list", "spread": true}` passes a list as separate arguments, `join` joins it, `json` serializes a value and `default` covers a missing one, a secret that is not set included. `{"$lit": …}` is taken literally (with `replace: {NAME: substitution}` it fills only the `{{NAME}}` placeholders of its text), `{"$json": …}` builds a JSON value, and `{"$opt": [...]}` is a group of arguments that disappears when a value is missing (a value of the wrong type still fails the launch). Namespaces: `input`, `call`, `event`, `app` (`id`, `name`), `manifest` (the effective manifest, including `update` layers) and `secret`. Secrets cannot appear in `args`; pass them through `env`, `stdin` or `tempFiles`.
 
 ## Secrets
 
-`$.secrets.set({key, value})` stores a secret and `null` deletes it. `$.secrets.list` returns keys and change times. Nothing reads a secret's value except a substitution at launch; a missing secret fails the launch with `reason: "secret_missing"`.
+`$.secrets.set({key, value})` stores a secret and `null` deletes it. `$.secrets.list` returns keys and change times. Nothing reads a secret's value except a substitution at launch; a missing secret without a `default` fails the launch with `reason: "secret_missing"`.
 
 ## Calls, streams and events
 
@@ -79,7 +79,7 @@ An APP publishes an event of its contract with `publish({event, data, to?})`; th
 
 A feature with `streams: {terminal: "optional" | "required"}` can run on a terminal. The caller adds `terminal: {rows, cols}` and the `terminal` stream to `call`; the handler process then runs on a PTY whose bytes travel on that stream, and `call.terminal` holds the size. `resize({id, rows, cols})` with the request ID changes the size. A required terminal without one fails with `pappai.terminal_required`. A terminal call has no default time limit. `pappai call … --tty` uses the current terminal. See [terminals](terminal.md).
 
-Planned: terminals for persistent handlers (a terminal call to one fails with `pappai.invalid_input`), MCP servers as streaming methods (`"protocol": "mcp"`) and methods shown in the panel as a sandboxed iframe (`display: "iframe"`).
+Planned: terminals for persistent handlers (a terminal call to one fails with `pappai.invalid_input`) and methods shown in the panel as a sandboxed iframe (`display: "iframe"`).
 
 ## Setup sessions
 

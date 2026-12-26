@@ -68,7 +68,11 @@ function resolve(value: unknown, scope: Scope): unknown {
   }
   if ('$json' in value) return resolve(value.$json, scope);
   if (typeof value.$ === 'string') {
-    let v = lookup(scope, value.$);
+    let v: unknown;
+    try { v = lookup(scope, value.$); } catch (e: any) {
+      if (e?.data?.reason !== 'secret_missing' || !('default' in value)) throw e;
+      v = MISSING;
+    }
     if (v === MISSING) {
       if ('default' in value) v = value.default;
       else throw missing(`No value for ${value.$}`);

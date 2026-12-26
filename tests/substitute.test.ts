@@ -44,3 +44,11 @@ test('secrets are write-only', async () => {
   assert.deepEqual((await call(app, '$.secrets.list')).result.secrets, []);
   assert.equal((await call(app, '$.secrets.set', {key: 'bad key', value: 'x'})).error.code, 'pappai.invalid_input');
 });
+
+test('a default covers a secret that is not set', () => {
+  const scope: Scope = {input: {}, secret: k => k === 'b' ? 'x' : undefined};
+  assert.equal(resolveString({$json: {c: {$: 'secret.a', default: ''}, d: {$: 'secret.b', default: ''}}}, scope), '{"c":"","d":"x"}');
+  assert.throws(() => resolveString({$: 'secret.a'}, scope), (e: any) => e.data.reason === 'secret_missing');
+  // An optional group vanishes for a missing value, never for a forgotten secret.
+  assert.throws(() => resolveArgs([{$opt: ['--x', {$: 'secret.a'}]}], scope), (e: any) => e.data.reason === 'secret_missing');
+});
