@@ -114,28 +114,13 @@ test('a lease process gets a sized tmpfs as /tmp; exclusions of /tmp keys are hi
 
 test('/tmp keys of a lease made by a call\'s process name that call\'s /tmp with its tempFiles', {skip: !linux}, async t => {
   const w = appWorld(); t.after(() => w.stopAll());
-  const reader = await w.app({handlers: {read: sh('pappai --as "$LEASE" files read /tmp/in.txt', {stdout: 'text', env: {LEASE: '{{call.lease}}'}})},
+  const reader = await w.app({handlers: {read: sh('pappai --as "$LEASE" files read /tmp/in.txt', {stdout: 'text', env: {LEASE: '{{call.lent}}'}})},
     features: {'x.read': method('read')}});
   const lease = JSON.stringify({files: {open: [], keys: {k: {path: '/tmp/in.txt', access: 'R'}}}});
   const giver = await w.app({handlers: {give: sh(`pappai call ${reader} x.read --lease '${lease}'`, {stdout: 'text', tempFiles: {'/tmp/in.txt': {content: 'TEMPFILE'}}})},
     features: {'x.give': method('give')}});
   const r = await w.owner.call(giver, 'x.give');
   assert.match(String(r.result ?? JSON.stringify(r.error)), /TEMPFILE/);
-});
-
-test('revoking a lease given to a call by ID cancels the call', {skip: !linux}, async t => {
-  const w = appWorld(); t.after(() => w.stopAll());
-  const target = await w.app({handlers: {wait: sh('sleep 30')}, features: {'x.wait': method('wait')}});
-  const lessor = w.ctx.tree.create('~', 'user', {name: 'l', account: 'a', permissions: [{node: target, lease: true}, {node: target, methods: true}]}).id;
-  const id = (await w.owner.call(`${lessor}/+`, '$.new.lease', {name: 'l', to: [target], files: {open: []}})).result.id;
-  const L = w.open(lessor);
-  const started = Date.now();
-  const pending = L.req('call', {node: target, method: 'x.wait', input: {}, lease: id});
-  await sleep(500);
-  await w.owner.call(id, '$.node.delete');
-  const r = await pending;
-  assert.equal(r.error?.code, 'pappai.lease_revoked', JSON.stringify(r));
-  assert.ok(Date.now() - started < 15_000);
 });
 
 test('narrowing a lease closes the streams of requests through it', {skip: !linux}, async t => {

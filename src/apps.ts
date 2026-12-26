@@ -17,12 +17,13 @@ import { resolveArgs, resolveString, type Scope } from './substitute.ts';
 import { PTY_FORWARD, terminalArgv, terminalControl, type TerminalSize } from './terminal.ts';
 import type { Snapshot } from './tree.ts';
 
-// createdBy: who created the lease of the call (the lessor itself, or an administrator acting as sudo; spec 7.2, 7.3).
-export type CallInfo = {id: string; method: string; from: string; lease: string | null; holder: string | null; createdBy: string | null; streams: Record<string, boolean>; terminal: TerminalSize | null};
+// lease, holder: the lease the caller acts through; createdBy: who created it (the lessor itself, or an administrator
+// acting as sudo; spec 7.2, 7.3). lent: the lease given to this call.
+export type CallInfo = {id: string; method: string; from: string; lease: string | null; holder: string | null; lent: string | null; createdBy: string | null; streams: Record<string, boolean>; terminal: TerminalSize | null};
 // A terminal for the call: its byte stream, its size, and the control that receives later sizes.
 export type CallTerminal = {stream: Duplex; size: TerminalSize; control: ReturnType<typeof terminalControl>};
 // version: the method version the caller expects, checked against the manifest this call runs with.
-export type CallOptions = {from: string; version?: string; lease?: string | null; holder?: string | null; signal?: AbortSignal; terminal?: CallTerminal; stdio?: {stdin?: Readable; stdout?: Writable}};
+export type CallOptions = {from: string; version?: string; lease?: string | null; holder?: string | null; lent?: string | null; signal?: AbortSignal; terminal?: CallTerminal; stdio?: {stdin?: Readable; stdout?: Writable}};
 
 // Validators are cached by schema text: the tree snapshot parses schemas into new objects on every request.
 const ajv = new Ajv({strict: false, addUsedSchema: false, unicodeRegExp: false});
@@ -234,7 +235,7 @@ export class AppsRuntime {
     const handler = manifest.handlers[handlerName];
     if (terminal && handler.persistent) throw new PappaiError('pappai.invalid_input', 'Terminals for persistent handlers are planned and not implemented yet');
     const lease = opts.lease ?? null;
-    const call: CallInfo = {id: randomUUID(), method, from: opts.from, lease, holder: opts.holder ?? null, createdBy: lease ? this.ctx.leases.get(lease)?.createdBy ?? null : null,
+    const call: CallInfo = {id: randomUUID(), method, from: opts.from, lease, holder: opts.holder ?? null, lent: opts.lent ?? null, createdBy: lease ? this.ctx.leases.get(lease)?.createdBy ?? null : null,
       streams: {...(stdio.stdin ? {stdin: true} : {}), ...(stdio.stdout ? {stdout: true} : {})}, terminal: terminal?.size ?? null};
     // A terminal session has no default time limit.
     const timeoutMs = feature.timeoutMs !== undefined ? feature.timeoutMs : handler.timeoutMs !== undefined ? handler.timeoutMs : terminal ? null : DEFAULT_TIMEOUT;

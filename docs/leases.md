@@ -29,7 +29,7 @@ The lessor, the holders and administrators who may discover the node see a lease
 
 ## Working through a lease
 
-A holder switches a connection to the lease with `as({node: LEASE})` (`pappai --as LEASE …`). From then on the connection acts as the lessor, narrowed by the lease, and cannot switch again, nor change any lease. Streams of `run` and `call` may connect from the holder's own socket. `me` returns the lessor with `lease` and `holder`. A method called through a lease sees `call.from` as the lessor and `call.lease` and `call.holder`. `fail`, `update` and `secret.*` are not available through a lease.
+A holder switches a connection to the lease with `as({node: LEASE})` (`pappai --as LEASE …`). From then on the connection acts as the lessor, narrowed by the lease, and cannot switch again, nor change any lease. Streams of `run` and `call` may connect from the holder's own socket. `me` returns the lessor with `lease` and `holder`. A method called through a lease sees `call.from` as the lessor and the lease in `call.lease` with `call.holder`. `fail`, `update` and `secret.*` are not available through a lease.
 
 - `run` needs `exec`. The process sees only the keys the lease opens. Its `/tmp` is the lessor's `/tmp` with `files: true`, otherwise a fresh tmpfs, sized by the `tmp` [limit](processes.md#resource-limits) of the lease or its nearest ancestor, containing the paths of the lessor's `/tmp` the lease names. The lessor's `/tmp` is the shared one (sized by the lessor's limit), or, for a lease created by one of the lessor's processes that has its own `/tmp` (a handler running for one call, with its `tempFiles`), that process's `/tmp`; once that process is gone, launching through the lease fails with `reason: "tmp_gone"`. A path there that is or contains a symbolic link is refused, and the sandbox binds the very file that was checked, so renaming afterwards changes nothing. A named path that does not exist yet is created as an empty file for an `RW` key and left out for an `R` key. `exclude` of such a key hides its paths: an empty directory over a directory (created when missing), an empty file over a file.
 - `files.*` through a lease see the same view and do not need `exec`.
@@ -41,19 +41,19 @@ A lease works while it is not suspended and its lessor (an APP or a USER) is `ru
 
 Suspending the lease or stopping the lessor closes the connections, processes and request streams working through it. Narrowing `exec` or changing `files` stops its processes and closes the streams of requests through it (including a launch still under way). An expired lease is refused at once, even before it is deleted.
 
-The lessor, any holder and administrators close a lease with `$.node.delete`. Closing it ends everything working through it, and cancels calls it was given to by ID with `pappai.lease_revoked`. Actions on a closed lease fail with `pappai.not_found` or `pappai.lease_revoked`.
+The lessor, any holder and administrators close a lease with `$.node.delete`. Closing it ends everything working through it. Actions on a closed lease fail with `pappai.not_found` or `pappai.lease_revoked`.
 
 Holders receive `pappai.lease.added`, `pappai.lease.suspended`, `pappai.lease.resumed` and `pappai.lease.revoked` with `data: {lease, reason?}` without subscribing. Reasons: `suspended`, `lessorStopped`, `revoked`, `lessorDeleted`, `expired` and `processExited`. An APP holder receives them on the channel of its persistent handlers.
 
 ## A lease for one call
 
-`call` accepts `lease`. An object `{files?, rpc?, exec?}` creates a lease for the target that exists only during the call and does not appear in the tree; `call.lease` names it. A lease with only `files` needs nothing beyond the right to call; `rpc` or `exec` needs the lend permit. Leases for one call and `bind: "process"` leases are deleted when the controller starts. A string passes an existing lease of the caller whose holders include the target. A connection through a lease cannot lend.
+`call` accepts `lease`, an object `{files?, rpc?, exec?}`: a lease for the target that exists only during the call and does not appear in the tree. The handler gets its ID as `call.lent`; `call.lease` names only a lease the caller itself acts through. A lease with only `files` needs nothing beyond the right to call; `rpc` or `exec` needs the lend permit. Leases for one call and `bind: "process"` leases are deleted when the controller starts. To give an app a lasting lease, create it with `$.new.lease` and pass its ID as an ordinary input field of the method; the app checks it with `$.lease.get`. A connection through a lease cannot lend.
 
 ```sh
 pappai call REVIEWER_APP review.run --read /tmp/report.md --write /workspace/out
 ```
 
-`--read` and `--write` lend paths for the call: paths in `/tmp` directly, other paths through the key that gives the caller access. The handler reads them through the lease:
+`--read` and `--write` lend paths for the call: paths in `/tmp` directly, other paths through the key that gives the caller access. The handler reads them through the lease (here `run.env` has `"LEASE": "{{call.lent}}"`):
 
 ```sh
 pappai --as "$LEASE" files read /tmp/report.md

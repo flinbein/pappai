@@ -13,7 +13,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE] COMMAND
   pappai discover [--description]
   pappai help NODE [FEATURE...] [--schema] [--doc] [--no-description]
   pappai checkPermissions JSON|@FILE
-  pappai call NODE METHOD [JSON|@FILE] [--read PATH]... [--write PATH]... [--lease JSON|ID] [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]
+  pappai call NODE METHOD [JSON|@FILE] [--read PATH]... [--write PATH]... [--lease JSON] [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]
   pappai subscribe [NODE [PATTERN]]
   pappai publish EVENT [JSON] [--to SELECTOR]
   pappai secret list | secret set KEY [VALUE|-] [--delete]   (inside a handler process or a setup session)
@@ -144,7 +144,12 @@ def build_request(args):
                 path = next(it, None) or usage(f'{a} requires PATH')
                 flags.setdefault('lend', []).append((os.path.abspath(path), 'R' if a == '--read' else 'RW'))
             elif a == '--lease':
-                flags['lease'] = next(it, None) or usage('--lease requires JSON or ID')
+                try:
+                    flags['lease'] = json.loads(next(it, None) or usage('--lease takes JSON'))
+                except ValueError:
+                    usage('--lease takes JSON')
+                if not isinstance(flags['lease'], dict):
+                    usage('--lease takes JSON: an object {files?, rpc?, exec?}')
             else:
                 positional.append(a)
         if len(positional) not in (2, 3):
@@ -293,19 +298,11 @@ def run_process(path, identity, params):
 
 
 def lend_for_call(conn, reader, flags):
-    """The lease of a call: --lease JSON or ID, plus --read/--write paths as keys of an ephemeral lease."""
-    raw = flags.get('lease')
-    lease = None
-    if raw is not None:
-        try:
-            lease = json.loads(raw)
-        except ValueError:
-            lease = raw
+    """The lease of a call: --lease JSON, plus --read/--write paths as its keys."""
+    lease = flags.get('lease')
     lends = flags.get('lend', [])
     if not lends:
         return lease
-    if isinstance(lease, str):
-        usage('--read and --write cannot be combined with a lease ID')
     lease = dict(lease or {})
     files = lease.setdefault('files', {'open': []})
     keys = files.setdefault('keys', {})

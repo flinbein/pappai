@@ -51,7 +51,7 @@ A method ignores a stream it does not declare. Events that start per-call proces
 
 A per-call process returns its result with `pappai return JSON` (the value as given, `null` included) or `pappai throw ERROR_JSON`, through `run.stdout`, or by its exit status: 0 gives `{}`, anything else `pappai.failed` with `data.exitCode`. A method cannot return an error code starting with `pappai.`. A result that does not match `schema.result` fails with `pappai.invalid_result`.
 
-`call` holds `id`, `method`, `from` (the caller, or the lessor of a lease), `lease`, `holder` (who used the lease), `createdBy` (who created that lease: the lessor itself or an administrator acting for it), `streams` and `terminal`; the lease fields are `null` without a lease.
+`call` holds `id`, `method`, `from` (the caller, or the lessor of a lease), `lease` (the lease the caller acts through), `holder` (who used it), `createdBy` (who created it: the lessor itself or an administrator acting for it), `lent` (the [lease given to this call](leases.md#a-lease-for-one-call)), `streams` and `terminal`; the lease fields are `null` without a lease.
 
 Stopping the APP, cancelling a call or a call timing out stops a per-call process with SIGINT, then SIGKILL after 10 seconds; a stopped APP's persistent processes get their channel closed and the same signals.
 

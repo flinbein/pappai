@@ -34,11 +34,11 @@ A result is one JSON line on stdout with exit status 0. An error is the error ob
 
 ### call
 
-`pappai call NODE METHOD [JSON] [--read PATH]... [--write PATH]... [--lease JSON|ID] [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]`
+`pappai call NODE METHOD [JSON] [--read PATH]... [--write PATH]... [--lease JSON] [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]`
 
 - A required stream is always connected; an optional `stdin` or `stdout` when that descriptor is redirected; a terminal when the method declares one and stdin and stdout are TTYs, or with `--tty`. The CLI reads the method's declared streams with `help` first.
 - With streamed stdout, `--result FILE` saves the result; without it, a result other than `null` or `{}` goes to stderr.
-- `--read` and `--write` lend paths to the target for this call through a [lease for one call](leases.md#a-lease-for-one-call); `--lease` passes a lease object or an existing lease ID instead.
+- `--read` and `--write` lend paths to the target for this call through a [lease for one call](leases.md#a-lease-for-one-call); `--lease` passes the lease object `{files?, rpc?, exec?}` itself and combines with them.
 
 ### files
 

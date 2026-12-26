@@ -186,27 +186,18 @@ const call: Op = async (params, conn) => {
   if (!Array.isArray(streams) || !streams.every(c => c === 'stdin' || c === 'stdout' || c === 'terminal')) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and terminal');
   const size = wanted === undefined ? undefined : terminalSize(wanted);
   if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');
-  // A lease for this call: an existing lease of the caller lent to the target, or an ephemeral one that lives with
-  // the call. Files alone need only the right to call; rpc needs the lend permit.
-  let callLease: string | null = null;
-  let ephemeral: string | undefined;
+  // A lease for this call: it lives with the call. Files alone need only the right to call; rpc needs the lend permit.
+  let lent: string | null = null;
   if (lend !== undefined) {
     if (conn.identity.lease) throw new PappaiError('pappai.permission_denied', 'A connection through a lease cannot lend');
     const lessor = conn.identity.nodeId;
     const kind = conn.ctx.tree.get(lessor)?.type;
     if (kind !== 'app' && kind !== 'user') throw new PappaiError('pappai.invalid_input', 'Only an app or a user can lend for a call');
-    if (typeof lend === 'string') {
-      const row = conn.ctx.leases.get(lend);
-      if (!row || row.lessor !== lessor || !row.holders.some(h => h.node === node)) throw new PappaiError('pappai.permission_denied', 'Not your lease for this app');
-      conn.ctx.leases.check(lend);
-      callLease = lend;
-    } else {
-      const spec = object(lend);
-      for (const k of Object.keys(spec)) if (!['rpc', 'files', 'exec'].includes(k)) throw new PappaiError('pappai.invalid_input', `Unknown lease field: ${k}`);
-      const withRpc = (spec.rpc !== undefined && !(Array.isArray(spec.rpc) && spec.rpc.length === 0)) || (spec.exec !== undefined && spec.exec !== false && spec.exec !== null);
-      ephemeral = conn.ctx.leases.create(conn, lessor, {name: `call ${method}`, to: [node], ...spec}, {ephemeral: true, noPermit: !withRpc}).id;
-      callLease = ephemeral;
-    }
+    if (typeof lend !== 'object' || lend === null || Array.isArray(lend)) throw new PappaiError('pappai.invalid_input', 'lease is an object {files?, rpc?, exec?}', {path: '/lease'});
+    const spec = lend as Record<string, unknown>;
+    for (const k of Object.keys(spec)) if (!['rpc', 'files', 'exec'].includes(k)) throw new PappaiError('pappai.invalid_input', `Unknown lease field: ${k}`, {path: `/lease/${k}`});
+    const withRpc = (spec.rpc !== undefined && !(Array.isArray(spec.rpc) && spec.rpc.length === 0)) || (spec.exec !== undefined && spec.exec !== false && spec.exec !== null);
+    lent = conn.ctx.leases.create(conn, lessor, {name: `call ${method}`, to: [node], ...spec}, {ephemeral: true, noPermit: !withRpc}).id;
   }
   const requestId = conn.currentRequestId;
   const abort = new AbortController();
@@ -215,19 +206,19 @@ const call: Op = async (params, conn) => {
   // Revoking a lease given to the call cancels it; revoking or narrowing the lease the request goes through (or the
   // lease given to it) closes its streams.
   const unregister: (() => void)[] = [];
-  if (callLease) unregister.push(conn.ctx.leases.register(callLease, 'call', () => abort.abort(new PappaiError('pappai.lease_revoked', 'The lease was revoked'))));
+  if (lent) unregister.push(conn.ctx.leases.register(lent, 'call', () => abort.abort(new PappaiError('pappai.lease_revoked', 'The lease was revoked'))));
   try {
   const sockets = streams.length
     ? await conn.ctx.streams.expect(streamKey as string, streamOwners(conn), streams as string[], conn.ctx.streamTimeoutMs ?? 10_000, abort.signal)
     : new Map();
-  const through = conn.identity.lease?.id ?? callLease;
+  const through = conn.identity.lease?.id ?? lent;
   if (through) for (const s of sockets.values()) unregister.push(conn.ctx.leases.register(through, 'stream', () => s.destroy()));
   try {
     const lease = conn.identity.lease;
     const control = terminalControl();
     if (size) resizers(conn).set(requestId, control.resize);
     const result = await conn.ctx.apps.call(node, method, data, {
-      ...(size ? {terminal: {stream: sockets.get('terminal')!, size, control}} : {}),from: lease ? lease.lessor : conn.identity.nodeId, version, lease: lease?.id ?? callLease, holder: lease?.holder ?? null, signal: abort.signal,
+      ...(size ? {terminal: {stream: sockets.get('terminal')!, size, control}} : {}), from: lease ? lease.lessor : conn.identity.nodeId, version, lease: lease?.id ?? null, holder: lease?.holder ?? null, lent, signal: abort.signal,
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout')}});
     const out = sockets.get('stdout');
     if (out) await new Promise(r => { out.end(); out.once('close', r); setTimeout(r, 2000); });
@@ -239,7 +230,7 @@ const call: Op = async (params, conn) => {
     released();
     resizers(conn).delete(requestId);
     for (const u of unregister) u();
-    if (ephemeral) conn.ctx.leases.revoke(ephemeral, 'callEnded');
+    if (lent) conn.ctx.leases.revoke(lent, 'callEnded');
   }
 };
 
