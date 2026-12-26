@@ -2,6 +2,8 @@
 
 Each node stores an ordered list of permission rules. `null` leaves that level unrestricted and `[]` grants nothing. A permission path runs from the acting node up to the workspace (`~`), and every level must allow the action. A node can have several paths: its structural path and paths through the groups it belongs to. One allowed path is enough.
 
+An APP always may call its own application methods, without a rule and whatever the levels above it say. Its system methods (`$.*`) and events need rules as any other node's do. A [lease](leases.md) of the APP reaches these methods only through its own `rpc` rules, for example `{"node": ".", "methods": "inbox.*"}`.
+
 Rights depend only on paths. To restrict a set of apps or agents, move them into their own TEAM and restrict that TEAM: everything they create inside it inherits the restriction.
 
 Read and replace rules with `$.permissions.get` and `$.permissions.set({permissions, baseVersion?})`. A changed `baseVersion` fails with `pappai.conflict`.
@@ -68,7 +70,7 @@ A membership is active only when the member and each of its ancestors allow it w
 
 ## Checking permissions
 
-`checkPermissions({action, mode?, as?})` answers whether an action is allowed. The default mode returns `{"allowed": true|false}`. With `"mode": "withoutData"` it returns `{"decision": "allowed" | "denied" | "dependsOnData"}` for an action whose input is not known yet. `as` checks another node; it needs a `checkPermissions` rule on that node.
+`checkPermissions({action, mode?, as?})` answers whether an action is allowed. The default mode returns `{"allowed": true|false}`. With `"mode": "withoutData"` it returns `{"decision": "allowed" | "denied" | "dependsOnData"}` for an action whose input is not known yet. `as` checks another node; it needs a `checkPermissions` rule on that node, except for the caller's own leases.
 
 ```json
 {"action": {"type": "call", "node": "TELEGRAM_APP", "method": "telegram.sendMessage", "data": {"chatId": 42}}}

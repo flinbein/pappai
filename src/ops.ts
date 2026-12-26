@@ -134,7 +134,9 @@ const checkPermissions: Op = (params, conn) => {
   if (as !== undefined && as !== subject) {
     const denied = new PappaiError('pappai.permission_denied', 'Not allowed to check permissions of this node');
     if (typeof as !== 'string' || !snap.nodes.has(as)) throw denied;
-    if (!owner && authorize(snap, subject, {type: 'checkPermissions', node: as}, {isReadOnly}) !== 'allowed') throw denied;
+    const node = snap.nodes.get(as)!;
+    const ownLease = node.type === 'lease' && node.parentId === subject;
+    if (!owner && !ownLease && authorize(snap, subject, {type: 'checkPermissions', node: as}, {isReadOnly}) !== 'allowed') throw denied;
     subject = as;
     owner = false;
   }

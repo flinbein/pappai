@@ -94,3 +94,31 @@ test('mutual membership of many groups stays fast', () => {
   assert.equal(can(t, app.id, {type: 'call', node: target, method: 'x.other'}), 'denied');
   assert.ok(Date.now() - start < 500, `took ${Date.now() - start} ms`);
 });
+
+test('an app always may call its own application methods, system ones as before', () => {
+  const t = newTree();
+  const team = t.create('~', 'team', {name: 't', permissions: []}).id;
+  const app = t.create(team, 'app', {name: 'a', permissions: []}).id;
+  const other = t.create(team, 'app', {name: 'b', permissions: []}).id;
+  const call = (node: string, method: string): Action => ({type: 'call', node, method});
+  assert.equal(can(t, app, call(app, 'x.ping')), 'allowed');
+  assert.equal(can(t, app, call(app, 'x.ping'), true), 'allowed');
+  assert.equal(can(t, app, call(app, '$.app.get')), 'denied');
+  assert.equal(can(t, app, {type: 'event', node: app, event: 'x.ping'}), 'denied', 'calls only');
+  assert.equal(can(t, app, call(other, 'x.ping')), 'denied');
+  assert.equal(can(t, team, call(app, 'x.ping')), 'denied');
+});
+
+test('a lease reaches the methods of its lessor only by its own rules', () => {
+  const t = newTree();
+  const team = t.create('~', 'team', {name: 't', permissions: []}).id;
+  const app = t.create(team, 'app', {name: 'a', permissions: []}).id;
+  const lease = (permissions: unknown[] | null) => t.create(app, 'lease', {name: 'l', permissions}).id;
+  const ping = (subject: string, method = 'x.ping') => can(t, subject, {type: 'call', node: app, method});
+  assert.equal(ping(lease([])), 'denied');
+  const narrow = lease([{node: '.', methods: 'x.*'}]);
+  assert.equal(ping(narrow), 'allowed');
+  assert.equal(ping(narrow, 'y.ping'), 'denied');
+  assert.equal(ping(lease(null)), 'allowed');
+  assert.equal(ping(lease(null), '$.app.get'), 'denied', 'system methods of the lessor need its own right');
+});

@@ -159,3 +159,30 @@ test('narrowing exec through $.lease.set; holders may only move expiry earlier',
   assert.deepEqual(closedKinds, ['process']);
   assert.equal((await w.newLease(w.owner, {exec: true})).error.code, 'pappai.invalid_input', 'exec requires files');
 });
+
+test('a holder calls the lessor through its lease without a rule of the lessor on itself', {skip: !linux}, async t => {
+  const w = leaseWorld(); t.after(() => w.stopAll());
+  const app = await w.app({handlers: {who: sh('cat', {stdout: 'json', stdin: {$json: {$: 'call'}}})}, features: {'x.who': method('who')}}, {permissions: []});
+  const make = async (rpc: unknown) => (await w.owner.call(`${app}/+`, '$.new.lease', {name: 'l', to: [w.holder], rpc})).result?.id;
+  w.ctx.tree.setPermissions(app, [{node: w.holder, lease: true}]);
+  const lease = await make([{node: '.', methods: 'x.**'}]);
+  const H = w.open(w.holder);
+  await H.req('as', {node: lease});
+  const meta = (await H.call(app, 'x.who')).result;
+  assert.deepEqual([meta?.from, meta?.lease], [app, lease]);
+  const N = w.open(w.holder);
+  await N.req('as', {node: await make([])});
+  assert.equal((await N.call(app, 'x.who')).error?.code, 'pappai.permission_denied');
+});
+
+test('a lessor checks the permissions of its own leases without a permit', async t => {
+  const w = leaseWorld(); t.after(() => w.stopAll());
+  const lease = (await w.newLease(w.owner, {rpc: [{node: '.', methods: 'x.**'}]})).result.id;
+  const foreign = (await w.owner.call(`${w.holder}/+`, '$.new.lease', {name: 'f', to: [w.holder]})).result.id;
+  const L = w.open(w.lessor);
+  const check = (as: string, name = 'x.ping') => L.req('checkPermissions', {action: {type: 'call', node: w.lessor, method: name}, as});
+  assert.deepEqual((await check(lease)).result, {allowed: true});
+  assert.deepEqual((await check(lease, 'y.ping')).result, {allowed: false});
+  assert.equal((await check(foreign)).error?.message, 'Not allowed to check permissions of this node');
+  assert.equal((await w.open(w.stranger).req('checkPermissions', {action: {type: 'network'}, as: lease})).error?.code, 'pappai.permission_denied');
+});
