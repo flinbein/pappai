@@ -9,6 +9,7 @@ import { validateSelector } from './selectors.ts';
 import { acceptsMembership, authorize, levelOf } from './authorize.ts';
 import { isAbsolutePath } from './files-format.ts';
 import { computeEnv } from './env.ts';
+import { appUrl, httpAllowed } from './app-host.ts';
 import { accessOf, computeKeys } from './keys.ts';
 import { validateTag } from './leases.ts';
 import { matchesName, validPattern, type Action, type NameSelector } from './rules.ts';
@@ -26,12 +27,14 @@ const object = (params: unknown): Record<string, unknown> => {
   return params as Record<string, unknown>;
 };
 
-// Through a lease the connection acts as the lessor; me names the lessor and the lease.
+// Through a lease the connection acts as the lessor; me names the lessor and the lease. An APP learns its public URL here,
+// as $.app.http.get would need a rule for the APP itself.
 const me: Op = (_params, conn) => {
   const lease = conn.identity.lease;
   const node = getNode(conn.ctx.db, lease ? lease.lessor : conn.identity.nodeId);
   if (!node) throw new PappaiError('pappai.not_found', 'The connection identity no longer exists');
-  return {id: node.id, type: node.type, name: node.name, ...(lease ? {lease: lease.id, holder: lease.holder, ...(lease.tag ? {tag: lease.tag} : {})} : {})};
+  const url = !lease && node.type === 'app' && httpAllowed(conn.ctx, node.id) ? appUrl(conn.ctx, node.id) : null;
+  return {id: node.id, type: node.type, name: node.name, ...(url ? {url} : {}), ...(lease ? {lease: lease.id, holder: lease.holder, ...(lease.tag ? {tag: lease.tag} : {})} : {})};
 };
 
 const isOwnerAction = (conn: Parameters<Op>[1]) => conn.identity.owner;

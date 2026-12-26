@@ -45,6 +45,17 @@ test('$.app.http.get shows the URL while the APP holds the http permit; there is
   assert.deepEqual((await off.owner.call(other, '$.app.http.get')).result, {url: null});
 });
 
+test('an APP learns its own public URL from me, without a rule for itself', async () => {
+  const w = appWorld({apps: {host: 'pappai-app-{id}.localhost:3000'}});
+  const app = w.ctx.tree.create('~', 'app', {name: 'web', permissions: [{http: true}]}).id;
+  const quiet = w.ctx.tree.create('~', 'app', {name: 'quiet', permissions: []}).id;
+  assert.deepEqual((await w.open(app, false).req('me', {})).result, {id: app, type: 'app', name: 'web', url: `http://pappai-app-${app}.localhost:3000/`});
+  assert.deepEqual((await w.open(quiet, false).req('me', {})).result, {id: quiet, type: 'app', name: 'quiet'});
+  const off = appWorld();
+  const other = off.ctx.tree.create('~', 'app', {name: 'web', permissions: [{http: true}]}).id;
+  assert.deepEqual((await off.open(other, false).req('me', {})).result, {id: other, type: 'app', name: 'web'});
+});
+
 const SERVER = String.raw`
 import http.server, os, socketserver
 class H(http.server.BaseHTTPRequestHandler):
