@@ -6,6 +6,7 @@ import { PassThrough, type Duplex, type Readable, type Writable } from 'node:str
 import { Ajv, type ValidateFunction } from 'ajv';
 import { authorize } from './authorize.ts';
 import { Connection, type Context, type Op, type Tag } from './connection.ts';
+import { validateSubscriptions, type Subscription } from './events.ts';
 import { contractOf, validateManifest, type Feature, type Handler, type Manifest } from './manifest.ts';
 import { launch } from './process.ts';
 import { LineReader, PappaiError, encode, leaseNotAccepted } from './protocol.ts';
@@ -55,11 +56,26 @@ type Running = {abort: AbortController};
 // The caller's streams of a call to a persistent handler; only that handler's process may open them.
 type CallStreams = {handle?: object; stdin?: Readable; stdout?: Writable; ended: Promise<void>[]; opened?: () => void};
 type Slot = {active: number; waiting: {start: () => void; drop: (e: PappaiError) => void}[]};
-type Persistent = {key: string; handle?: object; pending: Map<string, {resolve: (v: unknown) => void; reject: (e: PappaiError) => void}>; send: (m: object) => void; stop: () => void};
+type Persistent = {key: string; handle?: object; pending: Map<string, {resolve: (v: unknown) => void; reject: (e: PappaiError) => void}>; send: (m: object) => void; stop: () => void; exited: Promise<void>};
+// A persistent process after handler.sleep: it works on, but its successor gets what is new. events: how many wait.
+type Sleeping = {proc: Persistent; timer?: NodeJS.Timeout; events: number};
 type Prepared = {argv: string[]; env: Record<string, string>; cwd?: string; stdin?: string; tmpDir?: string; cleanup: () => void};
 const DEFAULT_TIMEOUT = 300_000;
 const CRASH_WINDOW_MS = 60_000;
 const CRASH_LIMIT = 5;
+const SLEEP_TIMEOUT = 60_000;
+const SLEEP_EVENTS_MAX = 1000;
+
+const invalid = (message: string) => new PappaiError('pappai.invalid_input', message);
+
+// The result of a promise, or the signal's reason if it aborts first.
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort(); else signal.addEventListener('abort', abort, {once: true});
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
 
 export class AppsRuntime {
   readonly ctx: Context;
@@ -68,6 +84,8 @@ export class AppsRuntime {
   #layers = new Map<string, Manifest>();        // run-time changes made with update, until the app restarts
   #persistent = new Map<string, Persistent>();
   #starting = new Map<string, Promise<Persistent>>();
+  #sleeping = new Map<string, Sleeping>();
+  #subscriptions = new Map<string, Subscription[]>();   // by handler, made with handler.subscriptions.*, until the app stops
   #generation = new Map<string, number>();       // bumped on every start and stop; a process started earlier is discarded
   #crashes = new Map<string, number[]>();
   #callStreams = new Map<string, CallStreams>();
@@ -81,6 +99,7 @@ export class AppsRuntime {
     // System events of an APP's leases reach its persistent handlers on their channel.
     ctx.bus.onDirect((node, event) => {
       for (const [key, p] of this.#persistent) if (key.startsWith(node + '\u0000')) p.send({method: '$.event', params: event});
+      for (const key of [...this.#sleeping.keys()]) if (key.startsWith(node + '\u0000')) this.#post(node, key.slice(node.length + 1), event);
     });
     for (const r of ctx.db.prepare("SELECT id FROM nodes WHERE type = 'app' AND status IN ('running', 'stopping')").all() as {id: string}[]) {
       if (this.status(r.id).status === 'stopping') ctx.tree.setStatus(r.id, 'stopped');
@@ -151,7 +170,10 @@ export class AppsRuntime {
     for (const r of this.#calls.get(app) ?? []) r.abort.abort(stopped);
     this.#calls.delete(app);
     for (const [key, slot] of this.#slots) if (key.startsWith(app + '\u0000')) { for (const w of slot.waiting.splice(0)) w.drop(stopped); this.#slots.delete(key); }
-    for (const [key, p] of this.#persistent) if (key.startsWith(app + '\u0000')) {
+    const sleeping = [...this.#sleeping].filter(([key]) => key.startsWith(app + '\u0000'));
+    for (const [key, s] of sleeping) { clearTimeout(s.timer); this.#sleeping.delete(key); }
+    for (const key of this.#subscriptions.keys()) if (key.startsWith(app + '\u0000')) this.#subscriptions.delete(key);
+    for (const [key, p] of [...this.#persistent, ...sleeping.map(([key, s]) => [key, s.proc] as const)]) if (key.startsWith(app + '\u0000')) {
       this.#persistent.delete(key);
       for (const pending of p.pending.values()) pending.reject(stopped);
       p.pending.clear();
@@ -259,7 +281,7 @@ export class AppsRuntime {
       try {
         const result = handler.persistent
           ? await this.#callPersistent(app, handlerName, handler, method, {input, call}, signal, stdio)
-          : await this.#runOnce(app, handler, {input, call}, signal, stdio, terminal);
+          : await this.#runOnce(app, handlerName, handler, {input, call}, signal, stdio, terminal);
         check(feature.schema?.result, result, 'pappai.invalid_result', 'result');
         return result;
       } catch (e) {
@@ -300,7 +322,7 @@ export class AppsRuntime {
   }
 
   // A process for one call or event: an RPC socket for return/throw and the app's own operations, then the result.
-  async #runOnce(app: string, handler: Handler, vars: {input?: unknown; call?: unknown; event?: unknown}, signal: AbortSignal,
+  async #runOnce(app: string, name: string, handler: Handler, vars: {input?: unknown; call?: unknown; event?: unknown}, signal: AbortSignal,
     stdio?: {stdin?: Readable; stdout?: Writable}, terminal?: CallTerminal): Promise<unknown> {
     const run = handler.run;
     const p = this.#prepare(app, handler, vars);
@@ -309,7 +331,7 @@ export class AppsRuntime {
       // The value as given, null included; return without a value gives {}.
       ['return', params => { explicit ??= {result: Object.hasOwn(params as object, 'value') ? (params as {value?: unknown}).value : {}}; return {}; }],
       ['throw', params => { explicit ??= {error: methodError((params as {error?: unknown}).error)}; return {}; }],
-      ...this.selfOps(app),
+      ...this.selfOps(app, name),
     ]);
     const stdout = new PassThrough();
     let captured = '';
@@ -340,9 +362,39 @@ export class AppsRuntime {
 
   // Operations an app may perform on itself from its own channel or socket, without permits.
   // Taken when a process starts: one that is still ending after a restart must not fail or change the new run.
-  selfOps(app: string): [string, Op][] {
+  // name: the handler of the process; proc: given on the channel of a persistent handler.
+  selfOps(app: string, name: string, proc?: Persistent): [string, Op][] {
     const sameRun = this.#sameRun(app);
+    const key = `${app}\u0000${name}`;
+    const own = (op: (params: Record<string, unknown>, current: Subscription[]) => Subscription[]): Op => params => {
+      if (!sameRun()) throw new PappaiError('pappai.app_stopped', 'The app is not running');
+      const next = op(params as Record<string, unknown>, this.#subscriptions.get(key) ?? []);
+      const fixed = this.effective(app)?.handlers[name]?.subscriptions ?? {};
+      const ids = new Set<string>();
+      for (const s of next) {
+        if (ids.has(s.id) || Object.hasOwn(fixed, s.id)) throw invalid(`Duplicate subscription id: ${s.id}`);
+        ids.add(s.id);
+      }
+      this.#subscriptions.set(key, next);
+      return {};
+    };
     return [
+      ['handler.subscriptions.add', own((p, current) => [...current, ...validateSubscriptions(p.subscriptions)])],
+      ['handler.subscriptions.set', own(p => validateSubscriptions(p.subscriptions))],
+      ['handler.subscriptions.delete', own((p, current) => {
+        const ids = p.ids;
+        if (!Array.isArray(ids) || !ids.every(i => typeof i === 'string')) throw invalid('ids must be an array of strings');
+        return current.filter(s => !ids.includes(s.id));
+      })],
+      ['handler.subscriptions.get', () => ({subscriptions: sameRun() ? this.#subscriptions.get(key) ?? [] : []})],
+      ['handler.sleep', (params, conn) => {
+        if (!proc) throw invalid('handler.sleep works on descriptor 3 of a persistent handler');
+        if (!sameRun()) throw new PappaiError('pappai.app_stopped', 'The app is not running');
+        this.#sleep(app, name, proc, params as Record<string, unknown>);
+        // The connection's own subscriptions end too: nothing new reaches the process after the answer.
+        this.ctx.bus.detach(conn);
+        return {};
+      }],
       ['fail', params => { const reason = String((params as {reason?: unknown}).reason ?? 'failed'); setImmediate(() => { if (sameRun()) this.stop(app, 'error', reason); }); return {}; }],
       ['update', params => {
         if (!sameRun()) throw new PappaiError('pappai.app_stopped', 'The app is not running');
@@ -355,6 +407,43 @@ export class AppsRuntime {
       }],
       ['secret.list', (params, conn) => conn.identity.lease ? this.#leaseOp('secret.list')(params, conn) : {secrets: listSecrets(this.ctx.db, app)}],
     ];
+  }
+
+  // From now on events and calls wait for the exit of this process and go to the next one. The channel keeps the order,
+  // so whatever was sent before arrives ahead of the answer to handler.sleep, and nothing new comes after it.
+  #sleep(app: string, name: string, proc: Persistent, params: Record<string, unknown>) {
+    const {restart = false, timeoutMs = SLEEP_TIMEOUT} = params;
+    for (const k of Object.keys(params)) if (k !== 'restart' && k !== 'timeoutMs') throw invalid(`Unknown field: ${k}`);
+    if (typeof restart !== 'boolean') throw invalid('restart must be true or false');
+    if (timeoutMs !== null && !(Number.isInteger(timeoutMs) && (timeoutMs as number) > 0 && (timeoutMs as number) < 2 ** 31)) throw invalid('timeoutMs must be a positive integer or null');
+    if (this.#persistent.get(proc.key) !== proc) throw invalid('The handler already sleeps');
+    this.#persistent.delete(proc.key);
+    const sleeping: Sleeping = {proc, events: 0};
+    if (timeoutMs !== null) sleeping.timer = setTimeout(() => {
+      console.error(`[pappai] handler ${name} of ${app} did not end after handler.sleep and is stopped`);
+      proc.stop();
+    }, timeoutMs as number);
+    this.#sleeping.set(proc.key, sleeping);
+    void proc.exited.then(() => {
+      clearTimeout(sleeping.timer);
+      if (this.#sleeping.get(proc.key) === sleeping) this.#sleeping.delete(proc.key);
+    });
+    // New HTTP requests wait for the socket of the next process; open connections stay.
+    const handler = this.effective(app)?.handlers[name];
+    if (handler?.http) for (const d of Object.values(this.httpDirs(app))) rmSync(join(d, 'http.sock'), {force: true});
+    if (restart && handler) this.#ensure(app, name, handler).catch(() => {});
+  }
+
+  // An event for a persistent handler: its process gets it at once, a starting or the next one as soon as it runs.
+  #post(app: string, name: string, event: object) {
+    const handler = this.effective(app)?.handlers[name];
+    if (!handler) return;
+    const sleeping = this.#sleeping.get(`${app}\u0000${name}`);
+    if (sleeping && ++sleeping.events > SLEEP_EVENTS_MAX) {
+      if (sleeping.events === SLEEP_EVENTS_MAX + 1) console.error(`[pappai] handler ${name} of ${app} sleeps with ${SLEEP_EVENTS_MAX} events waiting: later ones are dropped`);
+      return;
+    }
+    this.#ensure(app, name, handler).then(p => p.send({method: '$.event', params: event})).catch(() => {});
   }
 
   #leaseOp(name: string): Op {
@@ -373,6 +462,7 @@ export class AppsRuntime {
     };
     const next = validateManifest({handlers: merge(base.handlers, change.handlers), features: merge(base.features, change.features)});
     this.#layers.set(app, next);
+    for (const key of this.#subscriptions.keys()) if (key.startsWith(app + '\u0000') && !Object.hasOwn(next.handlers, key.slice(app.length + 1))) this.#subscriptions.delete(key);
     this.ctx.tree.setContract(app, contractOf(next));
     this.ctx.bus.emit(app, '$.app.contract.changed', {});
     return {};
@@ -386,8 +476,23 @@ export class AppsRuntime {
     if (existing) return Promise.resolve(existing);
     const starting = this.#starting.get(key);
     if (starting) return starting;
+    const sleeping = this.#sleeping.get(key);
     const sameRun = this.#sameRun(app);
-    const promise = new Promise<Persistent>((resolve, reject) => {
+    // After handler.sleep the next process starts when the current one has ended, with the handler as it is then.
+    const promise = !sleeping ? this.#launch(app, name, handler) : sleeping.proc.exited.then(() => {
+      const next = sameRun() ? this.effective(app)?.handlers[name] : undefined;
+      if (!next?.persistent) throw new PappaiError('pappai.app_stopped', 'The handler stopped');
+      return this.#launch(app, name, next);
+    });
+    this.#starting.set(key, promise);
+    promise.finally(() => { if (this.#starting.get(key) === promise) this.#starting.delete(key); }).catch(() => {});
+    return promise;
+  }
+
+  #launch(app: string, name: string, handler: Handler): Promise<Persistent> {
+    const key = `${app}\u0000${name}`;
+    const sameRun = this.#sameRun(app);
+    return new Promise<Persistent>((resolve, reject) => {
       let p: Prepared;
       try { p = this.#prepare(app, handler, {}); } catch (e) { reject(e); return; }
       // An HTTP handler gets a fresh host directory as /run/pappai and creates http.sock there.
@@ -401,18 +506,20 @@ export class AppsRuntime {
       let stopping = false;
       let killer: (() => void) | undefined;
       let handle: object | undefined;
+      let ended = () => {};
+      const gone = new Promise<void>(r => { ended = r; });
       const exited = (why: string) => {
         if (proc && this.#persistent.get(key) === proc) this.#persistent.delete(key);
         for (const pending of proc?.pending.values() ?? []) pending.reject(new PappaiError('pappai.failed', why));
         proc?.pending.clear();
       };
       launch(this.ctx, {nodeId: app, owner: false}, p.argv, {
-        cwd: p.cwd, env: p.env, rpc: true, callOps: new Map(this.selfOps(app)), inheritEnv: handler.inheritEnv, tmpDir: p.tmpDir, httpDir,
+        cwd: p.cwd, env: p.env, rpc: true, callOps: new Map(this.selfOps(app, name)), inheritEnv: handler.inheritEnv, tmpDir: p.tmpDir, httpDir,
         stdio: {stdin: p.stdin !== undefined ? PassThrough.from([p.stdin]) as unknown as Readable : undefined},
         onSpawn: stop => { killer = stop; },
         onHandle: h => { handle = h; },
         channel: socket => {
-          proc = {key, handle, pending: new Map(), send: m => { if (!socket.destroyed) socket.write(encode(m as never)); },
+          proc = {key, handle, exited: gone, pending: new Map(), send: m => { if (!socket.destroyed) socket.write(encode(m as never)); },
             stop: () => { stopping = true; socket.destroy(); killer?.(); }};
           if (!sameRun()) {
             proc.stop();
@@ -420,7 +527,7 @@ export class AppsRuntime {
             return;
           }
           // A closed channel ends the process; the exit is then handled (and counted) like any other.
-          this.#attachChannel(app, socket, proc, () => { exited('The handler closed its channel'); socket.destroy(); killer?.(); });
+          this.#attachChannel(app, name, socket, proc, () => { exited('The handler closed its channel'); socket.destroy(); killer?.(); });
           this.#persistent.set(key, proc);
           resolve(proc);
         },
@@ -433,11 +540,8 @@ export class AppsRuntime {
         const recent = [...(this.#crashes.get(key) ?? []), now].filter(t => now - t < CRASH_WINDOW_MS);
         this.#crashes.set(key, recent);
         if (recent.length >= CRASH_LIMIT) this.stop(app, 'error', `handler ${name} keeps exiting`);
-      }, e => { p.cleanup(); exited(String(e?.message ?? e)); reject(e); });
+      }, e => { p.cleanup(); exited(String(e?.message ?? e)); reject(e); }).finally(ended);
     });
-    this.#starting.set(key, promise);
-    promise.finally(() => { if (this.#starting.get(key) === promise) this.#starting.delete(key); }).catch(() => {});
-    return promise;
   }
 
   // app: mounted as the handler's /run/pappai (the APP writes there); live: where the controller keeps the socket it
@@ -459,8 +563,8 @@ export class AppsRuntime {
 
   // Lines from the process: replies to calls go to the waiting caller; requests are operations of the app.
   // A closed channel counts as the process exiting.
-  #attachChannel(app: string, socket: Duplex, proc: Persistent, closed: () => void) {
-    const conn = new Connection(this.ctx, {nodeId: app, owner: false}, line => { socket.write(line); }, new Map([...this.#ops, ...this.selfOps(app)]));
+  #attachChannel(app: string, name: string, socket: Duplex, proc: Persistent, closed: () => void) {
+    const conn = new Connection(this.ctx, {nodeId: app, owner: false}, line => { socket.write(line); }, new Map([...this.#ops, ...this.selfOps(app, name, proc)]));
     const reader = new LineReader(line => {
       let m: any;
       try { m = JSON.parse(line); } catch { return; }
@@ -502,7 +606,8 @@ export class AppsRuntime {
 
   async #callPersistent(app: string, name: string, handler: Handler, method: string, vars: {input: unknown; call: CallInfo}, signal: AbortSignal,
     stdio?: {stdin?: Readable; stdout?: Writable}): Promise<unknown> {
-    const proc = await this.#ensure(app, name, handler);
+    // A start, or the end of a process that sleeps, may take longer than the call has.
+    const proc = await abortable(this.#ensure(app, name, handler), signal);
     const id = vars.call.id;
     const entry: CallStreams = {handle: proc.handle, stdin: stdio?.stdin, stdout: stdio?.stdout, ended: []};
     if (stdio?.stdin || stdio?.stdout) this.#callStreams.set(id, entry);
@@ -540,14 +645,15 @@ export class AppsRuntime {
       if (to !== undefined && !selects(snap, to, from, app)) continue;
       const manifest = this.effective(app);
       for (const [hname, h] of Object.entries(manifest?.handlers ?? {})) {
-        const ids = Object.entries(h.subscriptions ?? {}).filter(([, sub]) =>
+        const subs: [string, {node?: unknown; events?: unknown}][] = [...Object.entries(h.subscriptions ?? {}), ...(this.#subscriptions.get(`${app}\u0000${hname}`) ?? []).map(s => [s.id, s] as [string, Subscription])];
+        const ids = subs.filter(([, sub]) =>
           selects(snap, (sub.node ?? true) as never, app, from) && matchesEvent((sub.events ?? true) as never, name, data)).map(([id]) => id);
         if (!ids.length) continue;
         if (authorize(snap, app, {type: 'event', node: from, event: name, data}, {isReadOnly: () => false}) !== 'allowed') continue;
         const event = {name, from, data, subscriptionIds: ids};
-        if (h.persistent) this.#ensure(app, hname, h).then(p => p.send({method: '$.event', params: event})).catch(() => {});
+        if (h.persistent) this.#post(app, hname, event);
         else this.#schedule(app, hname, h, h.timeoutMs !== undefined ? h.timeoutMs : DEFAULT_TIMEOUT, undefined,
-          signal => this.#runOnce(app, h, {event}, signal)).catch(() => {});
+          signal => this.#runOnce(app, hname, h, {event}, signal)).catch(() => {});
       }
     }
   }

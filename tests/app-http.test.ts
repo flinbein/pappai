@@ -307,3 +307,39 @@ test('a socket that is bound but not yet listening is used once it listens', {sk
   assert.equal(r.status, 200);
   assert.equal(r.body, 'ok');
 });
+
+// Says its process id; GET /sleep goes to sleep, answers a second later and ends.
+const SLEEPER = String.raw`
+import json, os, socket, http.server, socketserver, time
+me = os.urandom(6).hex()
+ch = socket.socket(fileno=3)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/sleep':
+            ch.sendall(b'{"id": 1, "method": "handler.sleep", "params": {}}\n')
+            ch.recv(1000)
+            time.sleep(1)
+        self.send_response(200)
+        self.send_header('content-length', str(len(me)))
+        self.end_headers()
+        self.wfile.write(me.encode())
+        self.wfile.flush()
+        if self.path == '/sleep': os._exit(0)
+    def log_message(self, *a): pass
+class S(socketserver.UnixStreamServer):
+    def get_request(self): return super().get_request()[0], ('local', 0)
+S('/run/pappai/http.sock', H).serve_forever()
+`;
+
+test('requests that come after handler.sleep go to the next process', {skip: !linux}, async t => {
+  const w = await world(t);
+  const app = await w.app({handlers: {web: {run: {command: '/usr/bin/python3', args: ['-c', SLEEPER]}, persistent: true, http: true}}, features: {}},
+    {permissions: [{http: true}]});
+  const first = (await w.get(w.host(app), '/')).body;
+  const last = w.get(w.host(app), '/sleep');
+  await new Promise(r => setTimeout(r, 400));
+  const next = await w.get(w.host(app), '/');
+  assert.equal(next.status, 200);
+  assert.notEqual(next.body, first);
+  assert.equal((await last).body, first);
+});

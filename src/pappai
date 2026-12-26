@@ -21,6 +21,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE [--tag NAME=VALUE]...] COMMA
   pappai setup APP -- PROGRAM [ARG...]   (PROGRAM gets PAPPAI_SETUP; it uses pappai --as "$PAPPAI_SETUP" files|secret|submit)
   pappai submit MANIFEST_JSON|@FILE
   pappai return JSON | throw ERROR_JSON | fail REASON | update JSON   (inside a handler process)
+  pappai handler subscriptions get | add JSON | set JSON | delete ID...   (inside a handler process)
   pappai files ls|stat|read|write|mkdir|rm|mv|cp|access [OPTION...] [--] PATH...
   pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--forward-holder SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]
   pappai mcp [--tools NAME,...]   (an MCP server on stdin and stdout, acting as this socket's identity)"""
@@ -114,6 +115,15 @@ def build_request(args):
         if len(rest) != 1:
             usage('update requires JSON')
         return 'update', parse_json(rest[0])
+    if op == 'handler':
+        action, args = (rest[1], rest[2:]) if rest[:1] == ['subscriptions'] and len(rest) > 1 else (None, [])
+        if action == 'get' and not args:
+            return 'handler.subscriptions.get', {}
+        if action in ('add', 'set') and len(args) == 1:
+            return f'handler.subscriptions.{action}', {'subscriptions': parse_json(args[0])}
+        if action == 'delete' and args:
+            return 'handler.subscriptions.delete', {'ids': args}
+        usage('handler subscriptions get | add JSON | set JSON | delete ID...')
     if op == 'publish':
         to = None
         if '--to' in rest:

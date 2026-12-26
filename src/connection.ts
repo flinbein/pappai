@@ -12,7 +12,7 @@ export type ProcessHandle = {onExit(fn: () => void): void; tmp?: string};   // t
 // account: the signed-in account of a web connection (absent on sockets).
 export type Identity = {nodeId: string; owner: boolean; lease?: LeaseIdentity; process?: ProcessHandle; account?: string; session?: string};
 // Operations of an app on itself; never through a lease.
-const SELF_OPS = new Set(['fail', 'update', 'secret.set', 'secret.list']);
+const SELF_OPS = new Set(['fail', 'update', 'secret.set', 'secret.list', 'handler.sleep', ...['add', 'set', 'delete', 'get'].map(n => `handler.subscriptions.${n}`)]);
 export type { Context };
 export type Op = (params: unknown, conn: Connection) => unknown | Promise<unknown>;
 

@@ -61,6 +61,36 @@ A persistent process reads `{id, method, params: {input, call}}` lines on descri
 
 Every handler process can use `/run/pappai/rpc.sock` as the APP. From there it may run `pappai update JSON` (change handlers and features until the APP restarts), `pappai fail REASON` (move the APP to `error`) and `pappai secret set KEY [VALUE|-] [--delete]` or `pappai secret list`. `$.secrets.set` answers `restartRequired: true` when a running persistent process substituted that secret at its start.
 
+## Subscriptions a handler makes for itself
+
+A handler process can subscribe its own handler while the APP runs, without naming it and without a permit for the operation (receiving an event still needs `events` on its source):
+
+| Operation | Meaning |
+| --- | --- |
+| `handler.subscriptions.add`, `set` | `{subscriptions: [{id, node?, events?}]}`: add some, or replace all |
+| `handler.subscriptions.delete` | `{ids: [...]}` |
+| `handler.subscriptions.get` | `{subscriptions}` |
+
+They work on descriptor 3 and on `/run/pappai/rpc.sock`; in a script use `pappai handler subscriptions get | add JSON | set JSON | delete ID...`. A matching event wakes a persistent handler whose process has ended, and starts a process of a per-call handler.
+
+They last until the APP stops or restarts (a restart of the controller included), not until the process ends. pappai does not store them: keep your list yourself and add it again when the process starts, with `autorun: true` so that it does start. The subscriptions of the manifest are separate: these operations neither show nor change them, and an ID used there is refused. `subscriptions.*` without the prefix belongs to one connection and ends with it.
+
+## Sleep until the next event
+
+A persistent handler that has nothing to do may end; the next event or call starts it again. An event sent just before the exit would be lost, so announce the exit first with `handler.sleep({restart?, timeoutMs?})` on descriptor 3:
+
+```js
+await rpc('handler.sleep');   // events and calls that come from now on wait for the next process
+await finishTasks();          // call, publish and answers to accepted calls still work
+process.exit(0);
+```
+
+- Everything sent earlier arrives before the answer to `handler.sleep`: handle it before the exit. Nothing new comes after the answer, except `$.cancel` and answers to your own operations.
+- The next process starts after the exit, when something waits for it. `restart: true` starts it in any case.
+- A process that does not end within `timeoutMs` (default 60000, `null` for no limit) is stopped.
+- A waiting call keeps its own time limit. Up to 1000 events wait; later ones are dropped and the controller logs it.
+- A sleep cannot be undone, and the connection's own `subscriptions.*` end with it. A call to a method of the same handler waits for the next process, so do not wait for its answer before the exit.
+
 ## Substitutions
 
 Substitutions work only in `run`. A string is a template: `"--name={{input.name}}"`; a template takes strings and numbers only, and any other value fails the launch with `reason: "substitution"`. `{"$": "input.list", "spread": true}` passes a list as separate arguments, `join` joins it, `json` serializes a value and `default` covers a missing one, a secret that is not set included. `{"$lit": …}` is taken literally (with `replace: {NAME: substitution}` it fills only the `{{NAME}}` placeholders of its text), `{"$json": …}` builds a JSON value, and `{"$opt": [...]}` is a group of arguments that disappears when a value is missing (a value of the wrong type still fails the launch). Namespaces: `input`, `call`, `event`, `app` (`id`, `name`), `manifest` (the effective manifest, including `update` layers) and `secret`. Secrets cannot appear in `args`; pass them through `env`, `stdin` or `tempFiles`.

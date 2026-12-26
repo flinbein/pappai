@@ -32,6 +32,7 @@ A result is one JSON line on stdout with exit status 0. An error is the error ob
 | `setup APP -- PROGRAM [ARG...]`, `submit MANIFEST_JSON` | [Setup sessions](app-setup.md#setup-sessions) |
 | `secret list`, `secret set KEY [VALUE\|-] [--delete]` | Secrets of the APP, inside its handler or a setup session; `-` reads the value from stdin |
 | `return JSON`, `throw ERROR_JSON`, `fail REASON`, `update JSON` | Inside a handler process ([applications](apps.md#handlers)) |
+| `handler subscriptions get`, `add JSON`, `set JSON`, `delete ID...` | Inside a handler process: [events that wake the handler](apps.md#subscriptions-a-handler-makes-for-itself) |
 
 ### call
 

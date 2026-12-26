@@ -35,7 +35,7 @@ These are methods of the connection itself, not of a node:
 | `files.*`, `files.batch.*` | [File operations](files.md#file-operations) and [batches](files.md#batches) |
 | `account.*` | [Your own account](accounts.md#your-own-account), on web connections only |
 
-A handler's own socket and channel add `return`, `throw` (per-call processes), `fail`, `update` and `secret.set`, `secret.list`; a setup lease adds `submit` ([applications](apps.md)).
+A handler's own socket and channel add `return`, `throw` (per-call processes), `fail`, `update`, `handler.subscriptions.*`, `secret.set` and `secret.list`; the channel of a persistent handler also has `handler.sleep`; a setup lease adds `submit` ([applications](apps.md)).
 
 An event arrives as the notification `{"method": "$.event", "params": {name, from, data, subscriptionIds}}`. Events are delivered at most once, in order per source, and one event matching several subscriptions arrives once with all their IDs. System events of leases (`pappai.lease.*`) reach holders without a subscription.
 
