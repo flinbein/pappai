@@ -4,7 +4,7 @@ The controller runs in one container. It reads one configuration file, stores it
 
 ## The image
 
-`Dockerfile` builds the controller on `node:24-alpine` with `bubblewrap`, `python3` (the `pappai` CLI, the file and PTY helpers) and `tini`, which runs as PID 1 and reaps orphaned sandbox processes. The controller starts as `node --enable-experimental-regexp-engine-on-excessive-backtracks src/server.ts`; the flag keeps a hostile regular expression in a permission schema from hanging it. It listens on port 8080 and on the administrator socket `/run/pappai-admin/rpc.sock`.
+`Dockerfile` builds the controller on `node:26-alpine` with `bubblewrap`, `python3` (the `pappai` CLI, the file and PTY helpers) and `tini`, which runs as PID 1 and reaps orphaned sandbox processes. The controller starts as `node --enable-experimental-regexp-engine-on-excessive-backtracks src/server.ts`; the flag keeps a hostile regular expression in a permission schema from hanging it. It listens on port 8080 and on the administrator socket `/run/pappai-admin/rpc.sock`.
 
 ## Docker requirements
 
@@ -134,7 +134,7 @@ The controller runs in one container. It reads one configuration file, stores it
 
 ## The image
 
-`Dockerfile` builds the controller on `node:24-alpine` with `bubblewrap`, `python3` (the `pappai` CLI, the file and PTY helpers) and `tini`, which runs as PID 1 and reaps orphaned sandbox processes. The controller starts as `node --enable-experimental-regexp-engine-on-excessive-backtracks src/server.ts`; the flag keeps a hostile regular expression in a permission schema from hanging it. It listens on port 8080 and on the administrator socket `/run/pappai-admin/rpc.sock`.
+`Dockerfile` builds the controller on `node:26-alpine` with `bubblewrap`, `python3` (the `pappai` CLI, the file and PTY helpers) and `tini`, which runs as PID 1 and reaps orphaned sandbox processes. The controller starts as `node --enable-experimental-regexp-engine-on-excessive-backtracks src/server.ts`; the flag keeps a hostile regular expression in a permission schema from hanging it. It listens on port 8080 and on the administrator socket `/run/pappai-admin/rpc.sock`.
 
 ## Docker requirements
 

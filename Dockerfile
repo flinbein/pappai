@@ -1,4 +1,4 @@
-FROM node:24-alpine
+FROM node:26-alpine
 WORKDIR /opt/pappai
 RUN apk add --no-cache bubblewrap git jq nano python3 tini viu \
     && ln -s xterm-256color /etc/terminfo/x/xterm-sixel
