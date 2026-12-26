@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { McpSession } from '../src/mcp.ts';
 import { appWorld, method, sh } from './apps-helpers.ts';
@@ -127,4 +129,31 @@ test('stdout and stderr decode apart without splitting characters; a finished st
   const again = await s.tool('pappai_stream_read', {streamId});
   assert.equal(again.isError, true);
   assert.equal(again.value.code, 'pappai.not_found');
+});
+
+test('pappai_call lends paths and a lease object for one call', {skip: !linux}, async t => {
+  const w = world(); t.after(() => w.stopAll());
+  const base = `/workspace/mcp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  mkdirSync(base, {recursive: true});
+  writeFileSync(join(base, 'f'), 'DATA');
+  const env = {LEASE: '{{call.lent}}', P: '{{input.path}}'};
+  const app = await w.app({handlers: {read: sh('pappai --as "$LEASE" files read "$P"', {stdout: 'text', env}), add: sh('printf + | pappai --as "$LEASE" files write --append "$P"', {env})},
+    features: {'x.read': method('read', {lease: 'The file to read.'}), 'x.add': method('add', {lease: true}), 'x.plain': method('read')}});
+  const user = w.ctx.tree.create('~', 'user', {name: 'u', permissions: [{node: app, methods: true}],
+    files: {open: [], keys: {d: {origin: '~', key: 'workspace', path: base.slice('/workspace'.length), access: 'RW'}}}}).id;
+  const s = w.open({nodeId: user, owner: false});
+  const props = (await s.rpc('tools/list')).result.tools.find((x: any) => x.name === 'pappai_call').inputSchema.properties;
+  assert.ok(props.read && props.write && props.lease);
+  const call = (method: string, path: string, extra: object) => s.tool('pappai_call', {node: app, method, input: {path}, ...extra});
+  const f = `${base}/f`;
+  assert.deepEqual(await call('x.read', f, {read: [f]}), {isError: false, value: 'DATA'});
+  assert.equal((await call('x.add', f, {write: [f]})).isError, false);
+  assert.equal((await call('x.read', f, {lease: {files: {open: [], keys: {k: {path: f, access: 'R'}}}}})).value, 'DATA+');
+  mkdirSync(join(w.dir, 't', user), {recursive: true});
+  writeFileSync(join(w.dir, 't', user, 'x'), 'TMP');
+  assert.equal((await call('x.read', '/tmp/x', {read: ['/tmp/x'], lease: {files: {open: []}}})).value, 'TMP');
+  assert.equal((await call('x.plain', f, {read: [f]})).value.message, 'The method does not accept a lease');
+  assert.deepEqual((({code, message}) => [code, message])((await call('x.read', '/etc/passwd', {read: ['/etc/passwd']})).value), ['pappai.permission_denied', 'No access to /etc/passwd']);
+  assert.equal((await call('x.read', f, {read: 'f'})).value.code, 'pappai.invalid_input');
+  assert.equal((await call('x.read', f, {read: [f], lease: 'ID'})).value.code, 'pappai.invalid_input');
 });

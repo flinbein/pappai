@@ -305,6 +305,10 @@ def lend_for_call(conn, reader, flags):
         return lease
     lease = dict(lease or {})
     files = lease.setdefault('files', {'open': []})
+    if files is True:
+        return lease
+    if not isinstance(files, dict):
+        usage('--lease: files is true or an object')
     keys = files.setdefault('keys', {})
     for i, (path, access) in enumerate(lends):
         name = f'cli{i}'
