@@ -21,7 +21,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE [--tag NAME=VALUE]...] COMMA
   pappai submit MANIFEST_JSON|@FILE
   pappai return JSON | throw ERROR_JSON | fail REASON | update JSON   (inside a handler process)
   pappai files ls|stat|read|write|mkdir|rm|mv|cp|access [OPTION...] [--] PATH...
-  pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]
+  pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--forward-holder SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]
   pappai mcp [--tools NAME,...]   (an MCP server on stdin and stdout, acting as this socket's identity)"""
 
 SOCKETS = ('/run/pappai/rpc.sock', '/run/pappai-admin/rpc.sock')
@@ -224,12 +224,15 @@ def build_run(rest):
             if not sep or not name:
                 usage('--env takes NAME=VALUE')
             params['env'][name] = value
-        elif opt == '--forward' and rest:
+        elif opt in ('--forward', '--forward-holder') and rest:
             parts = rest.pop(0).split(':')
             if len(parts) not in (2, 3) or (len(parts) == 3 and parts[2] not in ('ro', 'rw')):
-                usage('--forward takes SRC:DST[:ro|rw]')
+                usage(f'{opt} takes SRC:DST[:ro|rw]')
             src = os.path.abspath(parts[0])
-            params['forward'].append({'src': src, 'dst': parts[1], 'mode': parts[2] if len(parts) == 3 else 'ro'})
+            entry = {'src': src, 'dst': parts[1], 'mode': parts[2] if len(parts) == 3 else 'ro'}
+            if opt == '--forward-holder':
+                entry['source'] = 'holder'
+            params['forward'].append(entry)
         else:
             usage(f'unknown run option: {opt}')
     if not rest:

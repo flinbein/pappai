@@ -127,6 +127,7 @@ export async function listenAdminSocket(path: string, ctx: Context): Promise<Ser
       resolve();
     });
   });
+  ctx.adminSocket = path;
   serveConnections(server, ctx, {nodeId: '~', owner: true});
   return server;
 }

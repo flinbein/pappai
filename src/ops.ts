@@ -270,8 +270,9 @@ const run: Op = async (params, conn) => {
   const requestId = conn.currentRequestId;
   if (!Array.isArray(streams) || !streams.every(c => typeof c === 'string' && STREAM_CHANNELS.has(c))) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and stderr');
   if (env !== undefined && (typeof env !== 'object' || env === null || Array.isArray(env))) throw new PappaiError('pappai.invalid_input', 'env must be an object');
-  if (forward !== undefined && (!Array.isArray(forward) || !forward.every(f => f && typeof f.src === 'string' && typeof f.dst === 'string' && (f.mode ?? 'ro') in {ro: 1, rw: 1})))
-    throw new PappaiError('pappai.invalid_input', 'forward lists {src, dst, mode}');
+  if (forward !== undefined && (!Array.isArray(forward) || !forward.every(f => f && typeof f.src === 'string' && typeof f.dst === 'string' && (f.mode ?? 'ro') in {ro: 1, rw: 1} && (f.source === undefined || f.source === 'holder'))))
+    throw new PappaiError('pappai.invalid_input', 'forward lists {src, dst, mode, source}; source is "holder" or absent');
+  const forwards = (forward as Forward[] | undefined)?.map(f => ({src: f.src, dst: f.dst, mode: f.mode ?? 'ro', ...(f.source ? {source: f.source} : {})}));
   const size = wanted === undefined ? undefined : terminalSize(wanted);
   if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');
   const abort = new AbortController();
@@ -288,12 +289,12 @@ const run: Op = async (params, conn) => {
     if (size) {
       const term = sockets.get('terminal')!;
       return await launch(conn.ctx, conn.identity, terminalArgv(argv as string[], size), {cwd: cwd as string | undefined, cwdFallback: true,
-        env: {TERM: 'xterm-256color', ...(env as Record<string, string> | undefined)}, rpc: rpc === true, signal: abort.signal,
+        env: {TERM: 'xterm-256color', ...(env as Record<string, string> | undefined)}, rpc: rpc === true, forward: forwards, signal: abort.signal,
         stdio: {stdin: term, stdout: term}, trustedForward: [PTY_FORWARD], channel: control.channel});
     }
     const result = await launch(conn.ctx, conn.identity, argv as string[], {
       cwd: cwd as string | undefined, cwdFallback: true, env: env as Record<string, string> | undefined, rpc: rpc === true,
-      forward: (forward as Forward[] | undefined)?.map(f => ({src: f.src, dst: f.dst, mode: f.mode ?? 'ro'})),
+      forward: forwards,
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout'), stderr: sockets.get('stderr')}, signal: abort.signal,
     });
     await Promise.all(['stdout', 'stderr'].map(c => sockets.get(c)).filter((s): s is Socket => !!s).map(s => new Promise(r => { s.end(); s.once('close', r); setTimeout(r, 2000); })));

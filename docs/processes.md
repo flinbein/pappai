@@ -18,20 +18,21 @@ The first launch creates a missing exclusion directory when the node may write i
 ## pappai run
 
 ```sh
-pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]
+pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--forward-holder SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]
 ```
 
 `run` starts a process with the open keys of the current identity and connects its stdin, stdout and stderr to the command. The exit status is the process's status, or 128 plus the signal number.
 
 - `--rpc` gives the process its own `/run/pappai/rpc.sock`, acting as the same identity without owner rights. Without it the process has no connection to pappai.
-- `--forward` makes a unix socket, file or directory from the caller's view available at `DST`. The caller needs read access to it, or write access for `rw`. A path under `/tmp` refers to the caller's private `/tmp` (a TEAM has none). The path cannot contain a symbolic link. A destination inside one of the process's keys that did not exist is created as a mount point and removed again, while empty, when the last process using it exits.
+- `--forward` makes a file or directory from the caller's view available at `DST`; forward a unix socket with the directory it is in. The caller needs read access to it, or write access for `rw`. A path under `/tmp` refers to the caller's private `/tmp` (a TEAM has none). The path cannot contain a symbolic link. A destination inside one of the process's keys that did not exist is created as a mount point and removed again, while empty, when the last process using it exits.
+- `--forward-holder`, with `--as LEASE`, takes `SRC` from the view of the lease's holder instead: its keys and its own `/tmp`. The process sees it although neither the lease nor the lessor has it. See [leases](leases.md#working-through-a-lease).
 - `--env` sets an environment variable. Names starting with `PAPPAI_` are reserved.
 
 Through a [lease](leases.md), `run` needs the lease's `exec`, and the process gets the lease's keys and `/tmp`.
 
 Closing the connection stops the process. Stopping a process, here and everywhere else in pappai, sends SIGINT to the program and its children, then kills the sandbox with SIGKILL if it is still running after 10 seconds. A process whose connection closed before it started is not started.
 
-Over the protocol, `run` takes `{argv, cwd?, env?, rpc?, forward?, streamKey, streams}`. Here `cwd` is the client's current directory: `pappai run` always sends it, and when the sandbox cannot see it the process starts in `$HOME` or `/tmp` instead of failing. For each channel listed in `streams` (`stdin`, `stdout`, `stderr`) the client opens another connection to the same socket and sends `{"stream": {"key": STREAM_KEY, "channel": NAME}}` as its first line, followed by raw bytes. A stream must come from a connection of the identity that made the request (through a lease, the lease or its holder) or from an owner connection. The process starts once all listed streams are connected, or the request fails with `pappai.timeout` after 10 seconds; when the request's connection closes first, the waiting streams are closed at once. The reply `{exitCode, signal, reason?}` arrives when the process exits.
+Over the protocol, `run` takes `{argv, cwd?, env?, rpc?, forward?, streamKey, streams}`, where `forward` lists `{src, dst, mode?, source?}` and `source: "holder"` stands for `--forward-holder`. Here `cwd` is the client's current directory: `pappai run` always sends it, and when the sandbox cannot see it the process starts in `$HOME` or `/tmp` instead of failing. For each channel listed in `streams` (`stdin`, `stdout`, `stderr`) the client opens another connection to the same socket and sends `{"stream": {"key": STREAM_KEY, "channel": NAME}}` as its first line, followed by raw bytes. A stream must come from a connection of the identity that made the request (through a lease, the lease or its holder) or from an owner connection. The process starts once all listed streams are connected, or the request fails with `pappai.timeout` after 10 seconds; when the request's connection closes first, the waiting streams are closed at once. The reply `{exitCode, signal, reason?}` arrives when the process exits.
 
 ## Resource limits
 

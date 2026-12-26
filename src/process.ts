@@ -9,7 +9,7 @@ import { authorize } from './authorize.ts';
 import type { Context, Identity, Op } from './connection.ts';
 import { computeEnv } from './env.ts';
 import { isAbsolutePath } from './files-format.ts';
-import { modeAt, normalizeGrants, cap } from './grants.ts';
+import { covers, modeAt, normalizeGrants, cap } from './grants.ts';
 import { accessOf, computeKeys } from './keys.ts';
 import { mountPlan } from './mount-plan.ts';
 import { openProcessSocket } from './process-sockets.ts';
@@ -18,7 +18,8 @@ import { bwrapArgs, checkForwardSource, pinPath, prepareMounts, privateTmp, remo
 import type { Mount } from './mount-plan.ts';
 import type { TmpSource } from './leases.ts';
 
-export type Forward = {src: string; dst: string; mode: 'ro' | 'rw'};
+// source "holder": src is a path of the holder's view, given to a process of a lease by the holder's connection.
+export type Forward = {src: string; dst: string; mode: 'ro' | 'rw'; source?: 'holder'};
 export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: boolean; forward?: Forward[];
   stdio: {stdin?: Readable; stdout?: Writable; stderr?: Writable}; signal?: AbortSignal;
   network?: boolean;            // overrides the network permit (only to remove it)
@@ -58,6 +59,20 @@ function hostSource(ctx: Context, identity: Identity, f: Forward, keys: ReturnTy
   const mode = accessOf(keys.get(identity.nodeId)!, f.src).mode;
   if (mode === 'none' || (f.mode === 'rw' && mode !== 'RW')) throw denied(`No access to ${f.src}`);
   checkForwardSource(host);
+  return host;
+}
+
+// A forward from the holder: a path of the holder's own keys, or of the /tmp of the holder's process (or its shared
+// one). The owner as a holder names host paths. Directories with the controller's sockets are never forwarded: a socket
+// carries the identity of its node.
+function holderSource(ctx: Context, identity: Identity, f: Forward, keys: ReturnType<typeof computeKeys>): string {
+  const lease = identity.lease;
+  if (!lease?.entered) throw denied('Forwarding from the holder needs the holder\'s own connection to a lease');
+  const holder: Identity = {nodeId: lease.holder, owner: lease.holder === '~'};
+  const inTmp = f.src === '/tmp' || String(f.src).startsWith('/tmp/');
+  const host = hostSource(ctx, holder, f, keys, inTmp ? lease.entered.tmp : undefined);
+  if ([socketDir(ctx), ...(ctx.adminSocket ? [ctx.adminSocket] : [])].some(p => covers(p, host) || covers(host, p))) throw denied('pappai sockets cannot be forwarded');
+  if (holder.owner) checkForwardSource(host);
   return host;
 }
 
@@ -183,7 +198,8 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   const lessorTmp = lease?.tmp ? hostTmp('/tmp').dir : undefined;
   // A TEAM has no /tmp of its own (spec 12): its processes get an empty one that goes away with them.
   const team = snap.nodes.get(node)?.type === 'team';
-  const forward = (opts.forward ?? []).map(f => ({...f, src: hostSource(ctx, identity, f, all, lease ? lessorTmp ?? null : team ? null : undefined)}));
+  const forward = (opts.forward ?? []).map(f => ({...f, src: f.source === 'holder' ? holderSource(ctx, identity, f, all)
+    : hostSource(ctx, identity, f, all, lease ? lessorTmp ?? null : team ? null : undefined)}));
   const leaseForward: Forward[] = [];
   const masks: {path: string; file: boolean}[] = [];
   if (lease && !lease.tmp) {
@@ -255,7 +271,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   // A USER that stops (or whose account is deleted) stops the processes acting as it.
   const unregisterUsers = ctx.users.actors(identity).map(u => ctx.users.register(u, () => { closedEarly = true; stop?.(); }));
   try {
-    rpc = opts.rpc ? await openProcessSocket(ctx, {...identity, owner: false, process: handle}, socketDir(ctx), opts.callOps) : undefined;
+    rpc = opts.rpc ? await openProcessSocket(ctx, {...identity, owner: false, process: handle, ...(identity.lease ? {lease: {...identity.lease, entered: undefined}} : {})}, socketDir(ctx), opts.callOps) : undefined;
     if (ctx.cgroups) {
       for (let i = 1; i <= chain.length; i++) {
         const own = chain[i - 1] === '~' ? {} : ctx.tree.limits(chain[i - 1]).limits;
