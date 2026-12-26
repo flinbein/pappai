@@ -819,6 +819,13 @@ async function leaseScenario() {
   await seen(heading(page).filter({hasText: 'Alice for Bob'}));
   S.lease = nodeId(page);
 
+  // Its files: everything Alice opened and her /tmp.
+  await go(page, `/nodes/${S.lease}/files`);
+  await editor(page).getByRole('tab', {name: 'Access'}).click();
+  await editor(page).getByRole('cell', {name: '/tmp', exact: true}).click();
+  await seen(editor(page).getByText("/tmp: RW, the lessor's /tmp"));
+  await seen(editor(page).getByRole('cell', {name: '/workspace', exact: true}));
+
   // Bob sees it under his USER in the account menu and acts through it.
   await openMenu(B.page);
   const lease = option(B.page, 'Alice for Bob');

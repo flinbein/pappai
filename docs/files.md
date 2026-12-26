@@ -18,7 +18,7 @@ A node receives the keys its parent opened and the keys of the groups it belongs
 }
 ```
 
-Read and replace the setting with `$.files.get` and `$.files.set({files, baseVersion?})`. `$.files.state` shows what the node received, how each key was opened, the node's own keys, the resulting access by path and warnings. Each received and own key carries its `root`, the directory it starts from (`null` for an own key without a source), so a key derived from it can be built with a `path` relative to that root.
+Read and replace the setting with `$.files.get` and `$.files.set({files, baseVersion?})`. `$.files.state` shows what the node received, how each key was opened, the node's own keys, the resulting access by path and warnings. Each received and own key carries its `root`, the directory it starts from (`null` for an own key without a source), so a key derived from it can be built with a `path` relative to that root. On a [lease](leases.md) both work for the lessor and administrators: `$.files.get` gives `files: true` for a lease of everything, and the state also lists what is lent of the lessor's `/tmp`.
 
 ## Opening received keys
 

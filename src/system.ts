@@ -240,7 +240,9 @@ export const SYSTEM_METHODS: Record<string, Method> = {
       conn.ctx.bus.emit(node, '$.permissions.changed', {});
       return {version: v};
     })},
-  '$.files.get': {readOnly: true, types: [...FILE_NODES, 'lease'], schema: obj(), access: byParties('lessor'), handler: (conn, node) => conn.ctx.tree.files(node)},
+  '$.files.get': {readOnly: true, types: [...FILE_NODES, 'lease'], schema: obj(), access: byParties('lessor'),
+    // A lease of everything reads back as `true`: its open rule alone would withdraw the whole /tmp when set again.
+    handler: (conn, node) => ({...conn.ctx.tree.files(node), ...(kindOf(conn, node) === 'lease' && conn.ctx.leases.get(node)?.tmp ? {files: true} : {})})},
   '$.files.set': {readOnly: false, types: [...FILE_NODES, 'lease'], schema: obj({files: {}, baseVersion: version}, ['files']), access: byParties('lessor'),
     handler: (conn, node, {files, baseVersion}) => change(conn, [node], () => {
       const isLease = conn.ctx.tree.get(node)!.type === 'lease';
@@ -256,8 +258,12 @@ export const SYSTEM_METHODS: Record<string, Method> = {
       conn.ctx.bus.emit(node, '$.files.changed', {});
       return {version: v};
     })},
-  '$.files.state': {readOnly: true, types: FILE_NODES, schema: obj(),
-    handler: (conn, node) => { const snap = conn.ctx.tree.snapshot(); return filesState(snap, computeKeys(snap), node); }},
+  '$.files.state': {readOnly: true, types: [...FILE_NODES, 'lease'], schema: obj(), access: byParties('lessor'),
+    handler: (conn, node) => {
+      const snap = conn.ctx.tree.snapshot();
+      const lease = kindOf(conn, node) === 'lease' ? conn.ctx.leases.get(node) : undefined;
+      return filesState(snap, computeKeys(snap), node, lease && {whole: lease.tmp, source: path => conn.ctx.leases.tmpSource(lease, path)});
+    }},
   '$.lifecycle.get': {readOnly: true, types: ['app', 'lease', 'user'], schema: obj(), access: byParties('lessor', 'holder'),
     handler: (conn, node) => kindOf(conn, node) === 'lease' ? conn.ctx.leases.status(node) : kindOf(conn, node) === 'user' ? conn.ctx.users.status(node) : requireApps(conn).status(node)},
   '$.lifecycle.start': {readOnly: false, types: ['app', 'lease', 'user'], schema: obj(), access: byParties('lessor'),

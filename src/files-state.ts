@@ -12,7 +12,11 @@ export type FilesState = {
   warnings: {code: 'rule_unreceived' | 'source_missing' | 'wider_than_source' | 'exclude_overridden'; key?: string; rule?: number; path?: string}[];
 };
 
-export function filesState(snap: Snapshot, all: Map<string, NodeKeys>, node: string): FilesState {
+// What a lease lends of the lessor's /tmp, which no received key covers: all of it, or the paths its own keys name.
+// source gives the access and exclusions its giver leaves on such a path, undefined when it gives none.
+export type LeaseTmp = {whole: boolean; source: (path: string) => {mode: Mode; exclude: string[]} | undefined};
+
+export function filesState(snap: Snapshot, all: Map<string, NodeKeys>, node: string, tmp?: LeaseTmp): FilesState {
   const keys = all.get(node)!;
   const settings = snap.nodes.get(node)!.files;
   const warnings: FilesState['warnings'] = [];
@@ -21,9 +25,20 @@ export function filesState(snap: Snapshot, all: Map<string, NodeKeys>, node: str
     exclude: r.grants.some(g => g.exclude.length > 0), opened: keys.decisions[i]?.mode ?? null, rule: keys.decisions[i]?.rule ?? null,
   }));
   const isWorkspace = snap.nodes.get(node)!.type === 'workspace';
+  const lent: FilesState['tree'] = tmp?.whole ? [{path: '/tmp', mode: 'RW', source: null}] : [];
   const own: FilesState['own'] = Object.entries(keys.own).map(([name, k]) => {
     const def = settings.keys![name];
     const access = def.access;
+    if (tmp && def.origin === undefined && def.path.startsWith('/tmp/')) {
+      const given = tmp.source(def.path);
+      const error = !given ? 'source_missing' as const : rank[access] > rank[given.mode] ? 'wider_than_source' as const : undefined;
+      if (error) warnings.push({code: error, key: name});
+      if (!given) return {name, root: null, paths: [], mode: null, error};
+      const source = {origin: node, key: name};
+      if (!tmp.whole) lent.push({path: def.path, mode: error ? given.mode : access, source},
+        ...[...new Set([...def.exclude ?? [], ...given.exclude])].map(x => ({path: def.path + x, mode: 'none' as const, source: null})));
+      return {name, root: def.path, paths: [def.path], mode: access, ...(error ? {error} : {})};
+    }
     let error: FilesState['own'][number]['error'] = k.error;
     // An absolute key is capped by what the node received on its path: nothing there means no source at all.
     const absolute = def.origin === undefined && !isWorkspace;
@@ -53,9 +68,9 @@ export function filesState(snap: Snapshot, all: Map<string, NodeKeys>, node: str
       warnings.push({code: 'exclude_overridden', key: o.key, path: x});
     }
   }
-  const tree = [...points].sort().map(path => {
+  const tree = [...lent, ...[...points].map(path => {
     const a = accessOf(keys, path);
     return {path, mode: a.mode, source: a.sources[0] ?? null};
-  });
+  })].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   return {received, own, tree, warnings};
 }

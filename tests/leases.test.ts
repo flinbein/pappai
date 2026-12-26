@@ -32,7 +32,7 @@ test('leases are created on the lessor\'s + by the lessor or an administrator, w
   const L = w.open(w.lessor);
   const own = await w.newLease(L, {rpc: [{node: '.', methods: 'x.*'}], files: true});
   assert.ok(own.result?.id, JSON.stringify(own));
-  assert.deepEqual((await w.owner.call(own.result.id, '$.files.get')).result.files, {open: [{action: 'open'}]});
+  assert.equal((await w.owner.call(own.result.id, '$.files.get')).result.files, true);
   assert.equal((await w.newLease(L, {to: [w.stranger]})).error.code, 'pappai.permission_denied', 'no lend permit for the stranger');
   assert.equal((await w.newLease(w.open(w.stranger), {})).error.code, 'pappai.permission_denied', 'not the lessor, no right on +');
   const info = (await H.call(lease, '$.lease.get')).result;
