@@ -243,7 +243,8 @@ def build_run(rest):
 def pump(source, sink, close_sink=None, counter=None):
     try:
         while True:
-            # read1 returns what is available; read(n) would wait for n bytes or the end of input.
+            # stdin comes raw: its read(n) returns what is available, and a daemon thread blocked in it holds no lock that
+            # the interpreter needs at exit (with the buffered one Python aborts).
             data = source.read1(65536) if hasattr(source, 'read1') else source.read(65536) if hasattr(source, 'read') else source.recv(65536)
             if not data:
                 break
@@ -280,7 +281,7 @@ def run_process(path, identity, params):
         s.sendall((json.dumps({'stream': {'key': key, 'channel': name}}) + '\n').encode())
         channels[name] = s
     threads = [
-        threading.Thread(target=pump, args=(sys.stdin.buffer, channels['stdin'], lambda: channels['stdin'].shutdown(socket.SHUT_WR)), daemon=True),
+        threading.Thread(target=pump, args=(sys.stdin.buffer.raw, channels['stdin'], lambda: channels['stdin'].shutdown(socket.SHUT_WR)), daemon=True),
         threading.Thread(target=pump, args=(channels['stdout'], sys.stdout.buffer)),
         threading.Thread(target=pump, args=(channels['stderr'], sys.stderr.buffer)),
     ]
@@ -350,7 +351,7 @@ def call_with_terminal(conn, reader, path, params, flags):
         if saved:
             ttymod.setraw(sys.stdin.fileno())
             signal.signal(signal.SIGWINCH, resized)
-        threading.Thread(target=pump, args=(sys.stdin.buffer, s), daemon=True).start()
+        threading.Thread(target=pump, args=(sys.stdin.buffer.raw, s), daemon=True).start()
         out = threading.Thread(target=pump, args=(s, sys.stdout.buffer))
         out.start()
         reply = reader.wait(1)
@@ -411,7 +412,7 @@ def call_with_streams(path, identity, params, flags):
         s.connect(path)
         s.sendall((json.dumps({'stream': {'key': key, 'channel': name}}) + '\n').encode())
         if name == 'stdin':
-            threads.append(threading.Thread(target=pump, args=(sys.stdin.buffer, s, lambda s=s: s.shutdown(socket.SHUT_WR)), daemon=True))
+            threads.append(threading.Thread(target=pump, args=(sys.stdin.buffer.raw, s, lambda s=s: s.shutdown(socket.SHUT_WR)), daemon=True))
         else:
             threads.append(threading.Thread(target=pump, args=(s, sys.stdout.buffer, None, streamed)))
     for t in threads:
@@ -451,7 +452,7 @@ def mcp_bridge(path, identity, params):
     s.sendall((json.dumps({'mcp': header}) + '\n').encode())
     out = threading.Thread(target=pump, args=(s, sys.stdout.buffer))
     out.start()
-    pump(sys.stdin.buffer, s)
+    pump(sys.stdin.buffer.raw, s)
     try:
         s.shutdown(socket.SHUT_WR)
     except OSError:

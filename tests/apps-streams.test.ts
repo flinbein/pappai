@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -118,4 +118,17 @@ test('the version is checked against the manifest the call runs with, after the 
   s.destroy();
   assert.equal(r.error?.code, 'pappai.version_mismatch');
   assert.equal(r.error?.data?.version, '2');
+});
+
+test('a refused call ends pappai call cleanly while its stdin is still open', {skip: !linux}, async t => {
+  const {id, path} = await world(t);
+  for (const method of ['x.missing', 'x.live']) {
+    const c = spawn('python3', ['src/pappai', '--socket', path, 'call', id, method, '--stdin'], {stdio: ['pipe', 'pipe', 'pipe']});
+    let stderr = '';
+    c.stderr.on('data', d => { stderr += d; });
+    const [code, signal] = await new Promise<[number | null, string | null]>(r => c.on('close', (...a) => r(a)));
+    assert.equal(signal, null, stderr);
+    assert.doesNotMatch(stderr, /Fatal Python error/);
+    if (method === 'x.missing') { assert.equal(code, 1); assert.equal(JSON.parse(stderr).code, 'pappai.not_found'); }
+  }
 });
