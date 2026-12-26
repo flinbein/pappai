@@ -41,6 +41,7 @@ const MANIFESTS = [
     tempFiles: {'/tmp/cfg.json': {content: {$json: {a: 1}}}}}, persistent: false, concurrency: 2, queue: 4, timeoutMs: 5000, onFailure: 'error', inheritEnv: ['PATH']}},
    features: {run: {type: 'method', handler: 'main', description: 'Run.', version: '1', readOnly: true, timeoutMs: null,
      schema: {input: {type: 'object'}, result: {type: 'object'}}}, done: {type: 'event', description: 'Done.', doc: 'When it is done.', schema: {data: {type: 'object'}}},
+     runs: {type: 'method', handler: 'main', description: 'Any lease.', lease: true}, send: {type: 'method', handler: 'main', description: 'Send.', lease: 'The file to send.'},
      run2: {type: 'document', description: 'About running.', doc: '# Run', version: '2'}}},
   {handlers: {web: {run: {command: '/usr/bin/node', stdin: '{{input}}'}, persistent: true, autorun: true, http: true, inheritEnv: false,
     subscriptions: {s1: {node: '~/**', events: 'deploy.*'}}}},

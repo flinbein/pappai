@@ -50,6 +50,7 @@ const featureSchema = {
   properties: {
     type: {enum: ['method', 'event', 'document']}, handler: {type: 'string'}, description: {type: 'string'}, doc: {type: 'string', description: 'Markdown shown by help with doc: true'},
     version: {type: 'string'}, readOnly: bool,
+    lease: {anyOf: [{const: true}, {type: 'string', minLength: 1}], description: 'The method accepts a lease for one call; a text says what to pass'},
     schema: {type: 'object', properties: {input: {}, result: {}, data: {}}, additionalProperties: false},
     streams: {type: 'object', properties: {stdin: {enum: ['optional', 'required']}, stdout: {enum: ['optional', 'required']},
       terminal: {enum: ['optional', 'required']}}, additionalProperties: false},

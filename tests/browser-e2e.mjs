@@ -705,11 +705,14 @@ async function appScenario() {
   const manifest = {
     handlers: {
       greet: {run: {command: '/bin/sh', args: ['-c', 'printf "Hello, %s" "$1"', 'sh', '{{input.name}}'], stdout: 'text'}},
+      read: {run: {command: '/bin/sh', args: ['-c', 'pappai --as "$1" files read "$2"', 'sh', '{{call.lent}}', '{{input.path}}'], stdout: 'text'}},
       web: {run: {command: '/usr/bin/python3', args: ['-c', HTTP_SERVER]}, persistent: true, autorun: true, http: true},
     },
     features: {
       'hello.greet': {type: 'method', handler: 'greet', description: 'Greet someone.',
         schema: {input: {type: 'object', required: ['name'], properties: {name: {type: 'string', default: 'e2e'}}}}},
+      'hello.read': {type: 'method', handler: 'read', lease: 'Read access to the file.', description: 'Read a file.',
+        schema: {input: {type: 'object', required: ['path'], properties: {path: {type: 'string'}}}}},
     },
   };
   await ed.getByRole('group', {name: 'Manifest editing mode'}).getByRole('button', {name: 'JSON'}).click();
@@ -730,6 +733,17 @@ async function appScenario() {
   await name.fill('Ann');
   await form.getByRole('button', {name: 'Call method'}).click();
   await seen(page.locator('#method-result', {hasText: '"Hello, Ann"'}));
+  assert(await form.locator('.file-access').count() === 0, 'a method that takes no lease offers no File access');
+
+  // A method that takes one says what it expects; the path given to it is lent for the call.
+  sh('printf "lent text" > /workspace/e2e-lend.txt');
+  await go(page, `/nodes/${S.app}/features/hello.read`);
+  await form.getByLabel('path', {exact: true}).fill('/workspace/e2e-lend.txt');
+  await form.locator('.file-access summary').click();
+  await seen(form.getByText('Read access to the file.', {exact: true}));
+  await form.locator('.file-access-suggestions').getByRole('button', {name: 'read', exact: true}).click();
+  await form.getByRole('button', {name: 'Call method'}).click();
+  await seen(page.locator('#method-result', {hasText: '"lent text"'}));
 
   // HTTP: the http permit publishes it on its own host.
   await go(page, `/nodes/${S.app}/app`);
@@ -1197,6 +1211,9 @@ async function connectScenario() {
   const lease = discover().find(n => n.type === 'lease' && n.parentId === S.alice && n.name === 'E2E Client');
   assert(lease, 'the Connect lease is under Alice');
   await go(page, '/');
+  const branch = treeRow(page, S.alice).locator('.disclosure');
+  await seen(branch);
+  if ((await branch.getAttribute('aria-expanded')) !== 'true') await branch.click();
   await seen(treeRow(page, lease.id));
   await treeRow(page, lease.id).locator('.tree-node').click();
   await seen(heading(page).filter({hasText: 'E2E Client'}));
