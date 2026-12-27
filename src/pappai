@@ -387,10 +387,18 @@ def on_terminal(conn, reader, path, method, params):
             ttymod.setraw(sys.stdin.fileno())
             signal.signal(signal.SIGWINCH, resized)
         threading.Thread(target=pump, args=(sys.stdin.buffer.raw, s), daemon=True).start()
-        out = threading.Thread(target=pump, args=(s, sys.stdout.buffer))
+        out = threading.Thread(target=pump, args=(s, sys.stdout.buffer), daemon=True)
         out.start()
-        reply = reader.wait(1)
-        out.join(timeout=5)
+        try:
+            reply = reader.wait(1)
+            out.join(timeout=5)
+        except KeyboardInterrupt:
+            # The keyboard is raw, so this comes from a process that stops the command. pappai stops the program when the
+            # connection closes, and closes the terminal.
+            conn.close()
+            out.join(timeout=5)
+            sys.stdout.flush()
+            sys.exit(130)
     finally:
         if saved:
             termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, saved)

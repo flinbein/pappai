@@ -40,8 +40,15 @@ while True:
     seen += data
     if b'size ' in seen and not resized: resized = True; size(fd, 40, 120, 1080, 800)
 sys.stdout.write(seen.decode())`;
-const outer = (args: string[]) => new Promise<string>(resolve => {
-  const p = spawn('python3', ['-c', OUTER, 'python3', 'src/pappai', ...args], {stdio: ['ignore', 'pipe', 'inherit']});
+// Runs a command and interrupts it after a second.
+const INTERRUPT = `import signal, subprocess, sys, time
+p = subprocess.Popen(sys.argv[1:])
+time.sleep(1); p.send_signal(signal.SIGINT)
+try: code = p.wait(14)
+except subprocess.TimeoutExpired: p.kill(); code = 99
+sys.exit(code)`;
+const outer = (args: string[], before: string[] = []) => new Promise<string>(resolve => {
+  const p = spawn('python3', ['-c', OUTER, ...before, 'python3', 'src/pappai', ...args], {stdio: ['ignore', 'pipe', 'inherit']});
   let out = '';
   p.stdout.on('data', d => { out += d; });
   p.on('close', () => resolve(out.replaceAll('\r', '')));
@@ -91,4 +98,8 @@ test('call --tty and run --tty pass on the terminal that they run in', {skip: !l
   assert.match(run, /left 0 restored/);
   assert.match(code, /term xterm-256color\nleft 7 restored/);
   assert.match(await outer([...socket, '--as', holder, 'run', '--tty', 'no-such-program']), /cannot run no-such-program[^]*left 127 restored/);
+  // Stopped from outside: it ends at once and leaves the terminal as it was.
+  const stopped = await outer([...socket, '--as', lease, 'run', '--tty', 'sh', '-c', 'echo up; sleep 30'], ['python3', '-c', INTERRUPT]);
+  assert.match(stopped, /up\nleft 130 restored/);
+  assert.doesNotMatch(stopped, /Traceback/);
 });
