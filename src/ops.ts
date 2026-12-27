@@ -16,7 +16,8 @@ import { matchesName, validPattern, type Action, type NameSelector } from './rul
 import { FILE_OPS, fileOperation } from './files-api.ts';
 import { attachBatch, cancelBatch, planBatch, startBatch } from './files-batch.ts';
 import { launch, type Forward } from './process.ts';
-import { callSystem, isReadOnly, systemCatalog, versionMismatch, type CatalogEntry } from './system.ts';
+import { decideNeed, lend as lendNeeds, mayCheck, restrictions } from './access.ts';
+import { callSystem, isReadOnly, mayCall, requireCall, systemCatalog, versionMismatch, type CatalogEntry } from './system.ts';
 import { ACCOUNT_OPS } from './account-ops.ts';
 import { contractOf, validateManifest } from './manifest.ts';
 import { listSecrets, setSecret } from './secrets.ts';
@@ -138,9 +139,7 @@ const checkPermissions: Op = (params, conn) => {
   if (as !== undefined && as !== subject) {
     const denied = new PappaiError('pappai.permission_denied', 'Not allowed to check permissions of this node');
     if (typeof as !== 'string' || !snap.nodes.has(as)) throw denied;
-    const node = snap.nodes.get(as)!;
-    const ownLease = node.type === 'lease' && node.parentId === subject;
-    if (!owner && !ownLease && authorize(snap, subject, {type: 'checkPermissions', node: as}, {isReadOnly}) !== 'allowed') throw denied;
+    if (!mayCheck(snap, {id: subject, owner}, as, isReadOnly)) throw denied;
     subject = as;
     owner = false;
   }
@@ -151,7 +150,8 @@ const checkPermissions: Op = (params, conn) => {
   } else if (a.type === 'membership' && !owner) {
     // As for active memberships: every level of the structural path must accept the group.
     decision = acceptsMembership(snap, subject, (a as any).node, isReadOnly) ? 'allowed' : 'denied';
-  } else decision = authorize(snap, subject, a, {owner, withoutData: mode === 'withoutData', isReadOnly});
+  } else if (a.type === 'call') decision = mayCall(conn.ctx, snap, {id: subject, owner}, a, mode === 'withoutData').decision;
+  else decision = authorize(snap, subject, a, {owner, withoutData: mode === 'withoutData', isReadOnly});
   return mode === 'exact' ? {allowed: decision === 'allowed'} : {decision};
 };
 
@@ -177,18 +177,27 @@ const as: Op = (params, conn) => {
   return me({}, conn);
 };
 
+const CALL_PARAMS = new Set(['node', 'method', 'input', 'version', 'streamKey', 'streams', 'terminal', 'lease', 'timeoutMs', 'restrictPermissions']);
+const MAX_RESTRICTIONS = 16;
 const call: Op = async (params, conn) => {
-  const {node, method, input, streamKey, streams = [], lease: lend, terminal: wanted, version} = object(params);
+  const p = object(params);
+  for (const k of Object.keys(p)) if (!CALL_PARAMS.has(k)) throw new PappaiError('pappai.invalid_input', `Unknown call parameter: ${k}`, {path: `/${k}`});
+  const {node, method, input, streamKey, streams = [], lease: lend, terminal: wanted, version, timeoutMs, restrictPermissions: restrict = []} = p;
   if (typeof node !== 'string' || typeof method !== 'string') throw new PappaiError('pappai.invalid_input', 'call requires string node and method');
   if (version !== undefined && typeof version !== 'string') throw new PappaiError('pappai.invalid_input', 'version is a string', {path: '/version'});
+  if (timeoutMs !== undefined && !(Number.isInteger(timeoutMs) && (timeoutMs as number) > 0 && (timeoutMs as number) < 2 ** 31)) throw new PappaiError('pappai.invalid_input', 'timeoutMs is a positive integer', {path: '/timeoutMs'});
+  if (!Array.isArray(restrict) || restrict.length > MAX_RESTRICTIONS || !restrict.every(r => typeof r === 'string'))
+    throw new PappaiError('pappai.invalid_input', `restrictPermissions lists at most ${MAX_RESTRICTIONS} node IDs`, {path: '/restrictPermissions'});
+  if (restrict.length && lend !== undefined) throw new PappaiError('pappai.invalid_input', 'restrictPermissions cannot be combined with lease', {path: '/restrictPermissions'});
+  const restrictedBy = !restrict.length ? [] : restrictions(conn.ctx, conn.ctx.tree.snapshot(), {id: conn.identity.nodeId, owner: conn.identity.owner}, restrict as string[], isReadOnly);
   if (method.startsWith('$.')) {
     if (lend !== undefined) throw leaseNotAccepted();
-    return callSystem(conn, node, method, input ?? {}, version);
+    // System methods answer at once, so timeoutMs has nothing to shorten.
+    return callSystem(conn, node, method, input ?? {}, version, restrictedBy);
   }
   const data = input ?? {};
   // Permissions first, so that a caller without them learns nothing about the node (whether it exists, its type).
-  if (authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method, data}, {owner: conn.identity.owner, isReadOnly}) !== 'allowed')
-    throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
+  requireCall(conn, {type: 'call', node, method, data}, restrictedBy);
   const target = conn.ctx.tree.get(node);
   if (!target || target.type !== 'app' || !conn.ctx.apps) throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
   // An early answer before waiting for streams; apps.call checks again against the manifest the call runs with.
@@ -212,12 +221,17 @@ const call: Op = async (params, conn) => {
     const withRpc = (spec.rpc !== undefined && !(Array.isArray(spec.rpc) && spec.rpc.length === 0)) || (spec.exec !== undefined && spec.exec !== false && spec.exec !== null);
     // Through a lease: files within that lease, and nothing else.
     if (parent && withRpc) throw new PappaiError('pappai.permission_denied', 'A connection through a lease lends only files');
-    lent = conn.ctx.leases.create(conn, lessor, {name: `call ${method}`, to: [node], ...spec}, {ephemeral: true, noPermit: !withRpc, parentLease: parent?.id}).id;
+    const lease = {name: `call ${method}`, to: [node], ...spec};
+    if (withRpc) for (const need of lendNeeds(lessor, [node], lease))
+      if (decideNeed(conn.ctx.tree.snapshot(), {id: lessor, owner: false}, need, isReadOnly) !== 'allowed') throw new PappaiError('pappai.permission_denied', need.message);
+    lent = conn.ctx.leases.create(conn, lessor, lease, {ephemeral: true, parentLease: parent?.id}).id;
   }
   const requestId = conn.currentRequestId;
   const abort = new AbortController();
   conn.onCancel(requestId, () => abort.abort(new PappaiError('pappai.cancelled', 'The call was cancelled')));
   const released = conn.onClose(() => abort.abort(new PappaiError('pappai.cancelled', 'The connection closed')));
+  // The caller's own limit. The method's one runs beside it, so this can only make the call shorter.
+  const timer = timeoutMs === undefined ? undefined : setTimeout(() => abort.abort(new PappaiError('pappai.timeout', 'The call took longer than the caller\'s timeoutMs')), timeoutMs as number);
   // Revoking a lease given to the call cancels it; revoking or narrowing the lease the request goes through (or the
   // lease given to it) closes its streams.
   const unregister: (() => void)[] = [];
@@ -234,7 +248,7 @@ const call: Op = async (params, conn) => {
   try {
     const lease = conn.identity.lease;
     const result = await conn.ctx.apps.call(node, method, data, {
-      ...(size ? {terminal: {stream: sockets.get('terminal')!, size: control.size ?? size, control}} : {}), from: lease ? lease.lessor : conn.identity.nodeId, version, lease: lease?.id ?? null, holder: lease?.holder ?? null, lent, tag: lease?.tag ?? null, signal: abort.signal,
+      ...(size ? {terminal: {stream: sockets.get('terminal')!, size: control.size ?? size, control}} : {}), from: lease ? lease.lessor : conn.identity.nodeId, version, lease: lease?.id ?? null, holder: lease?.holder ?? null, lent, tag: lease?.tag ?? null, restrictedBy, signal: abort.signal,
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout')}});
     const out = sockets.get('stdout');
     if (out) await new Promise(r => { out.end(); out.once('close', r); setTimeout(r, 2000); });
@@ -243,6 +257,7 @@ const call: Op = async (params, conn) => {
     for (const s of sockets.values()) s.destroy();
   }
   } finally {
+    clearTimeout(timer);
     released();
     resizers(conn).delete(requestId);
     for (const u of unregister) u();

@@ -52,7 +52,7 @@ Configuring a running APP restarts it with the new manifest. `$.app.configure` a
 
 ## Setup sessions
 
-A configurator program can do steps 2 and 3 on behalf of whoever runs it, without the right to change the APP's rights. `pappai setup APP -- PROGRAM [ARG...]` opens a setup session (`$.app.setup`, which needs the right to call `$.app.configure`) and runs PROGRAM with `PAPPAI_SETUP` set to the ID of a setup [lease](leases.md). Through it the configurator reaches the APP's files and `/tmp`, writes secrets and submits the manifest:
+A configurator program can do steps 2 and 3 on behalf of whoever runs it, without the right to change the APP's rights. `pappai setup APP -- PROGRAM [ARG...]` opens a setup session (`$.app.setup`; the right to call it is as good as the right to configure the APP) and runs PROGRAM with `PAPPAI_SETUP` set to the ID of a setup [lease](leases.md). Through it the configurator reaches the APP's files and `/tmp`, writes secrets and submits the manifest:
 
 ```sh
 echo '{"x": 1}' | pappai --as "$PAPPAI_SETUP" files write /workspace/apps/bot/config.json

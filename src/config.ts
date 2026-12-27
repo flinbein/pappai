@@ -81,6 +81,10 @@ export function loadConfig(path: string): {config: Config; warnings: string[]} {
   try { value = JSON.parse(text); } catch {
     throw new ConfigError(`The configuration file ${path} is not valid JSON`);
   }
+  // Configurations of earlier versions may still limit /tmp, which is an ordinary directory now.
+  const limits = (value as {limits?: {tmp?: unknown}} | null)?.limits;
+  const oldTmp = typeof limits === 'object' && limits !== null && 'tmp' in limits;
+  if (oldTmp) delete limits.tmp;
   if (!validate(value)) {
     const e = validate.errors![0];
     const where = e.keyword === 'additionalProperties' ? `${e.instancePath}/${(e.params as any).additionalProperty}` : e.instancePath || '/';
@@ -95,5 +99,6 @@ export function loadConfig(path: string): {config: Config; warnings: string[]} {
   if (value.apps && hostTemplateId(value.apps.host, url.host) !== null)
     throw new ConfigError(`Invalid configuration in ${path}: /apps/host matches the panel host ${url.host}`);
   const warnings = value.smtp ? [] : ['SMTP is not configured. Emailed sign-in links are unavailable, so nobody can create a passkey.'];
+  if (oldTmp) warnings.push('limits.tmp is ignored: /tmp is not limited any more. To bound it, put paths.tmp on a volume of its own.');
   return {config: value, warnings};
 }

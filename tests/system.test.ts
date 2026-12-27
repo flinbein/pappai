@@ -71,7 +71,7 @@ test('move rejects', async () => {
   await owner.call(b, '$.members.add', {node: l});
   await assert.rejects(owner.call(l + '/+', '$.new.move', {node: b}), code('pappai.invalid_input'));
   assert.equal((await owner.call(b, '$.node.get')).parentId, r);
-  await assert.rejects(owner.call(r, '$.node.move', {}), code('pappai.invalid_input'));
+  await assert.rejects(owner.call(r, '$.node.move', {}), code('pappai.not_found'));
   await owner.call('~/+', '$.new.move', {node: l});
   assert.equal((await owner.call(l, '$.node.get')).parentId, '~');
 });

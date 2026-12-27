@@ -82,8 +82,10 @@ export const TOOLS = [
     'schema: true adds input/result/data schemas, doc: true the markdown docs, description: false drops descriptions.',
     inputSchema: obj({node: str, features: {anyOf: [{type: 'boolean'}, str, {type: 'array', items: str}]}, schema: {type: 'boolean'}, doc: {type: 'boolean'}, description: {type: 'boolean'}}, ['node']), annotations: {readOnlyHint: true}},
   {name: 'pappai_call', description: 'Calls a method of a node and returns its result. version, when given, must match the version that help shows. ' +
-    'A method whose help shows lease accepts files for the time of the call: list absolute paths in read or write; lease gives the lease object {files?, rpc?, exec?} itself.',
-    inputSchema: obj({node: str, method: str, input: {}, version: str, read: {type: 'array', items: str}, write: {type: 'array', items: str}, lease: {type: 'object'}}, ['node', 'method'])},
+    'A method whose help shows lease accepts files for the time of the call: list absolute paths in read or write; lease gives the lease object {files?, rpc?, exec?} itself. timeoutMs shortens the time limit of the method; ' +
+    'restrictPermissions lists nodes that must be allowed to make this call too.',
+    inputSchema: obj({node: str, method: str, input: {}, version: str, read: {type: 'array', items: str}, write: {type: 'array', items: str}, lease: {type: 'object'},
+      timeoutMs: {type: 'integer', minimum: 1}, restrictPermissions: {type: 'array', items: str}}, ['node', 'method'])},
   {name: 'pappai_stream_open', description: 'Calls a streaming method; read and write it with the pappai_stream_* tools.', inputSchema: obj({node: str, method: str, input: {}, terminal: size}, ['node', 'method'])},
   {name: 'pappai_exec', description: 'Runs a process (or a terminal) in this session\'s sandbox; returns a streamId.', inputSchema: obj({argv: {type: 'array', items: str}, cwd: str, env: {type: 'object'}, terminal: size}, ['argv']), annotations: {destructiveHint: true}},
   {name: 'pappai_subscribe', description: 'Subscribes to events; read them with pappai_stream_read.', inputSchema: obj({node: {}, events: {}}), annotations: {readOnlyHint: true}},
@@ -190,7 +192,8 @@ export class McpSession {
       case 'pappai_help': return this.request('help', {node: a.node, ...Object.fromEntries(['features', 'schema', 'doc', 'description'].filter(k => a[k] !== undefined).map(k => [k, a[k]]))});
       case 'pappai_call': {
         const lease = await leaseForPaths((m, p) => this.request(m, p), a.read, a.write, a.lease);
-        return this.request('call', {node: a.node, method: a.method, input: a.input ?? {}, ...(a.version !== undefined ? {version: a.version} : {}), ...(lease !== undefined ? {lease} : {})});
+        return this.request('call', {node: a.node, method: a.method, input: a.input ?? {}, ...(a.version !== undefined ? {version: a.version} : {}), ...(lease !== undefined ? {lease} : {}),
+          ...(a.timeoutMs !== undefined ? {timeoutMs: a.timeoutMs} : {}), ...(a.restrictPermissions !== undefined ? {restrictPermissions: a.restrictPermissions} : {})});
       }
       case 'pappai_stream_open':
         return {streamId: this.#withStreams('call', {node: a.node, method: a.method, input: a.input ?? {}, ...(a.terminal ? {terminal: a.terminal} : {})},

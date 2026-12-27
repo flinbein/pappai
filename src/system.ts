@@ -1,9 +1,11 @@
 // System methods ($.*) reached through the call operation.
 import { Ajv, type ValidateFunction } from 'ajv';
-import { activeMemberships, authorize } from './authorize.ts';
+import { accountsCaller, addHolder, byParties, cloneSource, decideCall, leaseSet, lendToHolders, lendToNewHolder, moveSource, newLease, notThroughLease, ownerProtected, ownersOnly, unlessInput,
+  type Access, type Needs, type Restriction, type Subject, type Verdict } from './access.ts';
+import { activeMemberships } from './authorize.ts';
 import { appUrl, httpAllowed } from './app-host.ts';
 import { manifestSchema, permissionsSchema } from './setting-schemas.ts';
-import type { Connection } from './connection.ts';
+import type { Connection, Context } from './connection.ts';
 import type { NodeType } from './db.ts';
 import { atField, PappaiError } from './protocol.ts';
 import { computeEnv, validateEnv } from './env.ts';
@@ -12,18 +14,18 @@ import { contractOf, validateManifest } from './manifest.ts';
 import { listSecrets, setSecret } from './secrets.ts';
 import { mailer } from './mail.ts';
 import { requestLink } from './auth.ts';
-import { accountView, createAccount, listAccounts, deleteAccount, getAccount, requireAccount, revokeAccount, setEmail, setOwner } from './accounts.ts';
+import { accountView, createAccount, listAccounts, deleteAccount, requireAccount, revokeAccount, setEmail, setOwner } from './accounts.ts';
 import { filesState } from './files-state.ts';
 import { computeKeys } from './keys.ts';
-import { validateRules } from './rules.ts';
+import { validateRules, type Action } from './rules.ts';
 import type { Snapshot } from './tree.ts';
 import { limitsSchema } from './cgroups.ts';
 
 type Handler = (conn: Connection, node: string, input: any) => unknown;
-// access decides before the permits: 'allow' and 'deny' are final, undefined falls back to the permits.
-type Access = (conn: Connection, node: string, input: any) => 'allow' | 'deny' | undefined;
+// access: rights and prohibitions of the subject that the rules do not know; needs: further actions the method consists
+// of. Both are decided in src/access.ts before the handler runs; handlers never look at permissions.
 // describe: a richer schema for help only (forms); the handler and schema still decide what is valid.
-type Method = {readOnly: boolean; types: NodeType[]; plus?: boolean; schema: object; describe?: object; handler: Handler; access?: Access};
+type Method = {readOnly: boolean; types: NodeType[]; plus?: boolean; schema: object; describe?: object; handler: Handler; access?: Access; needs?: Needs};
 
 const ajv = new Ajv({strict: true, allErrors: false});
 const id = {type: 'string', minLength: 1};
@@ -97,38 +99,8 @@ function create(type: 'team' | 'app' | 'user'): Handler {
   };
 }
 
-function requireRight(conn: Connection, node: string, method: string) {
-  const d = authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method}, {owner: conn.identity.owner, isReadOnly});
-  if (d !== 'allowed') throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
-}
-
-const viaNew = () => { throw invalid('Call $.new.move or $.new.clone on the destination'); };
-
-// The parties of a lease (its lessor and its holders) reach it from their own connections, not through a lease.
-function party(conn: Connection, node: string, roles: ('lessor' | 'holder')[]): boolean {
-  if (conn.identity.lease || conn.identity.owner) return false;
-  const row = conn.ctx.leases.get(node);
-  if (!row) return false;
-  const me = conn.identity.nodeId;
-  return (roles.includes('lessor') && row.lessor === me) || (roles.includes('holder') && row.holders.some(h => h.node === me));
-}
-const byParties = (...roles: ('lessor' | 'holder')[]): Access => (conn, node) => party(conn, node, roles) ? 'allow' : undefined;
 const LEASE_SCHEMA = obj({name: {type: 'string'}, icon: nullableString, description: nullableString, to: {type: 'array', items: id, minItems: 1},
   rpc: {}, files: {}, exec: {}, delegate: {}, expires: {type: ['string', 'null']}, bind: {enum: ['process', 'app']}}, ['name', 'to']);
-
-// $.accounts: only a USER (under its permits) or an owner connection; never an APP, a LEASE or a TEAM.
-const accountsCaller: Access = conn => {
-  if (conn.identity.owner) return 'allow';
-  if (conn.identity.lease || conn.ctx.tree.get(conn.identity.nodeId)?.type !== 'user') return 'deny';
-  return undefined;
-};
-const ownersOnly: Access = conn => conn.identity.owner ? 'allow' : 'deny';
-// An owner account is deleted or revoked only by an owner.
-const ownerProtected: Access = (conn, node, input) => {
-  const a = getAccount(conn.ctx, input.account);
-  if (a?.owner && !conn.identity.owner) return 'deny';
-  return accountsCaller(conn, node, input);
-};
 
 export const SYSTEM_METHODS: Record<string, Method> = {
   '$.node.get': {readOnly: true, types: ALL, schema: obj(), handler: (conn, node) => nodeView(conn, node), access: byParties('lessor', 'holder')},
@@ -155,8 +127,6 @@ export const SYSTEM_METHODS: Record<string, Method> = {
       for (const g of new Set(removed.flatMap(r => before.groupsOf.get(r) ?? []))) if (!gone.has(g)) conn.ctx.bus.emit(g, '$.members.changed', {});
       return {};
     }, true)},
-  '$.node.move': {readOnly: false, types: ALL, schema: obj(), handler: viaNew},
-  '$.node.clone': {readOnly: false, types: ALL, schema: obj(), handler: viaNew},
   '$.new.team': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation(), handler: create('team')},
   '$.new.app': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation(), handler: create('app')},
   '$.new.user': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: creation({account: id}, ['account']),
@@ -166,7 +136,7 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.accounts.get': {readOnly: true, types: ['workspace'], schema: obj({account: id}, ['account']), access: accountsCaller,
     handler: (conn, _node, {account}) => accountView(conn.ctx, requireAccount(conn.ctx, account))},
   '$.accounts.create': {readOnly: false, types: ['workspace'], schema: obj({email: {type: 'string'}, owner: {type: 'boolean'}}, ['email']),
-    access: (conn, node, input) => input.owner && !conn.identity.owner ? 'deny' : accountsCaller(conn, node, input),
+    access: unlessInput(accountsCaller, ask => !!ask.input?.owner),
     handler: (conn, _node, {email, owner}) => {
       const a = createAccount(conn.ctx, email, !!owner, {user: conn.identity.owner ? null : conn.identity.nodeId, account: conn.identity.account ?? null});
       conn.ctx.bus.emit('~', '$.accounts.changed', {account: a.id});
@@ -201,31 +171,26 @@ export const SYSTEM_METHODS: Record<string, Method> = {
     handler: (conn, _node, {account, owner}) => { setOwner(conn.ctx, account, owner); conn.ctx.bus.emit('~', '$.accounts.changed', {account}); return {}; }},
   '$.new.lease': {readOnly: false, types: ['app', 'user'], plus: true, schema: LEASE_SCHEMA,
     // The lessor itself may lend; a connection through a lease never creates one.
-    access: (conn, lessor) => conn.identity.lease ? 'deny' : conn.identity.nodeId === lessor && !conn.identity.owner ? 'allow' : undefined,
+    access: newLease, needs: lendToHolders,
     handler: (conn, lessor, input) => conn.ctx.leases.create(conn, lessor, input)},
   '$.lease.get': {readOnly: true, types: ['lease'], schema: obj(), access: byParties('lessor', 'holder'),
     handler: (conn, node) => conn.ctx.leases.view(conn.ctx.leases.get(node)!)},
   '$.lease.set': {readOnly: false, types: ['lease'], schema: obj({exec: {}, delegate: {}, expires: {type: ['string', 'null']}}),
-    access: (conn, node, input) => party(conn, node, ['lessor']) ? 'allow'
-      : party(conn, node, ['holder']) ? (conn.ctx.leases.holderMaySet(node, input) ? 'allow' : 'deny')
-      // delegate is set by the lessor only (spec 7.1): administrators' permits do not reach it; an owner may.
-      : 'delegate' in input && !conn.identity.owner ? 'deny' : undefined,
+    access: leaseSet,
     handler: (conn, node, input) => conn.ctx.leases.set(node, input)},
   '$.lease.holders.add': {readOnly: false, types: ['lease'], schema: obj({node: id}, ['node']),
-    access: (conn, node) => conn.identity.lease ? 'deny' : party(conn, node, ['holder']) ? 'allow' : undefined,
+    access: addHolder, needs: lendToNewHolder,
     handler: (conn, node, input) => conn.ctx.leases.addHolder(conn, node, input.node)},
-  '$.new.move': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: obj({node: id}, ['node']),
+  '$.new.move': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: obj({node: id}, ['node']), needs: moveSource,
     handler: (conn, dest, {node}) => {
-      requireRight(conn, node, '$.node.move');
       return change(conn, [node], () => {
         conn.ctx.tree.move(node, dest);
         conn.ctx.bus.emit(node, '$.node.changed', {fields: ['parentId']});
         return {};
       }, true);
     }},
-  '$.new.clone': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: obj({node: id, name: {type: 'string'}}, ['node']),
+  '$.new.clone': {readOnly: false, types: ['workspace', 'team'], plus: true, schema: obj({node: id, name: {type: 'string'}}, ['node']), needs: cloneSource,
     handler: (conn, dest, {node, name}) => {
-      requireRight(conn, node, '$.node.clone');
       return change(conn, [], () => {
         const copy = conn.ctx.tree.clone(node, dest, name);
         conn.ctx.bus.emit(copy.id, '$.node.created', {parentId: dest});
@@ -273,14 +238,9 @@ export const SYSTEM_METHODS: Record<string, Method> = {
   '$.lifecycle.restart': {readOnly: false, types: ['app'], schema: obj(), handler: (conn, node) => requireApps(conn).restart(node)},
   '$.app.get': {readOnly: true, types: ['app'], schema: obj(),
     handler: (conn, node) => { const a = conn.ctx.tree.app(node); return {status: a.status, reason: a.reason, manifestVersion: a.version}; }},
-  // A setup session needs the right to configure the APP (equivalent to sudo on it).
-  '$.app.setup': {readOnly: false, types: ['app'], schema: obj(),
-    handler: (conn, node) => {
-      if (conn.identity.lease) throw new PappaiError('pappai.permission_denied', 'A connection through a lease cannot open a setup session');
-      if (!conn.identity.owner && authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method: '$.app.configure'}, {isReadOnly}) !== 'allowed')
-        throw new PappaiError('pappai.permission_denied', 'Setting up an app needs the right to call $.app.configure');
-      return conn.ctx.leases.createSetup(conn, node);
-    }},
+  // The right to open a setup session is the right to configure the APP (equivalent to sudo on it).
+  '$.app.setup': {readOnly: false, types: ['app'], schema: obj(), access: notThroughLease,
+    handler: (conn, node) => conn.ctx.leases.createSetup(conn, node)},
   // The APP's public URL (its own host, named by its ID) while it holds the http permit and apps.host is configured.
   '$.app.http.get': {readOnly: true, types: ['app'], schema: obj(),
     handler: (conn, node) => ({url: httpAllowed(conn.ctx, node) ? appUrl(conn.ctx, node) : null})},
@@ -351,21 +311,24 @@ export const SYSTEM_METHODS: Record<string, Method> = {
 // above and every system event the code emits is listed here.
 export const SYSTEM_VERSION = '1';
 type Interface = {types: NodeType[]; plus?: boolean; description: string; doc: string; methods: Record<string, string>;
+  rights?: Record<string, {description: string; doc: string}>;   // names used in permissions that are not methods
   events: Record<string, {description: string; data: object}>};
 const none = obj();
+const right = (name: string, verb: string) => ({description: `A right, not a method: to ${verb} this node elsewhere.`,
+  doc: `Give it in \`methods\` of a permission on the node. To ${verb} the node, call \`$.new.${name}({node})\` on \`DEST/+\`: it needs a permission there and \`$.node.${name}\` here. \`checkPermissions\` accepts the name as a method.`});
 const SETTINGS_DOC = (what: string) => `${what} \`get\` returns the stored value and its \`version\`; \`set\` replaces it as a whole and fails with \`pappai.conflict\` when \`baseVersion\` is stale.`;
 export const INTERFACES: Record<string, Interface> = {
   '$.node': {types: ALL, description: 'The node itself: name, icon, description, place in the tree.',
-    doc: 'Every node has it. `get` returns `id`, `type`, `name`, `icon`, `description`, `parentId`, `version` (and `account` for a USER). Moving and cloning are called on the destination (`$.new.move`, `$.new.clone` on `DEST/+`); `$.node.move` and `$.node.clone` are the rights the source gives for that.',
-    methods: {'$.node.get': 'Read the node.', '$.node.set': 'Change the name, icon or description.', '$.node.delete': 'Delete the node and its subtree.',
-      '$.node.move': 'The right to move this node (call $.new.move on the destination).', '$.node.clone': 'The right to clone this node (call $.new.clone on the destination).'},
+    doc: 'Every node has it. `get` returns `id`, `type`, `name`, `icon`, `description`, `parentId`, `version` (and `account` for a USER). Moving and cloning are called on the destination: `$.new.move` and `$.new.clone` on `DEST/+`.',
+    methods: {'$.node.get': 'Read the node.', '$.node.set': 'Change the name, icon or description.', '$.node.delete': 'Delete the node and its subtree.'},
+    rights: {'$.node.move': right('move', 'move'), '$.node.clone': right('clone', 'copy')},
     events: {'$.node.created': {description: 'The node was created.', data: obj({parentId: nullableString}, ['parentId'])},
       '$.node.changed': {description: 'Fields of the node changed; a move reports parentId.', data: obj({fields: {type: 'array', items: {type: 'string'}}}, ['fields'])},
       '$.node.deleted': {description: 'The node was deleted.', data: none}}},
   '$.new': {types: ['workspace', 'team', 'app', 'user'], plus: true, description: 'Creating, moving and cloning nodes here.',
     doc: 'Called on the virtual child `NODE/+`, so the right to create is a `methods` permit on `NODE/+`. TEAMs, USERs and APPs are created under the workspace and TEAMs, leases under APPs and USERs.',
     methods: {'$.new.team': 'Create a TEAM.', '$.new.app': 'Create an APP.', '$.new.user': 'Create a USER bound to an account.', '$.new.lease': 'Lend part of this node\'s rights.',
-      '$.new.move': 'Move a node here (needs $.node.move on it).', '$.new.clone': 'Clone a node here (needs $.node.clone on it).'},
+      '$.new.move': 'Move a node here (needs the right $.node.move on it).', '$.new.clone': 'Clone a node here (needs the right $.node.clone on it).'},
     events: {}},
   '$.lifecycle': {types: ['app', 'lease', 'user'], description: 'Running state of an APP, a USER or a lease.',
     doc: 'An APP is `unconfigured`, `stopped`, `running`, `stopping` or `error`; a lease is running or suspended (`stopped`). A USER is `running`, `stopped` or `error` (its account was deleted). `restart` stops and starts a running APP in one step, which applies a new `network` permission or a changed secret; it reports `stopping`, `stopped` and `running`. A stopped USER cannot be used as an identity, its connections, terminals and processes end and the leases it lends are suspended; `start` brings it back, from `error` only while its account exists. The owner can always start a USER.',
@@ -385,7 +348,7 @@ export const INTERFACES: Record<string, Interface> = {
     methods: {'$.env.get': 'Read the variables.', '$.env.set': 'Replace the variables.', '$.env.state': 'Read the computed variables.'},
     events: {'$.env.changed': {description: 'The variables changed.', data: none}}},
   '$.limits': {types: LIMIT_NODES, description: 'Resource limits of the node.',
-    doc: SETTINGS_DOC('Limits are `memory` and `tmp` in bytes (integers, at least 1048576), `cpu` in cores and `processes` as a count.') + ' `state` adds the current usage: `memory` in bytes, `pids` and `cpuUsec`.',
+    doc: SETTINGS_DOC('Limits are `memory` in bytes (an integer, at least 1048576), `cpu` in cores and `processes` as a count.') + ' `state` adds the current usage: `memory` in bytes, `pids` and `cpuUsec`.',
     methods: {'$.limits.get': 'Read the limits.', '$.limits.set': 'Replace the limits.', '$.limits.state': 'Read the limits and the usage.'},
     events: {'$.limits.changed': {description: 'The limits changed.', data: none}}},
   '$.members': {types: ['team'], description: 'Members of a TEAM acting as a group.',
@@ -406,7 +369,7 @@ export const INTERFACES: Record<string, Interface> = {
     events: {'$.secrets.changed': {description: 'A secret changed.', data: obj({key: {type: 'string'}}, ['key'])}}},
   '$.app': {types: ['app'], description: 'The APP\'s manifest, setup and HTTP address.',
     doc: '`configure` replaces the manifest (`baseVersion` 0 for the first one) and restarts a running APP. The contract is the features of the manifest, including run-time `update` layers; `contract.changed` tells that `help` of the APP may answer differently.',
-    methods: {'$.app.get': 'Read the status and the manifest version.', '$.app.setup': 'Open a setup session.', '$.app.http.get': 'Read the public URL.',
+    methods: {'$.app.get': 'Read the status and the manifest version.', '$.app.setup': 'Open a setup session (as good as the right to configure the APP).', '$.app.http.get': 'Read the public URL.',
       '$.app.manifest.get': 'Read the manifest.', '$.app.configure': 'Replace the manifest.'},
     events: {'$.app.manifest.changed': {description: 'The manifest changed.', data: obj({version: version}, ['version'])},
       '$.app.contract.changed': {description: 'The contract (features) changed.', data: none}}},
@@ -435,6 +398,7 @@ export function systemCatalog(type: NodeType, virtual: boolean): Map<string, Cat
       const spec = SYSTEM_METHODS[m];
       if (spec.types.includes(type)) out.set(m, {type: 'method', version: SYSTEM_VERSION, description, readOnly: spec.readOnly, schema: {input: spec.describe ?? spec.schema}});
     }
+    for (const [r, {description, doc}] of Object.entries(i.rights ?? {})) out.set(r, {type: 'document', version: SYSTEM_VERSION, description, doc});
     for (const [e, {description, data}] of Object.entries(i.events)) out.set(e, {type: 'event', version: SYSTEM_VERSION, description, schema: {data}});
   }
   return out;
@@ -472,21 +436,33 @@ function validateInput(method: string, input: unknown) {
 export const versionMismatch = (name: string, wanted: string, actual: string) =>
   new PappaiError('pappai.version_mismatch', `${name} has version ${actual}, not ${wanted}`, {version: actual});
 
-export function callSystem(conn: Connection, node: string, method: string, input: unknown, version?: string): unknown {
-  const spec = SYSTEM_METHODS[method];
+const RIGHTS = new Map(Object.values(INTERFACES).flatMap(i => Object.keys(i.rights ?? {})).map(r => [r, r.replace('$.node.', '$.new.')]));
+
+// May the subject make this call (src/access.ts)? A name that is no system method is decided by the rules alone.
+export const mayCall = (ctx: Context, snap: Snapshot, who: Subject, action: Extract<Action, {type: 'call'}>, withoutData = false): Verdict =>
+  decideCall(ctx, snap, who, action, Object.hasOwn(SYSTEM_METHODS, action.method) ? SYSTEM_METHODS[action.method] : undefined, isReadOnly, withoutData);
+
+// Throws unless the caller and every node that restricts the call (restrictPermissions) may make it.
+export function requireCall(conn: Connection, action: Extract<Action, {type: 'call'}>, restrictedBy: Restriction[]): void {
+  const snap = conn.ctx.tree.snapshot();
+  const own = mayCall(conn.ctx, snap, {id: conn.identity.nodeId, owner: conn.identity.owner}, action);
+  if (own.decision !== 'allowed') throw new PappaiError('pappai.permission_denied', own.message ?? `Not allowed to call ${action.method} on ${action.node}`);
+  for (const {id} of restrictedBy) {
+    const v = mayCall(conn.ctx, snap, {id, owner: false}, action);
+    if (v.decision !== 'allowed') throw new PappaiError('pappai.permission_denied', `The call is restricted by ${id}: ${v.message}`, {restrictedBy: id});
+  }
+}
+
+export function callSystem(conn: Connection, node: string, method: string, input: unknown, version?: string, restrictedBy: Restriction[] = []): unknown {
+  const spec = Object.hasOwn(SYSTEM_METHODS, method) ? SYSTEM_METHODS[method] : undefined;
   const virtual = node.endsWith('/+');
   const base = virtual ? node.slice(0, -2) : node;
   const target = conn.ctx.tree.get(base);
   if (!target) throw new PappaiError('pappai.not_found', `No node ${node}`);
+  if (RIGHTS.has(method)) throw new PappaiError('pappai.not_found', `${method} is a right, not a method: call ${RIGHTS.get(method)} on DEST/+`);
   if (!spec || !!spec.plus !== virtual || !spec.types.includes(target.type)) throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
   if (version !== undefined && version !== SYSTEM_VERSION) throw versionMismatch(method, version, SYSTEM_VERSION);
   validateInput(method, input);
-  // A connection through a lease reads leases but never changes one, whatever the lessor's permits say.
-  if (conn.identity.lease && target.type === 'lease' && !spec.readOnly) throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node} through a lease`);
-  const access = spec.access?.(conn, base, input);
-  if (access === 'deny') throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
-  if (access === 'allow') return spec.handler(conn, base, input);
-  const decision = authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'call', node, method, data: input}, {owner: conn.identity.owner, isReadOnly});
-  if (decision !== 'allowed') throw new PappaiError('pappai.permission_denied', `Not allowed to call ${method} on ${node}`);
+  requireCall(conn, {type: 'call', node, method, data: input}, restrictedBy);
   return spec.handler(conn, base, input);
 }

@@ -14,7 +14,7 @@ import { accessOf, computeKeys } from './keys.ts';
 import { mountPlan } from './mount-plan.ts';
 import { openProcessSocket } from './process-sockets.ts';
 import { PappaiError } from './protocol.ts';
-import { bwrapArgs, checkForwardSource, createWithin, pinPath, prepareMounts, privateTmp, removeTmp, sandboxEnv, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
+import { bwrapArgs, checkForwardSource, createWithin, pinPath, prepareMounts, sandboxEnv, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
 import type { Mount } from './mount-plan.ts';
 import type { TmpSource } from './leases.ts';
 
@@ -37,7 +37,6 @@ export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: b
 export type LaunchResult = {exitCode: number | null; signal: string | null; reason?: string};
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const tmpRoot = (ctx: Context) => ctx.config?.paths.tmp ?? join(tmpdir(), 'pappai-tmp');
 const socketDir = (ctx: Context) => ctx.config?.paths.sockets ?? join(tmpdir(), 'pappai-sockets');
 const denied = (message: string) => new PappaiError('pappai.permission_denied', message);
 
@@ -50,7 +49,7 @@ function hostSource(ctx: Context, identity: Identity, f: Forward, keys: ReturnTy
   let host = f.src;
   if (f.src === '/tmp' || f.src.startsWith('/tmp/')) {
     if (leaseTmp === null) throw denied(`No access to ${f.src}`);
-    const tmp = leaseTmp ?? privateTmp(tmpRoot(ctx), identity.nodeId);
+    const tmp = leaseTmp ?? ctx.tmp.dir(identity.nodeId);
     host = tmp + f.src.slice(4);
     checkForwardSource(host);
     if (host !== tmp && !host.startsWith(tmp + '/')) throw denied(`No access to ${f.src}`);
@@ -80,21 +79,6 @@ function holderSource(ctx: Context, identity: Identity, f: Forward, keys: Return
   return host;
 }
 
-// Private /tmp directories of single processes that a controller left behind when it was killed.
-export function removeStaleTmp(ctx: Context): void {
-  const runs = join(tmpRoot(ctx), '.runs');
-  if (existsSync(runs)) for (const id of readdirSync(runs)) removeTmp(join(runs, id));
-}
-
-// The node's /tmp size: its own tmp limit or the nearest ancestor's.
-function tmpSize(ctx: Context, chain: string[]): number | undefined {
-  for (const id of [...chain].reverse()) {
-    const t = (ctx.tree.limits(id).limits as {tmp?: number}).tmp ?? (id === '~' ? ctx.config?.limits?.tmp : undefined);
-    if (t) return t;
-  }
-  return undefined;
-}
-
 function exclusionRecords(ctx: Context, node: string): ExclusionRecords {
   return {
     get: path => ctx.db.prepare('SELECT dev, ino FROM exclusions WHERE node_id = ? AND path = ?').get(node, path) as {dev: string; ino: string} | undefined,
@@ -105,10 +89,11 @@ function exclusionRecords(ctx: Context, node: string): ExclusionRecords {
 // The seccomp program that keeps sandboxes from creating user namespaces, written once per controller.
 const filters = new Set<string>();
 function filterFile(ctx: Context): string {
-  const path = join(tmpRoot(ctx), '.userns.bpf');
+  const {root} = ctx.tmp;
+  const path = join(root, '.userns.bpf');
   if (!filters.has(path)) {
-    mkdirSync(tmpRoot(ctx), {recursive: true, mode: 0o700});
-    const next = mkdtempSync(join(tmpRoot(ctx), '.userns-'));
+    mkdirSync(root, {recursive: true, mode: 0o700});
+    const next = mkdtempSync(join(root, '.userns-'));
     writeFileSync(join(next, 'f'), userNamespaceFilter(), {mode: 0o600});
     renameSync(join(next, 'f'), path);
     rmSync(next, {recursive: true, force: true});
@@ -196,12 +181,12 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   else if (nodeEnv.errors.length) throw new PappaiError('pappai.failed', `Cannot launch: broken environment variables ${nodeEnv.errors.map(e => e.name).join(', ')}`, {reason: 'env', errors: nodeEnv.errors});
   const chain = [...ctx.tree.ancestors(node).reverse(), node];
   // The lessor's /tmp: the one of the lessor's process that made the lease (a call's /tmp with its tempFiles), or the
-  // lessor's shared /tmp, sized by the lessor's tmp limit.
+  // lessor's shared /tmp.
   // A lease for one call made through a lease may take single paths from different places (LeasesRuntime.tmpSource).
   const hostTmp = (path: string): {dir: string; source: TmpSource} => {
     const source = ctx.leases.tmpSource(lease!, path);
     if (!source) throw denied(`No access to ${path}`);
-    if (source.dir === null) return {source, dir: privateTmp(tmpRoot(ctx), lease!.lessor, tmpSize(ctx, [...ctx.tree.ancestors(lease!.lessor).reverse(), lease!.lessor]))};
+    if (source.dir === null) return {source, dir: ctx.tmp.dir(lease!.lessor)};
     if (!existsSync(source.dir)) throw new PappaiError('pappai.failed', 'Cannot launch: the /tmp this lease lends is gone', {reason: 'tmp_gone'});
     return {source, dir: source.dir};
   };
@@ -259,15 +244,16 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     if (!visible(opts.cwd)) throw denied(`No access to the working directory ${opts.cwd}`);
   }
   const cwd = opts.cwd !== undefined && visible(opts.cwd) ? opts.cwd : fallback;
-  // A process through a lease without the lessor's whole /tmp, and a TEAM process, get a fresh tmpfs sized by the tmp limit.
-  // One that can call methods through the lease has it as a host directory of its own, so that it can lend paths from it.
-  const runTmp = lease && !lease.tmp && opts.rpc ? {root: join(tmpRoot(ctx), '.runs'), id: randomUUID()} : undefined;
-  const tmp: SandboxSpec['tmp'] = lease?.tmp ? lessorTmp! : runTmp ? privateTmp(runTmp.root, runTmp.id, tmpSize(ctx, chain)) :
-    (lease || team) ? {size: tmpSize(ctx, chain)} : privateTmp(tmpRoot(ctx), node, tmpSize(ctx, chain));
+  // A process through a lease without the lessor's whole /tmp, and a TEAM process, get a /tmp of their own that goes with
+  // them (unless the caller made one: tmpDir).
+  const runTmp = !opts.tmpDir && (lease ? !lease.tmp : team) ? ctx.tmp.oneOff(randomUUID()) : undefined;
+  const tmp = opts.tmpDir ?? runTmp?.dir ?? (lease ? lessorTmp! : ctx.tmp.dir(node));
+  // Before the first await: a node deleted from now on keeps its /tmp until this process ends.
+  const releaseTmp = ctx.tmp.claim([tmp, ...forward.map(f => f.src), ...leaseForward.map(f => f.src)]);
   let points: string[] = [];
   let filterFd: number | undefined;
   const exitFns: (() => void)[] = [];
-  const handle = {onExit: (fn: () => void) => { exitFns.push(fn); }, tmp: opts.tmpDir ?? (typeof tmp === 'string' ? tmp : undefined)};
+  const handle = {onExit: (fn: () => void) => { exitFns.push(fn); }, tmp};
   opts.onHandle?.(handle);
   let unregister: (() => void) | undefined;
   let rpc: Awaited<ReturnType<typeof openProcessSocket>> | undefined;
@@ -306,7 +292,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     const checked = [...(identity.owner ? forward : forward.map(pin)), ...leaseForward.map(pin)];
     const forwards = [...checked, ...(opts.trustedForward ?? [])];
     filterFd = openSync(filterFile(ctx), 'r');
-    const spec: SandboxSpec = {node, plan, tmp: opts.tmpDir ?? tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, httpDir: opts.httpDir, forward: forwards, masks, seccompFd: 4};
+    const spec: SandboxSpec = {node, plan, tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, httpDir: opts.httpDir, forward: forwards, masks, seccompFd: 4};
     points = claimMountPoints(plan, forwards.map(f => f.dst));
     const bwrap = ['bwrap', ...bwrapArgs(spec), '--', ...argv];
     const command = leaf ? ['sh', '-c', 'echo $$ > "$1/cgroup.procs" || exit 125; shift; exec "$@"', 'sh', leaf, ...bwrap] : bwrap;
@@ -354,8 +340,9 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     }
     if (filterFd !== undefined) closeSync(filterFd);
     releaseMountPoints(points);
-    if (runTmp) removeTmp(join(runTmp.root, runTmp.id));
     for (const fd of pinned) closeSync(fd);
     for (const fn of exitFns) { try { fn(); } catch (e) { console.error('[pappai] exit handler failed:', e); } }
+    releaseTmp();
+    await runTmp?.remove();
   }
 }

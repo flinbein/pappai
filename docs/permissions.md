@@ -58,7 +58,27 @@ Every workspace, TEAM, USER and APP has a virtual child `+`. Create nodes by cal
 
 Errors in rules name the offending field from the method input in `data.path`, for example `/permissions/0/node`.
 
-Move a node with `$.new.move({node})` on the destination's `+`; the caller also needs `$.node.move` on the node itself. Copy a subtree with `$.new.clone({node, name?})`, which needs `$.node.clone` on the source. A lease cannot be cloned. `discover({node})` of a node the caller cannot see answers `pappai.not_found`, as for a missing node.
+Move a node with `$.new.move({node})` on the destination's `+`; the caller also needs `$.node.move` on the node itself. Copy a subtree with `$.new.clone({node, name?})`, which needs `$.node.clone` on the source. `$.node.move` and `$.node.clone` are rights, not methods: rules and `checkPermissions` take them as method names, but there is nothing to call. A lease cannot be cloned. `discover({node})` of a node the caller cannot see answers `pappai.not_found`, as for a missing node.
+
+## What rules do not decide
+
+Before a system method runs, pappai decides once whether the caller may call it. Rules are the main part; the rest is fixed:
+
+- **Prohibitions that no rule lifts.** `$.accounts.*` is for USERs and owners, and some of it for owners only. Through a lease nobody creates or changes leases, adds holders or opens a setup session. `delegate` of a lease is changed by its lessor or an owner.
+- **Rights without a rule.** The [parties of a lease](leases.md) reach it: the lessor manages it and lends from its own node, a holder reads and closes it, brings its expiry earlier and adds holders within `delegate`.
+- **A second right.** `$.new.move` and `$.new.clone` need `$.node.move` or `$.node.clone` on the source; `$.new.lease` needs the lessor's `lease` permit on every holder but itself; `$.lease.holders.add` needs the caller's `lease` permit on the new holder.
+
+`checkPermissions` gives the same decision, and a refused call names the right that is missing.
+
+## Restricting a call
+
+`call({node, method, input, restrictPermissions: [NODE, …]})` makes a call only if the caller **and every listed node** may make it. The call stays the caller's: its rights are not extended, and the APP sees it in `call.from`. It is for an APP that acts for somebody else, such as a scheduler that runs a task later with its own rights and those of the task's author (`call.lease ?? call.from` of the call that made the task).
+
+- The list holds up to 16 USERs, APPs, TEAMs or leases. The caller needs a `checkPermissions` permit on each, except itself and leases it lends.
+- System methods and features of APPs are checked alike, a second right included. Owner rights of the caller do not extend to the listed nodes.
+- A stopped USER in the list and a revoked, expired or suspended lease refuse the call.
+- It cannot be combined with a [lease for the call](leases.md#a-lease-for-one-call).
+- The APP finds the list in [`call.restrictedBy`](apps.md#handlers).
 
 ## Membership
 
@@ -70,7 +90,7 @@ A membership is active only when the member and each of its ancestors allow it w
 
 ## Checking permissions
 
-`checkPermissions({action, mode?, as?})` answers whether an action is allowed. The default mode returns `{"allowed": true|false}`. With `"mode": "withoutData"` it returns `{"decision": "allowed" | "denied" | "dependsOnData"}` for an action whose input is not known yet. `as` checks another node; it needs a `checkPermissions` rule on that node, except for the caller's own leases.
+`checkPermissions({action, mode?, as?})` answers whether an action is allowed. The default mode returns `{"allowed": true|false}`. With `"mode": "withoutData"` it returns `{"decision": "allowed" | "denied" | "dependsOnData"}` for an action whose input is not known yet; a method with a second right depends on its data. An `exact` check of a call without its `data` cannot see a right that the data names, such as the source of a move. `as` checks another node; it needs a `checkPermissions` rule on that node, except for the caller's own leases.
 
 ```json
 {"action": {"type": "call", "node": "TELEGRAM_APP", "method": "telegram.sendMessage", "data": {"chatId": 42}}}

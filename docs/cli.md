@@ -36,14 +36,15 @@ A result is one JSON line on stdout with exit status 0. An error is the error ob
 
 ### call
 
-`pappai call NODE METHOD [JSON] [--read PATH]... [--write PATH]... [--lease JSON|@FILE] [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]`
+`pappai call NODE METHOD [JSON] [--read PATH]... [--write PATH]... [--lease JSON|@FILE] [--timeout MS] [--restrict NODE]... [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]`
 
 - A required stream is always connected; an optional `stdin` or `stdout` when that descriptor is redirected; a terminal when the method declares one and stdin and stdout are TTYs, or with `--tty`. The CLI reads the method's declared streams with `help` first.
 - With streamed stdout, `--result FILE` saves the result; without it, a result other than `null` or `{}` goes to stderr.
 - `--read` and `--write` lend paths to the target for this call through a [lease for one call](leases.md#a-lease-for-one-call); `--lease` passes the lease object `{files?, rpc?, exec?}` itself and combines with them.
+- `--timeout MS` gives up earlier than the method's own [time limit](apps.md#calls-streams-and-events); `--restrict NODE` makes the call only if that node [may make it too](permissions.md#restricting-a-call).
 
 ### files
 
 `files write PATH` reads the content from stdin and replaces the file; `--create` refuses an existing file, `--append` appends. `files read` writes the content to stdout. `mkdir -p` creates parents, `rm -r` and `cp -r` work recursively, `mv` and `cp` take `--overwrite`. Relative paths resolve from the current directory, and `--` ends the options.
 
-Planned (from the design, not implemented): `discover SELECTOR --type T`, `call ... -- ARG...`, `call --timeout MS`, `subscribe` with several nodes and patterns, and a global `--limit JSON`.
+Planned (from the design, not implemented): `discover SELECTOR --type T`, `call ... -- ARG...`, `subscribe` with several nodes and patterns, and a global `--limit JSON`.

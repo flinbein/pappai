@@ -1,14 +1,13 @@
 // Bubblewrap sandboxes built from a node's mount plan. Every path is checked on the host before launch;
 // a failed check is a launch error, never a launch without the sandbox.
-import { spawnSync } from 'node:child_process';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Mount } from './mount-plan.ts';
 import { PappaiError } from './protocol.ts';
 
 export type SandboxSpec = {
   node: string; plan: Mount[];
-  tmp: string | {size?: number};   // a host directory bound as /tmp, or a fresh tmpfs of that size
+  tmp: string;   // a host directory bound as /tmp
   network: boolean; cwd: string; env: Record<string, string>;
   // fd: the forward is bound from this descriptor of the sandbox process (see pinPath), not by its path.
   socket?: string; forward?: {src: string; dst: string; mode: 'ro' | 'rw'; fd?: number}[];
@@ -100,50 +99,6 @@ export function createWithin(base: string, path: string, kind: 'file' | 'directo
   }
 }
 
-// The node's private /tmp on the host. With a size, it is a tmpfs of that size so that a node cannot fill the data volume.
-// busybox mount (the Alpine image) finds a remount target only when the source is given too.
-export function tmpMountArgs(path: string, size: number, mounted: boolean): string[] {
-  return mounted ? ['-o', `remount,size=${size}`, 'tmpfs', path] : ['-t', 'tmpfs', '-o', `size=${size},mode=0700`, 'tmpfs', path];
-}
-
-// The size of the tmpfs mounted at path from /proc/self/mountinfo: bytes, null when mounted without a size, undefined
-// when nothing is mounted there. The super options after " - " carry size=Nk.
-export function mountedTmpSize(mountinfo: string, path: string): number | null | undefined {
-  const line = mountinfo.split('\n').reverse().find(l => l.split(' ')[4] === path);
-  if (!line) return undefined;
-  const m = /(?:^|,)size=(\d+)k(?:,|$)/.exec(line.split(' - ')[1]?.split(' ')[2] ?? '');
-  return m ? Number(m[1]) * 1024 : null;
-}
-
-// What a private /tmp of the wanted size needs: a mount, a remount, or nothing when the mounted size already matches
-// (the kernel rounds the size up to whole pages, at most 64 KiB here).
-export function tmpMountNeeded(mountinfo: string, path: string, size: number): 'mount' | 'remount' | null {
-  const current = mountedTmpSize(mountinfo, path);
-  if (current === undefined) return 'mount';
-  return current !== null && current >= size && current - size < 65536 ? null : 'remount';
-}
-
-export function privateTmp(root: string, node: string, size?: number): string {
-  if (!/^[A-Za-z0-9_-]+$/.test(node) && node !== '~') throw new PappaiError('pappai.invalid_input', 'Invalid node ID');
-  mkdirSync(root, {recursive: true, mode: 0o700});
-  const path = join(root, node === '~' ? 'workspace' : node);
-  mkdirSync(path, {recursive: true, mode: 0o700});
-  if (size && process.platform === 'linux') {
-    const need = tmpMountNeeded(readFileSync('/proc/self/mountinfo', 'utf8'), path, size);
-    if (need) {
-      const r = spawnSync('mount', tmpMountArgs(path, size, need === 'remount'));
-      if (r.status !== 0) console.warn(`[pappai] cannot limit /tmp of ${node}: ${String(r.stderr).trim()}`);
-    }
-  }
-  return path;
-}
-
-// Removes a private /tmp made for one process: its tmpfs, when it has one, and the directory.
-export function removeTmp(path: string): void {
-  if (process.platform === 'linux' && mountedTmpSize(readFileSync('/proc/self/mountinfo', 'utf8'), path) !== undefined) spawnSync('umount', ['-l', path]);
-  try { rmSync(path, {recursive: true, force: true}); } catch (e: any) { console.warn(`[pappai] cannot remove ${path}: ${e.message}`); }
-}
-
 export function sandboxEnv(spec: SandboxSpec): Record<string, string> {
   return {PATH: BASE_PATH, ...spec.env};
 }
@@ -153,8 +108,7 @@ export function bwrapArgs(spec: SandboxSpec): string[] {
   if (spec.network) args.push('--share-net');
   for (const p of SYSTEM) if (existsSync(p)) args.push('--ro-bind', p, p);
   args.push('--proc', '/proc', '--dev', '/dev');
-  if (typeof spec.tmp === 'string') args.push('--bind', spec.tmp, '/tmp');
-  else args.push(...(spec.tmp.size ? ['--size', String(spec.tmp.size)] : []), '--tmpfs', '/tmp');
+  args.push('--bind', spec.tmp, '/tmp');
   const mounted = new Set<string>();
   for (const m of spec.plan) {
     if (m.type === 'tmpfs') {

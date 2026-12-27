@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'node:path';
 import test from 'node:test';
 import { listenAdminSocket } from '../src/admin-socket.ts';
-import { removeStaleTmp } from '../src/process.ts';
 import { appWorld, method, sh } from './apps-helpers.ts';
 
 const linux = process.env.PAPPAI_TEST_BWRAP === '1';
@@ -202,7 +201,7 @@ test('a starting controller removes the /tmp directories of processes that a kil
   const w = await world(); t.after(() => w.stopAll());
   const runs = join(w.ctx.config!.paths.tmp, '.runs');
   mkdirSync(join(runs, 'left'), {recursive: true}); writeFileSync(join(runs, 'left/f'), 'x');
-  removeStaleTmp(w.ctx);
+  await w.ctx.tmp.sweep();
   assert.deepEqual(readdirSync(runs), []);
 });
 

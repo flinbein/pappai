@@ -53,7 +53,9 @@ A method ignores a stream it does not declare. Events that start per-call proces
 
 A per-call process returns its result with `pappai return JSON` (the value as given, `null` included) or `pappai throw ERROR_JSON`, through `run.stdout`, or by its exit status: 0 gives `{}`, anything else `pappai.failed` with `data.exitCode`. A method cannot return an error code starting with `pappai.`. A result that does not match `schema.result` fails with `pappai.invalid_result`.
 
-`call` holds `id`, `method`, `from` (the caller, or the lessor of a lease), `lease` (the lease the caller acts through), `holder` (who used it), `createdBy` (who created it: the lessor itself or an administrator acting for it), `tag` (the [mark](leases.md#working-through-a-lease) a holder put on its connection), `lent` (the [lease given to this call](leases.md#a-lease-for-one-call)), `streams` and `terminal`; the lease fields are `null` without a lease.
+`call` holds `id`, `method`, `from` (the caller, or the lessor of a lease), `lease` (the lease the caller acts through), `holder` (who used it), `createdBy` (who created it: the lessor itself or an administrator acting for it), `tag` (the [mark](leases.md#working-through-a-lease) a holder put on its connection), `lent` (the [lease given to this call](leases.md#a-lease-for-one-call)), `restrictedBy`, `streams` and `terminal`; the lease fields are `null` without a lease.
+
+`call.restrictedBy` lists the nodes with whose rights the caller [restricted the call](permissions.md#restricting-a-call): `[{id, type, lessor?}]`, `[]` for none, `lessor` for a lease. pappai has checked that each of them may call the method with this input, but it does not know rules of the APP's own. An APP that decides by `call.from` or `call.lease`, for example shows a caller only its own records, must apply the same decision to every node in this list, and refuse the call if one of them would be refused. An APP that leaves its access to permissions can ignore the field.
 
 Stopping the APP, cancelling a call or a call timing out stops a per-call process with SIGINT, then SIGKILL after 10 seconds; a stopped APP's persistent processes get their channel closed and the same signals.
 
@@ -102,6 +104,8 @@ Substitutions work only in `run`. A string is a template: `"--name={{input.name}
 ## Calls, streams and events
 
 `call` runs a feature after checking the caller's `methods` permission and the input schema. A caller without the permission gets `pappai.permission_denied` whether or not the node exists or is an APP. A feature can declare `streams: {stdin, stdout}` as `optional` or `required`. The caller adds `streamKey` and `streams` to `call` and opens one connection per stream, as with [`run`](processes.md#pappai-run). A persistent process reaches the caller's stream by connecting to its socket with `{"stream": {"call": CALL_ID, "channel": "stdout"}}`; only the process that received the call can, not other processes of the APP. `pappai call` connects required streams always, and optional ones when the corresponding descriptor is redirected; `--result FILE` saves the result when stdout carries data; without it, a result other than `null` or `{}` goes to stderr. `cancel({id})` cancels an outstanding call with `pappai.cancelled`.
+
+The method's `timeoutMs` limits a call. A caller that wants to wait less passes its own `timeoutMs` in `call` (milliseconds, waiting in the queue and for streams included): the shorter of the two applies, so a caller never prolongs a call. Either way it fails with `pappai.timeout`. System methods answer at once and take no notice of it.
 
 An APP publishes an event of its contract with `publish({event, data, to?})`; the data must match `schema.data`, and `to` limits the receivers. `pappai publish EVENT [JSON]` and `pappai subscribe [NODE [PATTERN]]` do the same from the command line.
 

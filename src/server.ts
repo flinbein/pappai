@@ -3,7 +3,6 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { listenAdminSocket } from './admin-socket.ts';
-import { removeStaleTmp } from './process.ts';
 import { ConfigError, DEFAULT_CONFIG_PATH, loadConfig } from './config.ts';
 import { AppsRuntime } from './apps.ts';
 import { builtinOps } from './ops.ts';
@@ -36,7 +35,7 @@ async function main() {
   const cgroups = Cgroups.init();
   if (cgroups) cgroups.apply(['~'], config.limits ?? {});
   const ctx = createContext(db, {cgroups, config});
-  removeStaleTmp(ctx);
+  await ctx.tmp.sweep();
   ctx.apps = new AppsRuntime(ctx, builtinOps);
   const admin = await listenAdminSocket(adminPath, ctx);
   const http = createHttpServer(ctx);

@@ -98,13 +98,6 @@ test('memory kills are reported and workspace defaults stay applied', {skip: !cg
   assert.equal(readFileSync(join(w.ctx.cgroups!.pathFor(['~']), 'memory.max'), 'utf8').trim(), String(900 * 1024 * 1024));
 });
 
-test('the tmp limit bounds a node\'s /tmp', {skip: !cgroup || !linux}, async () => {
-  const w = world();
-  w.ctx.tree.setLimits(w.app, {tmp: 1024 * 1024});
-  await w.run(['sh', '-c', 'head -c 3000000 /dev/zero > /tmp/fill 2>&1; echo rc=$?']);
-  assert.ok(!w.output().includes('rc=0'), w.output());
-});
-
 test('pappai files read returns whole files over 1 MiB', {skip: !linux}, async () => {
   const w = world();
   const {listenAdminSocket} = await import('../src/admin-socket.ts');

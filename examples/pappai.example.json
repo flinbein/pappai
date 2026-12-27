@@ -3,6 +3,6 @@
   "listen": {"host": "0.0.0.0", "port": 8080},
   "paths": {"data": "/var/lib/pappai", "sockets": "/run/pappai-sockets", "tmp": "/var/lib/pappai/tmp", "web": "/opt/pappai-web/node_modules/@flinbein/pappai-web/dist"},
   "smtp": {"host": "smtp.example.org", "port": 465, "tls": "tls", "user": "pappai@example.org", "password": "change-me", "from": "pappai <pappai@example.org>"},
-  "limits": {"memory": 2147483648, "cpu": 2, "processes": 512, "tmp": 1073741824},
+  "limits": {"memory": 2147483648, "cpu": 2, "processes": 512},
   "apps": {"host": "pappai-app-{id}.localhost:3000"}
 }

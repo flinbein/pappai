@@ -155,6 +155,8 @@ const migrations: string[] = [
   CREATE INDEX link_requests_client ON link_requests(client);`,
   // The lease through which a lease for one call was made: it bounds the lent files and ends with it.
   `ALTER TABLE leases ADD COLUMN parent_lease TEXT;`,
+  // /tmp is on the disk and has no limit.
+  `UPDATE nodes SET limits = json_remove(limits, '$.tmp');`,
 ];
 
 export function openDatabase(file: string): DatabaseSync {

@@ -31,12 +31,12 @@ test('$.limits methods', async () => {
   const team = ctx.tree.create('~', 'team', {name: 'T'}).id;
   assert.deepEqual((await call(team, '$.limits.get')).result, {limits: {}, version: 1});
   conn.receive(Buffer.from(JSON.stringify({id: 99, method: 'subscriptions.add', params: {subscriptions: [{id: 'a'}]}}) + '\n'));
-  assert.deepEqual((await call(team, '$.limits.set', {limits: {memory: 1024 ** 3, cpu: 0.5, processes: 64, tmp: 256 * 1024 * 1024}, baseVersion: 1})).result, {version: 2});
+  assert.deepEqual((await call(team, '$.limits.set', {limits: {memory: 1024 ** 3, cpu: 0.5, processes: 64}, baseVersion: 1})).result, {version: 2});
   assert.ok(out.some(m => m.method === '$.event' && m.params.name === '$.limits.changed'));
   // Sizes are integers in bytes, at least 1 MiB; no unit strings.
-  for (const bad of [{memory: '1GiB'}, {tmp: '256MiB'}, {memory: 1048575}, {tmp: 1048576.5}, {cpu: 0}, {processes: 0}, {processes: 1.5}])
+  for (const bad of [{memory: '1GiB'}, {memory: 1048575}, {memory: 1048576.5}, {tmp: 1048576}, {cpu: 0}, {processes: 0}, {processes: 1.5}])
     assert.equal((await call(team, '$.limits.set', {limits: bad})).error.code, 'pappai.invalid_input', JSON.stringify(bad));
-  assert.ok((await call(team, '$.limits.set', {limits: {memory: 1048576, tmp: 1048576}})).result);
+  assert.ok((await call(team, '$.limits.set', {limits: {memory: 1048576}})).result);
   assert.equal((await call(team, '$.limits.set', {limits: {}, baseVersion: 1})).error.code, 'pappai.conflict');
   assert.ok('usage' in (await call(team, '$.limits.state')).result);
 });

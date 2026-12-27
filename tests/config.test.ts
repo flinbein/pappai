@@ -23,7 +23,7 @@ test('full config has no warnings', () => {
   const {config, warnings} = loadConfig(write({
     origin: 'http://localhost:3000', listen: {host: '127.0.0.1', port: 3000},
     smtp: {host: 'smtp.example', tls: 'starttls', user: 'u', password: 'p', from: 'pappai@example'},
-    limits: {memory: 1024 ** 3, cpu: 1.5, processes: 256, tmp: 512 * 1024 * 1024},
+    limits: {memory: 1024 ** 3, cpu: 1.5, processes: 256},
   }));
   assert.equal(config.smtp?.tls, 'starttls');
   assert.deepEqual(warnings, []);
@@ -35,7 +35,6 @@ test('unknown or invalid field names the field', () => {
   assert.throws(() => loadConfig(write({origin: 'ftp://x'})), /\/origin/);
   assert.throws(() => loadConfig(write({origin: 'https://x', limits: {memory: 'lots'}})), /\/limits\/memory/);
   assert.throws(() => loadConfig(write({origin: 'https://x', limits: {memory: '2GiB'}})), /\/limits\/memory/);
-  assert.throws(() => loadConfig(write({origin: 'https://x', limits: {tmp: 1024}})), /\/limits\/tmp/);
 });
 
 test('missing file', () => assert.throws(() => loadConfig('/nonexistent/pappai'), /\/nonexistent\/pappai/));

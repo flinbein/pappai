@@ -94,21 +94,18 @@ test('pinPath binds only what was checked: no links, by descriptor', {skip: proc
   assert.ok(pinPath(join(w.tmp, 'real')) > 2);
   assert.throws(() => pinPath(join(w.tmp, 'link')), (e: any) => e.data?.reason === 'unsafe_path');
   assert.throws(() => pinPath(join(w.tmp, 'dl', 'f')), (e: any) => e.data?.reason === 'unsafe_path', 'a link in a parent');
-  const args = bwrapArgs({node: 'n', plan: [], tmp: {size: 1024}, network: false, cwd: '/tmp', env: {}, forward: [{src: '/x', dst: '/tmp/x', mode: 'ro', fd: 4}], masks: [{path: '/tmp/x/s', file: false}]});
-  assert.deepEqual(args.slice(args.indexOf('--size'), args.indexOf('--size') + 3), ['--size', '1024', '--tmpfs']);
+  const args = bwrapArgs({node: 'n', plan: [], tmp: '/t', network: false, cwd: '/tmp', env: {}, forward: [{src: '/x', dst: '/tmp/x', mode: 'ro', fd: 4}], masks: [{path: '/tmp/x/s', file: false}]});
   assert.ok(args.join(' ').includes('--ro-bind-fd 4 /tmp/x --tmpfs /tmp/x/s'));
 });
 
-test('a lease process gets a sized tmpfs as /tmp; exclusions of /tmp keys are hidden', {skip: !linux}, async t => {
+test('a lease process gets a /tmp of its own; exclusions of /tmp keys are hidden', {skip: !linux}, async t => {
   const w = world(); t.after(() => w.stopAll());
   mkdirSync(join(w.tmp, 'dir', 'secret'), {recursive: true});
   writeFileSync(join(w.tmp, 'dir', 'ok'), 'OK');
   writeFileSync(join(w.tmp, 'dir', 'secret', 's'), 'S');
   writeFileSync(join(w.tmp, 'dir', 'hidden.txt'), 'H');
   const id = await w.lease({files: {open: [], keys: {d: {path: '/tmp/dir', access: 'R', exclude: ['/secret', '/hidden.txt', '/later']}}}, exec: true});
-  w.ctx.tree.setLimits(id, {tmp: 1024 * 1024});
   const c = await w.through(id);
-  assert.equal(await w.shell(c, 'awk \'$2=="/tmp" && $3=="tmpfs"\' /proc/mounts | grep -q size=1024k'), 0, 'tmpfs of the lease\'s size');
   assert.equal(await w.shell(c, 'grep -q OK /tmp/dir/ok && ! test -e /tmp/dir/secret/s && ! grep -q H /tmp/dir/hidden.txt'), 0);
 });
 

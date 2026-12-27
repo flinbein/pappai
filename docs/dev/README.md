@@ -18,7 +18,7 @@ Operators: [deployment](../deploy.md).
 |---|---|
 | Entry point, configuration | `src/server.ts`, `src/config.ts`, `src/context.ts`, `src/db.ts` |
 | Protocol and connections | `src/protocol.ts`, `src/connection.ts`, `src/ops.ts`, `src/admin-socket.ts`, `src/process-sockets.ts`, `src/streams.ts`, `src/events.ts` |
-| Tree and permissions | `src/tree.ts`, `src/rules.ts`, `src/selectors.ts`, `src/authorize.ts`, `src/system.ts` |
+| Tree and permissions | `src/tree.ts`, `src/rules.ts`, `src/selectors.ts`, `src/authorize.ts`, `src/access.ts`, `src/system.ts` |
 | Files | `src/grants.ts`, `src/keys.ts`, `src/files-state.ts`, `src/mount-plan.ts`, `src/files-api.ts`, `src/files-batch.ts`, `src/files-helper.py` |
 | Sandboxes | `src/sandbox.ts`, `src/process.ts`, `src/cgroups.ts`, `src/env.ts`, `src/terminal.ts`, `src/terminal-pty.py` |
 | Applications | `src/manifest.ts`, `src/apps.ts`, `src/substitute.ts`, `src/secrets.ts`, `src/app-http.ts`, `src/app-host.ts` |

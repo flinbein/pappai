@@ -31,12 +31,12 @@ test('pappai setup: a configurator writes secrets and submits a manifest through
   assert.deepEqual(w.ctx.leases.ofLessor(other), []);
 });
 
-test('a setup session needs the right to configure the app', async t => {
+test('a setup session needs the right to open one', async t => {
   const w = appWorld(); t.after(() => w.stopAll());
   const app = w.ctx.tree.create('~', 'app', {name: 'a', permissions: []}).id;
-  const user = w.ctx.tree.create('~', 'user', {name: 'u', permissions: [{node: app, methods: '$.app.setup'}]}).id;
+  const user = w.ctx.tree.create('~', 'user', {name: 'u', permissions: [{node: app, methods: '$.app.configure'}]}).id;
   assert.equal((await w.open(user).call(app, '$.app.setup')).error.code, 'pappai.permission_denied');
-  const admin = w.ctx.tree.create('~', 'user', {name: 'v', permissions: [{node: app, methods: ['$.app.setup', '$.app.configure']}]}).id;
+  const admin = w.ctx.tree.create('~', 'user', {name: 'v', permissions: [{node: app, methods: '$.app.setup'}]}).id;
   const A = w.open(admin);
   const lease = (await A.call(app, '$.app.setup')).result.lease;
   assert.ok(lease);

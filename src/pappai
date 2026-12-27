@@ -14,7 +14,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE [--tag NAME=VALUE]...] COMMA
   pappai discover [--description]
   pappai help NODE [FEATURE...] [--schema] [--doc] [--no-description]
   pappai checkPermissions JSON|@FILE
-  pappai call NODE METHOD [JSON|@FILE] [--read PATH]... [--write PATH]... [--lease JSON|@FILE] [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]
+  pappai call NODE METHOD [JSON|@FILE] [--read PATH]... [--write PATH]... [--lease JSON|@FILE] [--timeout MS] [--restrict NODE]... [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]
   pappai subscribe [NODE [PATTERN]]
   pappai publish EVENT [JSON] [--to SELECTOR]
   pappai secret list | secret set KEY [VALUE|-] [--delete]   (inside a handler process or a setup session)
@@ -142,6 +142,7 @@ def build_request(args):
         return build_files(rest)
     if op == 'call':
         flags = {}
+        extra = {}
         positional = []
         it = iter(rest)
         for a in it:
@@ -151,6 +152,13 @@ def build_request(args):
                 flags[a[5:]] = False
             elif a == '--result':
                 flags['result'] = next(it, None) or usage('--result requires FILE')
+            elif a == '--timeout':
+                ms = next(it, None) or usage('--timeout requires MS')
+                if not ms.isascii() or not ms.isdigit() or int(ms) < 1:
+                    usage('--timeout takes milliseconds, a positive integer')
+                extra['timeoutMs'] = int(ms)
+            elif a == '--restrict':
+                extra.setdefault('restrictPermissions', []).append(next(it, None) or usage('--restrict requires NODE'))
             elif a in ('--read', '--write'):
                 path = next(it, None) or usage(f'{a} requires PATH')
                 flags.setdefault('lend', []).append((os.path.abspath(path), 'R' if a == '--read' else 'RW'))
@@ -163,7 +171,7 @@ def build_request(args):
         if len(positional) not in (2, 3):
             usage('call requires NODE METHOD [JSON]')
         params = {'node': positional[0], 'method': positional[1], 'input': parse_json(positional[2]) if len(positional) == 3 else {}}
-        return 'call', dict(params, _flags=flags)
+        return 'call', dict(params, **extra, _flags=flags)
     if op == 'mcp':
         if not rest:
             return 'mcp', {}

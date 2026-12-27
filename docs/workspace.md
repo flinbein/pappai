@@ -30,8 +30,8 @@ pappai call 'TEAM_ID/+' '$.new.user' '{"name": "Ann", "account": "ACCOUNT_ID"}'
 
 ## Moving, cloning and deleting
 
-- **Move**: `$.new.move({node})` on the destination's `+`; the caller also needs `$.node.move` on the node. The node keeps its ID.
-- **Clone**: `$.new.clone({node, name?})` on the destination's `+`, with `$.node.clone` on the source. The copy gets new IDs and copies names, icons, descriptions, permissions, file settings, environment variables and group member lists. A cloned USER is bound to the same account. It also copies resource limits and APP manifests: a cloned APP is `stopped` until it is started. Leases and secrets are not copied.
+- **Move**: `$.new.move({node})` on the destination's `+`; the caller also needs the right `$.node.move` on the node. The node keeps its ID.
+- **Clone**: `$.new.clone({node, name?})` on the destination's `+`, with the right `$.node.clone` on the source. The copy gets new IDs and copies names, icons, descriptions, permissions, file settings, environment variables and group member lists. A cloned USER is bound to the same account. It also copies resource limits and APP manifests: a cloned APP is `stopped` until it is started. Leases and secrets are not copied.
 - **Delete**: `$.node.delete` on the node removes its subtree. Running APPs in it are stopped first, leases in it are revoked, and the deleted nodes leave every group that listed them. The workspace cannot be deleted.
 
 ## Finding nodes and features

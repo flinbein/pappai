@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { Mount } from '../src/mount-plan.ts';
-import { bwrapArgs, mountedTmpSize, prepareMounts, privateTmp, sandboxEnv, tmpMountArgs, tmpMountNeeded } from '../src/sandbox.ts';
+import { bwrapArgs, prepareMounts, sandboxEnv } from '../src/sandbox.ts';
 
 const linux = process.env.PAPPAI_TEST_BWRAP === '1';
 const r = '/workspace/projects/ricardo';
@@ -33,7 +33,8 @@ function host() {
   symlinkSync(join(outside, 'f'), join(key, 'pub', 'link'));
   const ro = join(root, 'ro'); mkdirSync(ro); writeFileSync(join(ro, 'r'), 'R');
   const single = join(root, 'single.txt'); writeFileSync(single, 'S');
-  return {root, key, outside, ro, single, tmp: privateTmp(join(root, 'tmproot'), 'n')};
+  const tmp = join(root, 'tmp'); mkdirSync(tmp);
+  return {root, key, outside, ro, single, tmp};
 }
 
 function run(h: ReturnType<typeof host>, plan: Mount[], script: string, network = false) {
@@ -71,23 +72,3 @@ test('missing key paths, symlinks and exclusions', {skip: !linux}, () => {
   assert.ok(existsSync(join(h.key, 'later')));
 });
 
-test('a private /tmp is mounted, then resized, naming the tmpfs source as busybox mount requires', () => {
-  assert.deepEqual(tmpMountArgs('/var/lib/pappai/tmp/x', 1024, false), ['-t', 'tmpfs', '-o', 'size=1024,mode=0700', 'tmpfs', '/var/lib/pappai/tmp/x']);
-  assert.deepEqual(tmpMountArgs('/var/lib/pappai/tmp/x', 2048, true), ['-o', 'remount,size=2048', 'tmpfs', '/var/lib/pappai/tmp/x']);
-});
-
-test('a private /tmp is remounted only when its size changes', () => {
-  const info = [
-    '25 1 0:22 / / rw,relatime - overlay overlay rw',
-    '40 25 0:35 / /var/lib/pappai/tmp/x rw,relatime - tmpfs tmpfs rw,size=1024k,mode=700',
-    '41 25 0:36 / /var/lib/pappai/tmp/y rw,relatime - tmpfs tmpfs rw,mode=700',
-  ].join('\n');
-  assert.equal(mountedTmpSize(info, '/var/lib/pappai/tmp/x'), 1024 * 1024);
-  assert.equal(mountedTmpSize(info, '/var/lib/pappai/tmp/y'), null, 'mounted without a size');
-  assert.equal(mountedTmpSize(info, '/var/lib/pappai/tmp/z'), undefined, 'not mounted');
-  assert.equal(tmpMountNeeded(info, '/var/lib/pappai/tmp/x', 1024 * 1024), null, 'same size: nothing to do');
-  assert.equal(tmpMountNeeded(info, '/var/lib/pappai/tmp/x', 1024 * 1024 - 100), null, 'the kernel rounds up to whole pages');
-  assert.equal(tmpMountNeeded(info, '/var/lib/pappai/tmp/x', 2 * 1024 * 1024), 'remount');
-  assert.equal(tmpMountNeeded(info, '/var/lib/pappai/tmp/y', 1024 * 1024), 'remount');
-  assert.equal(tmpMountNeeded(info, '/var/lib/pappai/tmp/z', 1024 * 1024), 'mount');
-});

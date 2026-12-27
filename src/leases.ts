@@ -1,7 +1,6 @@
 // Leases: LEASE nodes under an APP or USER lessor, their holders, state and lifecycle.
 // A lease's rpc rules are the permissions of its node, so its structural path (LEASE → lessor → …) gives the
 // intersection with the lessor's rights; its files are the open rules of its node over the keys the lessor opened.
-import { authorize } from './authorize.ts';
 import type { Connection, Context, Tag } from './connection.ts';
 import { validateFiles, type FilesSettings, type Mode } from './files-format.ts';
 import { covers, modeAt, rank } from './grants.ts';
@@ -9,6 +8,7 @@ import { computeKeys } from './keys.ts';
 import { atField, PappaiError } from './protocol.ts';
 import { validateRules, type Rules } from './rules.ts';
 import { selects, validateSelector, type Selector } from './selectors.ts';
+import type { Snapshot } from './tree.ts';
 
 export type Exec = true | {network: false};
 export type Delegate = boolean | number | Selector;
@@ -29,7 +29,6 @@ const SUSPENDED: Kind[] = ['connection', 'process', 'stream'];
 const invalid = (message: string, path?: string) => new PappaiError('pappai.invalid_input', message, path ? {path} : undefined);
 const denied = (message: string) => new PappaiError('pappai.permission_denied', message);
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const noReadOnly = () => false;
 
 export function validateExec(value: unknown): Exec | null {
   if (value === undefined || value === null || value === false) return null;
@@ -181,10 +180,10 @@ export class LeasesRuntime {
     for (const h of row.holders) this.ctx.bus.direct(h.node, row.id, name, {lease: row.id, ...data});
   }
 
-  // $.new.lease on LESSOR/+.
-  // opts.ephemeral: a lease for the duration of one call, hidden from the tree; with files only it needs no lend permit.
+  // $.new.lease on LESSOR/+. Who may lend to whom is decided before (src/access.ts).
+  // opts.ephemeral: a lease for the duration of one call, hidden from the tree.
   // opts.parentLease: the lease through which it is made (files only); it bounds what is lent.
-  create(conn: Connection, lessor: string, input: any, opts: {ephemeral?: boolean; noPermit?: boolean; parentLease?: string} = {}): {id: string} {
+  create(conn: Connection, lessor: string, input: any, opts: {ephemeral?: boolean; parentLease?: string} = {}): {id: string} {
     const lessorNode = this.ctx.tree.get(lessor)!;
     const rpc: Rules = input.rpc === undefined ? [] : input.rpc === true ? null : atField('rpc', () => validateRules(input.rpc));
     const tmp = input.files === true;
@@ -202,9 +201,6 @@ export class LeasesRuntime {
       const n = snap.nodes.get(h);
       if (!n) throw new PappaiError('pappai.not_found', `No node ${h}`);
       if (n.type !== 'app' && n.type !== 'user') throw invalid('Holders are apps and users', '/to');
-      // Lending to oneself (a saved sandbox profile, an MCP client of one's own) needs no permit.
-      if (!conn.identity.owner && !opts.noPermit && h !== lessor && authorize(snap, lessor, {type: 'lease', node: h, data: input}, {isReadOnly: noReadOnly}) !== 'allowed')
-        throw denied(`The lessor may not lend to ${h}`);
     }
     // A lease made by one of the lessor's processes lends that process's /tmp (a call's private /tmp with its tempFiles),
     // not the lessor's shared one. Through a lease only a process of that lease has a /tmp here (see enterLease).
@@ -250,23 +246,22 @@ export class LeasesRuntime {
     return {lease: node.id};
   }
 
-  // $.lease.holders.add: a holder, from its own connection, within delegate and its own lend permit.
+  // Whether delegate lets this holder add the node (its own lend permit is a separate need of the method).
+  mayAddHolder(snap: Snapshot, id: string, holder: string, node: string): boolean {
+    const row = this.get(id)!;
+    const adder = row.holders.find(h => h.node === holder);
+    const d = row.delegate;
+    return !!adder && (d === true || (typeof d === 'number' ? adder.depth < d : d !== false && selects(snap, d as Selector, row.lessor, node)));
+  }
+
+  // $.lease.holders.add.
   addHolder(conn: Connection, id: string, node: string) {
     const row = this.get(id)!;
     const snap = this.ctx.tree.snapshot();
     const n = snap.nodes.get(node);
     if (!n) throw new PappaiError('pappai.not_found', `No node ${node}`);
     if (n.type !== 'app' && n.type !== 'user') throw invalid('Holders are apps and users', '/node');
-    let depth = 0;
-    if (!conn.identity.owner) {
-      const adder = row.holders.find(h => h.node === conn.identity.nodeId);
-      const d = row.delegate;
-      const allowed = !!adder && (d === true || (typeof d === 'number' ? adder.depth < d : d !== false && selects(snap, d as Selector, row.lessor, node)));
-      if (!allowed) throw denied('The lease does not let you add holders');
-      // The lend permit sees the lease object, so that a JSON Schema permit can match it.
-      if (authorize(snap, conn.identity.nodeId, {type: 'lease', node, data: this.#object(row)}, {isReadOnly: noReadOnly}) !== 'allowed') throw denied(`You may not lend to ${node}`);
-      depth = adder!.depth + 1;
-    }
+    const depth = conn.identity.owner ? 0 : row.holders.find(h => h.node === conn.identity.nodeId)!.depth + 1;
     if (row.holders.some(h => h.node === node)) return {};
     const holders = [...row.holders, {node, depth}];
     this.ctx.db.prepare('UPDATE leases SET holders = ? WHERE node_id = ?').run(JSON.stringify(holders), id);
@@ -276,7 +271,8 @@ export class LeasesRuntime {
   }
 
   // The lease in the shape of $.new.lease input, for lend permits given as JSON Schema.
-  #object(row: LeaseRow) {
+  object(id: string) {
+    const row = this.get(id)!;
     const node = this.ctx.tree.get(row.id)!;
     const files = this.ctx.tree.files(row.id).files;
     const rules = this.ctx.tree.permissions(row.id).permissions;
@@ -299,11 +295,13 @@ export class LeasesRuntime {
   }
 
   // A holder may only bring the expiry earlier.
-  holderMaySet(id: string, input: Record<string, unknown>): boolean {
+  holderMaySet(id: string, input: unknown): boolean {
     const row = this.get(id)!;
+    if (!isObject(input)) return false;
     const keys = Object.keys(input);
     if (keys.length !== 1 || keys[0] !== 'expires') return false;
-    const next = parseExpires(input.expires);
+    let next: number | null;
+    try { next = parseExpires(input.expires); } catch { return false; }
     return next !== null && (row.expires === null || next <= row.expires);
   }
 

@@ -4,9 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-// memory and tmp in bytes, cpu in cores, processes a count.
-export type Limits = {memory?: number; cpu?: number; processes?: number; tmp?: number};
-// The smallest memory or tmp limit.
+// memory in bytes, cpu in cores, processes a count.
+export type Limits = {memory?: number; cpu?: number; processes?: number};
+// The smallest memory limit.
 export const MIN_SIZE = 1024 * 1024;
 // The JSON Schema of limits, shared by $.limits.set and the configuration file.
 export const limitsSchema = (describe = false) => {
@@ -17,7 +17,6 @@ export const limitsSchema = (describe = false) => {
       memory: {type: 'integer', minimum: MIN_SIZE, ...d('Memory in bytes, at least 1048576 (1 MiB); for example 1073741824 is 1 GiB.')},
       cpu: {type: 'number', exclusiveMinimum: 0, ...d('CPU cores, for example 1.5.')},
       processes: {type: 'integer', minimum: 1, ...d('The most processes and threads at once.')},
-      tmp: {type: 'integer', minimum: MIN_SIZE, ...d('Size of /tmp in bytes, at least 1048576 (1 MiB).')},
     },
   };
 };

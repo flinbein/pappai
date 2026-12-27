@@ -40,7 +40,7 @@ test('help without features is a compact index of top-level entries', async () =
   assert.deepEqual(Object.keys(r['$.node']).sort(), ['description', 'provides', 'type', 'version']);
   assert.equal(r['$.node'].type, 'document');
   assert.equal(r['$.node'].version, '1');
-  assert.deepEqual(r['$.node'].provides, {methods: 5, events: 3});
+  assert.deepEqual(r['$.node'].provides, {methods: 3, documents: 2, events: 3});
   assert.deepEqual(r['$.access'].provides, {events: 1});
 });
 
