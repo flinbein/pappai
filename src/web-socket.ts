@@ -106,7 +106,7 @@ export function serveWeb(ctx: Context, req: IncomingMessage, ws: WebSocket, iden
 }
 
 // The web terminal /api/ws/terminal?as=ID: the first text frame is {"start": {rows, cols, argv?}}; binary frames are the
-// terminal's bytes both ways; later text frames {"resize": {rows, cols}}. The controller answers {"exit": …} or
+// terminal's bytes both ways; later text frames {"resize": {rows, cols, …}}. The controller answers {"exit": …} or
 // {"error": …} as a text frame and closes. Closing the socket stops the process.
 export function serveTerminal(ctx: Context, req: IncomingMessage, ws: WebSocket, identity: Identity) {
   const abort = new AbortController();

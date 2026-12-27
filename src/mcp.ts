@@ -73,7 +73,8 @@ class StreamState {
 
 const str = {type: 'string'};
 const obj = (properties: Record<string, object>, required: string[] = []) => ({type: 'object', properties, required, additionalProperties: false});
-const size = obj({rows: {type: 'integer'}, cols: {type: 'integer'}}, ['rows', 'cols']);
+const pixels = {pixelWidth: {type: 'integer'}, pixelHeight: {type: 'integer'}};
+const size = obj({rows: {type: 'integer'}, cols: {type: 'integer'}, ...pixels}, ['rows', 'cols']);
 export const TOOLS = [
   {name: 'pappai_me', description: 'The identity of this session.', inputSchema: obj({}), annotations: {readOnlyHint: true}},
   {name: 'pappai_discover', description: 'Nodes visible to this session, under node (default ~).', inputSchema: obj({node: str, description: {type: 'boolean'}}), annotations: {readOnlyHint: true}},
@@ -91,7 +92,7 @@ export const TOOLS = [
   {name: 'pappai_subscribe', description: 'Subscribes to events; read them with pappai_stream_read.', inputSchema: obj({node: {}, events: {}}), annotations: {readOnlyHint: true}},
   {name: 'pappai_stream_read', description: 'Reads what a stream produced, waiting up to waitMs (at most 25000) for something new.', inputSchema: obj({streamId: str, waitMs: {type: 'integer'}}, ['streamId']), annotations: {readOnlyHint: true}},
   {name: 'pappai_stream_write', description: 'Writes text to a stream\'s input.', inputSchema: obj({streamId: str, data: str}, ['streamId', 'data'])},
-  {name: 'pappai_stream_resize', description: 'Changes the size of a stream\'s terminal.', inputSchema: obj({streamId: str, rows: {type: 'integer'}, cols: {type: 'integer'}}, ['streamId', 'rows', 'cols'])},
+  {name: 'pappai_stream_resize', description: 'Changes the size of a stream\'s terminal.', inputSchema: obj({streamId: str, rows: {type: 'integer'}, cols: {type: 'integer'}, ...pixels}, ['streamId', 'rows', 'cols'])},
   {name: 'pappai_stream_close_input', description: 'Closes a stream\'s input.', inputSchema: obj({streamId: str}, ['streamId'])},
   {name: 'pappai_stream_cancel', description: 'Cancels a stream\'s call or process, or ends a subscription.', inputSchema: obj({streamId: str}, ['streamId'])},
 ];
@@ -215,7 +216,7 @@ export class McpSession {
       }
       case 'pappai_stream_write': stream().input?.write(String(a.data)); return {};
       case 'pappai_stream_close_input': stream().input?.end(); return {};
-      case 'pappai_stream_resize': return this.request('resize', {id: stream().requestId, rows: a.rows, cols: a.cols});
+      case 'pappai_stream_resize': return this.request('resize', {id: stream().requestId, rows: a.rows, cols: a.cols, ...(a.pixelWidth !== undefined ? {pixelWidth: a.pixelWidth} : {}), ...(a.pixelHeight !== undefined ? {pixelHeight: a.pixelHeight} : {})});
       case 'pappai_stream_cancel': {
         const s = stream();
         if (s.requestId === undefined) { await this.request('subscriptions.delete', {ids: [String(a.streamId)]}); this.#streams.delete(String(a.streamId)); return {}; }

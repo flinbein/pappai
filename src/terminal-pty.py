@@ -1,19 +1,20 @@
 """Runs a program on a PTY inside the sandbox: stdin -> terminal, terminal -> stdout.
-Usage: terminal-pty.py ROWS COLS -- PROGRAM [ARG...]. Descriptor 3, when open, carries JSON lines {"rows", "cols"}.
+Usage: terminal-pty.py ROWS COLS WIDTH HEIGHT -- PROGRAM [ARG...], the width and height in pixels or 0. Descriptor 3,
+when open, carries JSON lines {"rows", "cols", "pixelWidth"?, "pixelHeight"?}.
 The exit status is the program's (128 + signal when killed)."""
 import fcntl, json, os, pty, select, struct, sys, termios
 
 
-def winsize(fd, rows, cols):
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+def winsize(fd, rows, cols, width, height):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, width, height))
 
 
 def main():
-    rows, cols = int(sys.argv[1]), int(sys.argv[2])
-    argv = sys.argv[4:]
+    size = [int(n) for n in sys.argv[1:5]]
+    argv = sys.argv[6:]
     pid, master = pty.fork()
     if pid == 0:
-        winsize(0, rows, cols)
+        winsize(0, *size)
         try:
             os.execvp(argv[0], argv)
         except OSError as e:
@@ -56,7 +57,7 @@ def main():
                     line, pending = pending.split(b'\n', 1)
                     try:
                         size = json.loads(line)
-                        winsize(master, int(size['rows']), int(size['cols']))
+                        winsize(master, int(size['rows']), int(size['cols']), int(size.get('pixelWidth', 0)), int(size.get('pixelHeight', 0)))
                     except (ValueError, KeyError, TypeError, OSError):
                         pass
     _, status = os.waitpid(pid, 0)

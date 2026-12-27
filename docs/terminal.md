@@ -10,7 +10,7 @@ The panel talks to `/api/ws/terminal?as=ID`; the frames are described in [transp
 
 ## From the CLI
 
-In the container's root shell, `pappai run sh` starts a shell in the sandbox of the current identity, and `pappai --as LEASE run sh` one through a lease. `run` connects stdin, stdout and stderr but allocates no PTY; see [`pappai run`](processes.md#pappai-run).
+In the container's root shell, `pappai run --tty sh` starts a shell in the sandbox of the current identity, and `pappai --as LEASE run --tty sh` one through a lease. Without `--tty`, `run` connects stdin, stdout and stderr and allocates no PTY; see [`pappai run`](processes.md#pappai-run).
 
 ## As an APP method
 

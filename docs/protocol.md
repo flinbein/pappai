@@ -28,9 +28,9 @@ These are methods of the connection itself, not of a node:
 | `discover`, `help`, `checkPermissions` | [Find nodes and features](workspace.md#finding-nodes-and-features), [check an action](permissions.md#checking-permissions) |
 | `as({node, tag?})` | Switch the connection to a lease it holds, optionally under a [tag](leases.md#working-through-a-lease); an owner connection may switch once to any node |
 | `call({node, method, input?, version?, lease?, timeoutMs?, restrictPermissions?, streamKey?, streams?, terminal?})` | Call a system method (`$.…`) or an APP feature ([calls](apps.md#calls-streams-and-events)); a `version` other than the one `help` shows fails with `pappai.version_mismatch`, an unknown field with `pappai.invalid_input` |
-| `cancel({id})`, `resize({id, rows, cols})` | Cancel a call or resize its terminal, by request ID; a size may follow the request at once, before its streams connect |
+| `cancel({id})`, `resize({id, rows, cols, pixelWidth?, pixelHeight?})` | Cancel a call or resize its terminal, by request ID; a size may follow the request at once, before its streams connect |
 | `publish({event, data, to?, version?})` | Publish an event of the caller's APP contract, optionally only [to some nodes](apps.md#who-receives-an-event) or checking its version |
-| `run({argv, cwd?, env?, rpc?, forward?, streamKey, streams})` | Start a process in the identity's sandbox ([`pappai run`](processes.md#pappai-run)) |
+| `run({argv, cwd?, env?, rpc?, forward?, terminal?, streamKey, streams})` | Start a process in the identity's sandbox ([`pappai run`](processes.md#pappai-run)) |
 | `subscriptions.add`, `set`, `delete`, `get` | Manage the connection's subscriptions: `[{id, node?, events?}]`. `events` takes the same forms as in [permissions](permissions.md), a JSON Schema for the event's data included |
 | `files.*`, `files.batch.*` | [File operations](files.md#file-operations) and [batches](files.md#batches) |
 | `account.*` | [Your own account](accounts.md#your-own-account), on web connections only |

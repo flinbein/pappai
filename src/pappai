@@ -23,7 +23,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE [--tag NAME=VALUE]...] COMMA
   pappai return JSON | throw ERROR_JSON | fail REASON | update JSON   (inside a handler process)
   pappai handler subscriptions get | add JSON | set JSON | delete ID...   (inside a handler process)
   pappai files ls|stat|read|write|mkdir|rm|mv|cp|access [OPTION...] [--] PATH...
-  pappai run [--rpc] [--forward SRC:DST[:ro|rw]]... [--forward-holder SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]
+  pappai run [--tty] [--rpc] [--forward SRC:DST[:ro|rw]]... [--forward-holder SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]
   pappai mcp [--tools NAME,...]   (an MCP server on stdin and stdout, acting as this socket's identity)"""
 
 SOCKETS = ('/run/pappai/rpc.sock', '/run/pappai-admin/rpc.sock')
@@ -235,6 +235,8 @@ def build_run(rest):
             break
         if opt == '--rpc':
             params['rpc'] = True
+        elif opt == '--tty':
+            params['_tty'] = True
         elif opt == '--env' and rest:
             name, sep, value = rest.pop(0).partition('=')
             if not sep or not name:
@@ -282,7 +284,7 @@ def pump(source, sink, close_sink=None, counter=None):
 
 def run_process(path, identity, params):
     key = uuid.uuid4().hex + uuid.uuid4().hex
-    params = dict(params, streamKey=key, streams=['stdin', 'stdout', 'stderr'])
+    tty = params.pop('_tty', False)
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     conn.connect(path)
     reader = Replies(conn)
@@ -291,7 +293,9 @@ def run_process(path, identity, params):
         reply = reader.wait(0)
         if reply is None or 'error' in reply:
             return report(reply)
-    send(conn, {'id': 1, 'method': 'run', 'params': params})
+    if tty:
+        return run_status(on_terminal(conn, reader, path, 'run', params))
+    send(conn, {'id': 1, 'method': 'run', 'params': dict(params, streamKey=key, streams=['stdin', 'stdout', 'stderr'])})
     channels = {}
     for name in ('stdin', 'stdout', 'stderr'):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -308,6 +312,10 @@ def run_process(path, identity, params):
     reply = reader.wait(1)
     for t in threads[1:]:
         t.join(timeout=5)
+    return run_status(reply)
+
+
+def run_status(reply):
     if reply is None or 'error' in reply:
         return report(reply)
     result = reply['result']
@@ -349,12 +357,22 @@ def lend_for_call(conn, reader, flags):
         keys[name] = {'origin': src['origin'], 'key': src['key'], 'path': rel, 'access': access}
     return lease
 
-def call_with_terminal(conn, reader, path, params, flags):
-    """Runs the method on a terminal: raw keyboard in, terminal output out, window size changes sent with resize."""
+def terminal_size():
+    """The size of the terminal of this process; the pixels are there when the terminal tells them."""
+    import fcntl, struct, termios
+    try:
+        rows, cols, width, height = struct.unpack('HHHH', fcntl.ioctl(sys.stdout.fileno(), termios.TIOCGWINSZ, bytes(8)))
+    except OSError:
+        rows, cols, width, height = 24, 80, 0, 0
+    size = {'rows': min(rows, 1000) or 24, 'cols': min(cols, 1000) or 80}
+    return dict(size, pixelWidth=width, pixelHeight=height) if width and height else size
+
+
+def on_terminal(conn, reader, path, method, params):
+    """Runs a request on this terminal: raw keyboard in, terminal output out, window size changes sent with resize."""
     import signal, termios, tty as ttymod
-    size = os.get_terminal_size() if sys.stdout.isatty() else os.terminal_size((24, 80))
     key = uuid.uuid4().hex + uuid.uuid4().hex
-    send(conn, {'id': 1, 'method': 'call', 'params': dict(params, streamKey=key, streams=['terminal'], terminal={'rows': size.lines, 'cols': size.columns})})
+    send(conn, {'id': 1, 'method': method, 'params': dict(params, streamKey=key, streams=['terminal'], terminal=terminal_size())})
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.connect(path)
     s.sendall((json.dumps({'stream': {'key': key, 'channel': 'terminal'}}) + '\n').encode())
@@ -362,9 +380,8 @@ def call_with_terminal(conn, reader, path, params, flags):
     counter = [100]
 
     def resized(*_):
-        now = os.get_terminal_size()
         counter[0] += 1
-        send(conn, {'id': counter[0], 'method': 'resize', 'params': {'id': 1, 'rows': now.lines, 'cols': now.columns}})
+        send(conn, {'id': counter[0], 'method': 'resize', 'params': dict(terminal_size(), id=1)})
     try:
         if saved:
             ttymod.setraw(sys.stdin.fileno())
@@ -377,7 +394,7 @@ def call_with_terminal(conn, reader, path, params, flags):
     finally:
         if saved:
             termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, saved)
-    return finish_call(reply, flags, printed=True)
+    return reply
 
 def call_with_streams(path, identity, params, flags):
     """Calls a method, connecting the streams it declares (required always, optional when redirected)."""
@@ -409,7 +426,7 @@ def call_with_streams(path, identity, params, flags):
     if tty is True or (tty is None and declared.get('terminal') and sys.stdin.isatty() and sys.stdout.isatty()):
         if not declared.get('terminal') and entry is not None:
             usage(f'{params["method"]} does not declare a terminal')
-        return call_with_terminal(conn, reader, path, params, flags)
+        return finish_call(on_terminal(conn, reader, path, 'call', params), flags, printed=True)
     streams = []
     for name, redirected in (('stdin', not sys.stdin.isatty()), ('stdout', not sys.stdout.isatty())):
         level = declared.get(name)
