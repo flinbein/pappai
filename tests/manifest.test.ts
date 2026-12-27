@@ -83,3 +83,10 @@ test('configure an app, contract, events and help', async () => {
   assert.equal(authorize(snap, reader, {type: 'call', node: app, method: 'echo.say'}, {isReadOnly}), 'allowed');
   assert.equal(authorize(snap, reader, {type: 'call', node: app, method: 'echo.dump'}, {isReadOnly}), 'denied');
 });
+
+test('names of variables in run.env are checked with the manifest', () => {
+  const run = (env: object) => ({handlers: {h: {run: {command: '/bin/true', env}}}, features: {}});
+  assert.ok(validateManifest(run({TELEGRAM_TOKEN: '{{secret.t}}', _x1: 1})));
+  for (const name of ['PAPPAI_TOKEN', 'A-B', '1A', '']) assert.equal(pathOf(run({[name]: 'x'})), `/handlers/h/run/env/${name}`);
+  assert.throws(() => validateManifest(run({PAPPAI_TOKEN: 'x'})), /PAPPAI_ is reserved/);
+});

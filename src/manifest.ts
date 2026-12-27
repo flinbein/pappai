@@ -1,5 +1,6 @@
 // The manifest of the built-in controller: named handlers that run processes and the features (contract) they serve.
 import { Ajv } from 'ajv';
+import { envNameError } from './env.ts';
 import { PappaiError } from './protocol.ts';
 import { validateNames } from './rules.ts';
 import { validateSelector } from './selectors.ts';
@@ -41,7 +42,13 @@ function checkRun(run: unknown, at: string) {
   if (typeof run.command !== 'string' || !run.command || /\{\{/.test(run.command)) throw invalid('command is a literal path', `${at}/command`);
   if ('args' in run && !Array.isArray(run.args)) throw invalid('args must be an array', `${at}/args`);
   if ('args' in run && readsSecret(run.args)) throw invalid('Secrets cannot be passed in args; use env, stdin or tempFiles', `${at}/args`);
-  if ('env' in run && !isObject(run.env)) throw invalid('env must be an object', `${at}/env`);
+  if ('env' in run) {
+    if (!isObject(run.env)) throw invalid('env must be an object', `${at}/env`);
+    for (const name of Object.keys(run.env)) {
+      const problem = envNameError(name);
+      if (problem) throw invalid(problem, `${at}/env/${name}`);
+    }
+  }
   if ('stdout' in run && run.stdout !== 'json' && run.stdout !== 'text') throw invalid('stdout is json or text', `${at}/stdout`);
   if ('tempFiles' in run) {
     if (!isObject(run.tempFiles)) throw invalid('tempFiles must be an object', `${at}/tempFiles`);

@@ -45,7 +45,7 @@ A method that takes files or rights for the time of a call declares `lease`: `tr
 | `concurrency`, `queue` | Simultaneous calls (default 16 persistent, 4 per call) and waiting calls (default 100); a full queue fails with `pappai.queue_full` |
 | `timeoutMs` | Time limit of a call including the queue (default 5 minutes, `null` for none). A feature's `timeoutMs` overrides it |
 | `onFailure` | `"error"` moves the APP to `error` when a process fails; otherwise only the call fails |
-| `inheritEnv` | `false` drops the [environment variables](environment.md) of the node; a list of names keeps only those. `run.env` is always set |
+| `inheritEnv` | `false` drops the [environment variables](environment.md) of the node; a list of names keeps only those. `run.env` is always set; its names use letters, digits and `_`, and the prefix `PAPPAI_` is reserved |
 
 `tempFiles` are written by the controller into a fresh directory for each process, which becomes that process's `/tmp`, and are removed when it exits. A process with `tempFiles` therefore does not see the APP's shared `/tmp`. Environment variables never appear on a command line.
 
@@ -107,7 +107,22 @@ Substitutions work only in `run`. A string is a template: `"--name={{input.name}
 
 The method's `timeoutMs` limits a call. A caller that wants to wait less passes its own `timeoutMs` in `call` (milliseconds, waiting in the queue and for streams included): the shorter of the two applies, so a caller never prolongs a call. Either way it fails with `pappai.timeout`. System methods answer at once and take no notice of it.
 
-An APP publishes an event of its contract with `publish({event, data, to?})`; the data must match `schema.data`, and `to` limits the receivers. `pappai publish EVENT [JSON]` and `pappai subscribe [NODE [PATTERN]]` do the same from the command line.
+An APP publishes an event of its contract with `publish({event, data, to?})`; the data must match `schema.data`, and `to` [limits the receivers](#who-receives-an-event). `pappai publish EVENT [JSON] [--to SELECTOR]` and `pappai subscribe [NODE [PATTERN]]` do the same from the command line.
+
+### Who receives an event
+
+A node receives an event when it has subscribed to it and its [permissions](permissions.md) (`events`) allow it. `to` narrows this further to the nodes of a [selector](permissions.md#node-selectors), relative to the publisher; it gives nobody a right to the event.
+
+A [lease](leases.md) is a receiver of its own: what works through it is addressed by the ID of the lease, not of its lessor, and needs an `events` rule in the lease's `rpc`.
+
+| `to` | Receivers |
+| --- | --- |
+| `APP` | Handlers and connections of the APP, not its leases |
+| `LEASE` | Whoever works through that lease, not its lessor or the holder itself |
+| `[APP, LEASE]` | Both |
+| `[APP, "APP/*"]` | The APP and its direct children, all its leases included |
+
+To answer the sender of a call later, publish to `call.lease ?? call.from`: `call.from` of a call through a lease is the lessor. If the event concerns data of one receiver only, always give `to`, since anyone with the right to the event may subscribe to it.
 
 ## Terminals
 

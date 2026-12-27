@@ -38,6 +38,7 @@ A holder that serves several users of one lease can mark its connection: `as({no
 - A holder may give a process it starts through the lease something of its own: `pappai --as LEASE run --forward-holder SRC:DST[:ro|rw] …` binds a path from the holder's keys or `/tmp`, with no more than the holder's access. It is the one way for a process to see more than the lease gives, and only the connection with which the holder entered the lease can ask for it, not the processes of the lease. Everything else, such as the network, stays the lessor's. The path cannot contain a symbolic link, and directories with pappai's own sockets are refused.
 - `files.*` through a lease see the same view and do not need `exec`.
 - `publish` through a lease publishes the lessor's event when the lease's rules allow that event on the lessor.
+- Events reach a connection through the lease when the lease's rules allow them. An event published `to` the lessor [does not reach its leases](apps.md#who-receives-an-event).
 
 ## Lifecycle
 

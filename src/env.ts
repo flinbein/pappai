@@ -9,7 +9,10 @@ export type EnvPart = string | {$: string} | {$key: string; origin?: string};
 export type EnvSettings = {inherit?: boolean; vars: Record<string, string | EnvPart[] | null>};
 export type EnvError = {name: string; reason: 'missing_variable' | 'key_not_open'};
 
-export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Why a name cannot be set by a node, a manifest or a launch, or null.
+export const envNameError = (name: string): string | null =>
+  ENV_NAME.test(name) && !name.startsWith('PAPPAI_') ? null : `Invalid environment variable ${name}: names use letters, digits and _, do not start with a digit, and PAPPAI_ is reserved`;
 const invalid = (message: string, path: string) => new PappaiError('pappai.invalid_input', message, {path});
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -20,7 +23,8 @@ export function validateEnv(value: unknown): EnvSettings {
   if (!isObject(value.vars)) throw invalid('vars must be an object', '/vars');
   for (const [name, v] of Object.entries(value.vars)) {
     const at = `/vars/${name}`;
-    if (!ENV_NAME.test(name) || name.startsWith('PAPPAI_')) throw invalid('Variable names use letters, digits and _; PAPPAI_ is reserved', at);
+    const problem = envNameError(name);
+    if (problem) throw invalid(problem, at);
     if (v === null || typeof v === 'string') continue;
     if (!Array.isArray(v)) throw invalid('A value is a string, a list of parts or null', at);
     v.forEach((part, i) => {

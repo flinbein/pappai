@@ -7,7 +7,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, rea
 import type { Duplex, Readable, Writable } from 'node:stream';
 import { authorize } from './authorize.ts';
 import type { Context, Identity, Op } from './connection.ts';
-import { computeEnv } from './env.ts';
+import { computeEnv, envNameError } from './env.ts';
 import { isAbsolutePath } from './files-format.ts';
 import { covers, modeAt, normalizeGrants, cap } from './grants.ts';
 import { accessOf, computeKeys } from './keys.ts';
@@ -36,7 +36,6 @@ export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: b
 };
 export type LaunchResult = {exitCode: number | null; signal: string | null; reason?: string};
 
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const socketDir = (ctx: Context) => ctx.config?.paths.sockets ?? join(tmpdir(), 'pappai-sockets');
 const denied = (message: string) => new PappaiError('pappai.permission_denied', message);
 
@@ -160,7 +159,9 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   if (!Array.isArray(argv) || !argv.length || !argv.every(a => typeof a === 'string' && !a.includes('\0'))) throw new PappaiError('pappai.invalid_input', 'argv must be a non-empty array of strings without NUL');
   const env = opts.env ?? {};
   for (const [k, v] of Object.entries(env)) {
-    if (!ENV_NAME.test(k) || k.startsWith('PAPPAI_') || typeof v !== 'string' || v.includes('\0')) throw new PappaiError('pappai.invalid_input', `Invalid environment variable ${k}`);
+    const problem = envNameError(k);
+    if (problem) throw new PappaiError('pappai.invalid_input', problem);
+    if (typeof v !== 'string' || v.includes('\0')) throw new PappaiError('pappai.invalid_input', `The value of the environment variable ${k} must be a string without NUL`);
   }
   if (opts.cwd !== undefined && (typeof opts.cwd !== 'string' || opts.cwd.includes('\0'))) throw new PappaiError('pappai.invalid_input', 'Invalid working directory');
   const cancelled = () => new PappaiError('pappai.cancelled', 'The connection closed');
