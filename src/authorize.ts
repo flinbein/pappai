@@ -62,9 +62,9 @@ export function authorize(snap: Snapshot, subject: string, action: Action,
     for (const next of [...(parent ? [parent] : []), ...g]) if (!seen.has(next)) { seen.add(next); reach.push(next); }
   }
   const levels = new Map(reach.map(n => [n, level(snap, n, action, levelOpts)]));
-  // An APP always may call its own application methods, whatever the levels above say; a lease of the APP still needs
-  // its own rule, because only the lessor's result is replaced.
-  const self = action.type === 'call' && !action.method.startsWith('$.') && snap.nodes.get(action.node)?.type === 'app' ? action.node : null;
+  // An APP always may call its own application methods and read its own help, whatever the levels above say; a lease of
+  // the APP still needs its own rule, because only the lessor's result is replaced.
+  const self = (action.type === 'help' || (action.type === 'call' && !action.method.startsWith('$.'))) && snap.nodes.get(action.node)?.type === 'app' ? action.node : null;
   const f = new Map<string, Decision>(reach.map(n => [n, n === self ? 'allowed' : 'denied']));
   for (let changed = true; changed;) {
     changed = false;

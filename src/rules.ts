@@ -110,6 +110,8 @@ export function matchesEvent(filter: NameSelector, name: string, data: unknown):
   return Object.entries(filter).some(([pattern, schema]) => matchesName(pattern, name) && (schema === true || compile(schema)(data ?? {}) === true));
 }
 
+const gives = (filter: unknown) => !!filter && (typeof filter !== 'object' || Object.keys(filter).length > 0);
+
 type Match = 'no' | 'yes' | 'unknown';
 
 // Whether the rule's capability field matches the action (name and data), ignoring the node selector.
@@ -132,7 +134,9 @@ function matchCapability(rule: Rule, action: Action, opts: LevelOptions): Match 
       }
       return matchesName(filter, name) ? 'yes' : 'no';
     }
-    case 'help': return rule.discover ? 'yes' : 'no';
+    // An estimate by the node alone: whoever may use a feature of the node reads its whole help. A prohibition of some
+    // features says nothing about the others, so only one of discover hides the help.
+    case 'help': return rule.discover || (!rule.deny && (gives(rule.methods) || gives(rule.events))) ? 'yes' : 'no';
     case 'lease': {
       if (!rule.lease) return 'no';
       if (rule.lease === true) return 'yes';

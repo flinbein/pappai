@@ -52,6 +52,20 @@ test('help lists methods by node type', async () => {
   assert.deepEqual((await open(bot).req('help', {node: sales})).result, {});
 });
 
+test('help of a node that one may call but not discover', async () => {
+  const {ctx, bot, secret, sales, open} = world();
+  const app = ctx.tree.create(sales, 'app', {name: 'agent', permissions: [{node: secret, methods: 'x.run'}]}).id;
+  const a = open(app);
+  // Every level of the path has to allow it.
+  ctx.tree.setPermissions(sales, [{node: './**', methods: true}]);
+  assert.deepEqual((await a.req('help', {node: secret})).result, {});
+  ctx.tree.setPermissions(sales, [{node: secret, events: true}]);
+  assert.ok('$.node' in (await a.req('help', {node: secret})).result);
+  assert.ok(!(await a.req('discover')).result.nodes.some((x: any) => x.id === secret));
+  // An APP may always call its own methods, and so read about them.
+  assert.ok('$.node' in (await open(bot).req('help', {node: bot})).result);
+});
+
 test('checkPermissions', async () => {
   const {ana, bot, secret, open} = world();
   const a = open(ana);

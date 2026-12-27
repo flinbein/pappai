@@ -51,7 +51,7 @@ Without `features` only entries with no listed ancestor are shown: a compact ind
 
 and `{"node": "APP_ID", "features": ["deploy", "deploy.*"], "schema": true, "doc": true}` returns the `deploy` manual with its methods, their schemas and its event.
 
-System interfaces appear as documents named after them (`$.node`, `$.files`, `$.app`, …, `$.new` on `NODE/+`) with their methods and events below: every node type that supports an interface implements it the same way, at version `"1"`. Their `doc` explains each interface; the [protocol reference](protocol.md#system-interfaces) lists them. An APP adds the features of its current [contract](apps.md#features-and-documents); `$.app.contract.changed` tells that its catalog changed. `help` needs the `discover` permit on the node; a node the caller cannot see, a missing node and an empty selection all answer `{}`.
+System interfaces appear as documents named after them (`$.node`, `$.files`, `$.app`, …, `$.new` on `NODE/+`) with their methods and events below: every node type that supports an interface implements it the same way, at version `"1"`. Their `doc` explains each interface; the [protocol reference](protocol.md#system-interfaces) lists them. An APP adds the features of its current [contract](apps.md#features-and-documents); `$.app.contract.changed` tells that its catalog changed. `help` needs a rule that lets the caller [discover or use the node](permissions.md#reading-help); a node without one, a missing node and an empty selection all answer `{}`.
 
 ## Events
 

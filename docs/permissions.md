@@ -24,7 +24,7 @@ A rule names its target with `node` and grants one or more capabilities. The fir
 | --- | --- |
 | `methods` | Calling methods: `true`, a name pattern, an ordered list of patterns, or an object mapping patterns to JSON Schemas of the input |
 | `events` | Receiving events from the target, in the same forms |
-| `discover` | Seeing the target in `discover` and reading its `help` |
+| `discover` | Seeing the target in `discover` and reading its [`help`](#reading-help) |
 | `checkPermissions` | Checking the target's permissions |
 | `lease` | Lending rights to the target: `true` or a JSON Schema of the lease |
 | `membership` | Taking part in the target group |
@@ -34,6 +34,12 @@ A rule names its target with `node` and grants one or more capabilities. The fir
 Schemas in rules cannot use `$id`, `$ref` or anchors. Name patterns split on dots. `*` matches one part and a trailing `**` matches the rest. In a list, the first matching entry decides, `!pattern` excludes and `true` matches everything else: `["!$.**", true]` allows application methods but no system methods.
 
 A method or feature marked `readOnly` promises not to change anything. The mark comes from the application, so it is a hint, not a guarantee.
+
+## Reading help
+
+Whoever may use a node may read how. `help` needs a rule for the node with `discover`, `methods` or `events` at every level; only the `node` selector counts, not the names or schemas. So `{"node": "BOT_APP", "methods": "message.send"}` is enough to read the whole catalog of `BOT_APP`, also the features that the rule does not allow, while the node stays out of `discover`. `checkPermissions` tells whether a call is allowed.
+
+A rule with `deny` hides the help only when it names `discover`; put it before the rules that allow something: `{"node": "SECRET_APP", "discover": true, "deny": true}`. An APP always may read its own help.
 
 ## Node selectors
 

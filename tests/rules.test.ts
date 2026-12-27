@@ -53,6 +53,22 @@ test('capabilities without nodes and other actions', () => {
   assert.equal(decide([{node: './**', lease: true}], {type: 'lease', node: 'A'}), 'allowed');
 });
 
+test('help follows any rule that lets one use the node, by its selector alone', () => {
+  const help = (rules: unknown, node = 'A') => decide(rules, {type: 'help', node});
+  assert.equal(help([{node: 'A', methods: 'x.run'}]), 'allowed');
+  assert.equal(help([{node: 'A', methods: {'x.run': {properties: {n: {const: 1}}}}}]), 'allowed');
+  assert.equal(help([{node: './**', events: 'x.done'}]), 'allowed');
+  assert.equal(help([{node: 'A', methods: true}], 'X'), 'denied');
+  assert.equal(decide([{node: 'A', methods: true}], {type: 'discover', node: 'A'}), 'denied', 'the tree stays hidden');
+  // Such rules are often given for the whole workspace and say nothing about calls.
+  assert.equal(help([{node: true, membership: true, checkPermissions: true, lease: true, network: true, http: true}]), 'denied');
+  assert.equal(help([{node: 'A', methods: false, events: []}]), 'denied');
+  // A narrow prohibition leaves the rest of the node usable; only one of discover hides its help.
+  assert.equal(help([{node: 'A', methods: '$.**', deny: true}, {node: 'A', methods: true}]), 'allowed');
+  assert.equal(help([{node: 'A', methods: true, deny: true}]), 'denied');
+  assert.equal(help([{node: 'A', discover: true, deny: true}, {node: 'A', methods: true}]), 'denied');
+});
+
 test('invalid rules', () => {
   const path = (rules: unknown) => { try { validateRules(rules); } catch (e: any) { assert.equal(e.code, 'pappai.invalid_input'); return e.data?.path; } assert.fail('accepted'); };
   assert.equal(path([{extra: 1}]), '/0/extra');
