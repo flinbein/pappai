@@ -60,7 +60,7 @@ A connection through a lease may lend too, but only `files`, and only what the l
 pappai call REVIEWER_APP review.run --read /tmp/report.md --write /workspace/out
 ```
 
-`--read` and `--write` lend paths for the call: paths in `/tmp` directly, other paths through the key that gives the caller access. The handler reads them through the lease (here `run.env` has `"LEASE": "{{call.lent}}"`):
+`--read` and `--write` lend paths for the call: paths in `/tmp` directly, other paths through the key that gives the caller access. A path must exist: to let the target create a file, lend its folder. The handler reads them through the lease (here `run.env` has `"LEASE": "{{call.lent}}"`):
 
 ```sh
 pappai --as "$LEASE" files read /tmp/report.md
