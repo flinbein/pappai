@@ -35,7 +35,8 @@ async function main() {
   const cgroups = Cgroups.init();
   if (cgroups) cgroups.apply(['~'], config.limits ?? {});
   const ctx = createContext(db, {cgroups, config});
-  await ctx.tmp.sweep();
+  // It lists what to remove before anything can start, and removes it in the background.
+  void ctx.tmp.sweep();
   ctx.apps = new AppsRuntime(ctx, builtinOps);
   const admin = await listenAdminSocket(adminPath, ctx);
   const http = createHttpServer(ctx);

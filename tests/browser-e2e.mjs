@@ -360,7 +360,7 @@ async function setup() {
     listen: {host: '0.0.0.0', port: 8080},
     paths: {web: '/opt/pappai-web'},
     smtp: {host: 'host.docker.internal', port: smtpPort, user: 'e2e', password: 'e2e', from: 'pappai <pappai@e2e.test>'},
-    limits: {memory: 1024 ** 3, cpu: 2, processes: 512, tmp: 256 * 1024 * 1024},
+    limits: {memory: 1024 ** 3, cpu: 2, processes: 512},
     apps: {host: `pappai-app-{id}.localhost:${port}`},
   };
   const configFile = path.join(TMP, 'pappai.json');
