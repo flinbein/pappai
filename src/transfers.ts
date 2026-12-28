@@ -17,7 +17,7 @@ const PROGRESS_MS = 500;
 
 type Chosen = {name: string; size: number};
 type Transfer = {id: string; conn: Connection; abort: AbortController; bytes: number; progress(count: number): void; end(): void;
-  choose?: (files: unknown) => void; files?: Chosen[]};
+  choose?: (files: unknown) => void; files?: Chosen[]; asked: Set<number>};
 type Download = {account: string; streamKey: string; sent?: number; sentNow?: () => void; serve(res: ServerResponse): Promise<void>};
 export type Downloads = Map<string, Download>;
 
@@ -51,7 +51,7 @@ export function terminalTransfers(ctx: Context, account: string | undefined, sen
     if (signal.aborted) throw cancelled('The terminal ended');
     const id = randomBytes(16).toString('hex'), abort = new AbortController();
     let timer: NodeJS.Timeout | undefined;
-    const t: Transfer = {id, conn, abort, bytes: 0,
+    const t: Transfer = {id, conn, abort, bytes: 0, asked: new Set(),
       progress(count: number) {
         t.bytes += count;
         timer ??= setTimeout(() => { timer = undefined; send({transferProgress: {id, bytes: t.bytes}}); }, PROGRESS_MS);
@@ -78,6 +78,8 @@ export function terminalTransfers(ctx: Context, account: string | undefined, sen
   const download: Op = async (params, conn) => {
     const {name, size, streamKey} = object(params);
     if (!isFileName(name)) throw invalid('name is the name of a file, without a folder');
+    // The panel shows the name; these would display another extension than the file has.
+    if (/[\u202a-\u202e\u2066-\u2069]/.test(name)) throw invalid('name has characters that change the text direction');
     if (size !== undefined && !isSize(size)) throw invalid('size is a number of bytes');
     if (account === undefined) throw new PappaiError('pappai.permission_denied', 'The terminal has no account');
     const t = open(conn);
@@ -150,6 +152,7 @@ export function terminalTransfers(ctx: Context, account: string | undefined, sen
       const chosen = new Promise<Chosen[]>((resolve, reject) => {
         t.choose = files => {
           t.choose = undefined;
+          if (Array.isArray(files) && files.length > MAX_FILES) return reject(new PappaiError('pappai.failed', `At most ${MAX_FILES} files at once`, {reason: 'too_many'}));
           const ok = Array.isArray(files) && files.length > 0 && files.length <= (multiple === true ? MAX_FILES : 1)
             && files.every(f => f && isFileName(f.name) && isSize(f.size)) && new Set(files.map(f => f.name)).size === files.length;
           if (!ok) return reject(new PappaiError('pappai.failed', 'The browser offered files with unusable names', {reason: 'names'}));
@@ -168,8 +171,9 @@ export function terminalTransfers(ctx: Context, account: string | undefined, sen
   const receive: Op = async (params, conn) => {
     const {transfer, index, streamKey} = object(params);
     const t = transfers.get(transfer);
-    const file = t?.conn === conn ? t.files?.[index] : undefined;
+    const file = t?.conn === conn && !t.asked.has(index) ? t.files?.[index] : undefined;   // each file once
     if (!t || !file) throw t || typeof transfer !== 'string' ? invalid('No such file') : cancelled();
+    t.asked.add(index);
     const wait = ctx.streams.expect(streamKey, conn.identity.nodeId, ['browser', 'program'], ctx.streamTimeoutMs ?? 10_000, t.abort.signal);
     wait.catch(() => {});
     send({transferSend: {id: t.id, index, key: streamKey}});

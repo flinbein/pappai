@@ -661,6 +661,8 @@ async function limitsScenario() {
   await ed.locator('#limit-cpu').fill('-1');
   await seen(ed.locator('.limit-row [role="alert"]'));
   await ed.locator('.setting-actions').getByRole('button', {name: 'Discard'}).click();
+  // Too little memory for the handlers of later scenarios.
+  pcall(S.research, '$.limits.set', {limits: {}, baseVersion: pcall(S.research, '$.limits.get').version});
 }
 
 async function membersScenario() {
@@ -1223,6 +1225,9 @@ async function transfersScenario() {
 
   // Later, and for the second request of one command: a line under the terminal, in every tab.
   const other = await page.context().newPage();
+  track(other, 'alice-twin');
+  // Like a duplicated tab: the same identity, whatever this browser chose last.
+  await other.addInitScript(saved => { for (const [k, v] of Object.entries(saved)) sessionStorage.setItem(k, v); }, await page.evaluate(() => ({...sessionStorage})));
   await other.goto(page.url());
   await other.locator('#nav-terminal').click();
   await other.locator('.terminal-tree [data-terminal]').first().click();
@@ -1253,6 +1258,7 @@ async function transfersScenario() {
   await requests.getByRole('button', {name: 'Cancel'}).click();
   await shows('stop-1', 'a cancelled download fails');
   await page.locator('.terminal-column').getByRole('button', {name: 'Close terminal', exact: true}).click({modifiers: ['Shift']});
+  await gone(page.locator('.terminal-column .xterm'));
 
   // A computer file dropped on a program.
   await openFiles(page, '/workspace/e2e-up');
@@ -1268,6 +1274,7 @@ async function transfersScenario() {
   await page.keyboard.press('Enter');
   await shows('count-5', 'the program reads the dropped file');
   await page.locator('.terminal-column').getByRole('button', {name: 'Close terminal', exact: true}).click({modifiers: ['Shift']});
+  await gone(page.locator('.terminal-column .xterm'));
   await go(page, '/');
 }
 

@@ -22,12 +22,12 @@ The panel talks to `/api/ws/terminal?as=ID`; the frames are described in [transp
 
 - When you have just entered the command, the browser opens its file dialog or starts the download at once. Otherwise the request waits in a line under the terminal, in every tab that shows it; the first answer counts. There is no time limit, Ctrl+C or **Cancel** ends it, and a terminal has at most 8 open transfers.
 - `upload --prompt TEXT` sets the text of the request; without it the request shows the command.
-- `upload -d` creates `DIR` when needed. When a name exists already, nothing is uploaded and the names are listed; `--force` replaces the files.
+- `upload -d` takes at most 1000 files and creates `DIR` when needed. When a name exists already, nothing is uploaded and the names are listed; `--force` replaces the files.
 - `upload FILE` replaces the file only after everything arrived. `upload > FILE` does not: the shell empties the file first.
 - `upload` without `FILE` refuses to print a binary file on the terminal.
 - `download --name NAME` sets the name; without it, stdin becomes `terminal-DATE-TIME.txt`, or `.bin` when it does not look like text.
 - `download` takes one file, not a folder: `tar cz -C DIR . | download --name dir.tgz`.
-- Messages go to stderr. The status is 0 only when every byte was transferred; for `download` this means that the browser received them, not that it saved the file.
+- Messages go to stderr. The status is 0 only when every byte was transferred; for `download` this means that they were sent to the browser, not that it saved the file.
 
 A computer file dropped on a program in **Files** opens a shell with `upload --id ID | ./program` typed. The ID is random and gives that file once, in that terminal; afterwards the same command asks for a file.
 

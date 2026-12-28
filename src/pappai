@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """pappai command: a client of the pappai protocol over a unix socket."""
 import base64
+import contextlib
 import itertools
 import json
 import os
@@ -709,7 +710,11 @@ def download(path, params):
     import time
     file, name, size, first = params['path'], params.get('name'), None, b''
     if file is None:
+        if sys.stdin is None:
+            raise TransferError('stdin is closed')
         source = sys.stdin.buffer.raw
+        # Another program may have left it non-blocking; a read without data would look like the end.
+        os.set_blocking(source.fileno(), True)
         first = source.read(65536) or b''
         if name is None:
             name = time.strftime('terminal-%Y-%m-%d-%H%M%S') + ('.txt' if TextCheck()(first) else '.bin')
@@ -722,7 +727,7 @@ def download(path, params):
         if stat.S_ISREG(info.st_mode) and info.st_size:
             size = info.st_size
         if name is None:
-            name = re.sub(r'[\x00-\x1f\x7f-\x9f\\]', '_', os.fsencode(os.path.basename(file)).decode('utf-8', 'replace'))
+            name = re.sub(r'[\x00-\x1f\x7f-\x9f\\\u202a-\u202e\u2066-\u2069]', '_', os.fsencode(os.path.basename(file)).decode('utf-8', 'replace'))
     conn, reader = connect_transfer(path)
     key = uuid.uuid4().hex + uuid.uuid4().hex
     send(conn, {'id': 1, 'method': 'terminal.download', 'params': dict({'name': name, 'streamKey': key}, **({} if size is None else {'size': size}))})
@@ -762,27 +767,31 @@ def receive(path, conn, reader, request, transfer_id, index, sink):
     key = uuid.uuid4().hex + uuid.uuid4().hex
     send(conn, {'id': request, 'method': 'terminal.upload.receive', 'params': {'transfer': transfer_id, 'index': index, 'streamKey': key}})
     try:
-        with open_stream(path, key, 'program') as stream:
-            while True:
-                data = stream.recv(65536)
-                if not data:
-                    break
-                sink(data)
+        stream = open_stream(path, key, 'program')
     except ConnectionError:
-        pass   # the reply says why
+        stream = None   # the reply says why
+    with stream or contextlib.nullcontext():
+        while stream:
+            try:
+                data = stream.recv(65536)
+            except ConnectionError:
+                break
+            if not data:
+                break
+            sink(data)
     transfer_reply(reader.wait(request), 'upload')
 
 
 def save(target, replace, fill):
     """Fills a temporary file next to target, then puts it in place at once."""
-    target = os.path.realpath(target)
-    folder = os.path.dirname(target)
-    exists = os.path.lexists(target)
-    direct = exists and not os.path.isfile(target)   # a device or a pipe
-    if direct:
+    # A device or a pipe. Before realpath: the link of /dev/stdout to a pipe names no file.
+    if os.path.exists(target) and not os.path.isfile(target):
         with open(target, 'wb') as f:
             fill(f.write)
         return
+    target = os.path.realpath(target)
+    folder = os.path.dirname(target)
+    exists = os.path.lexists(target)
     # A single file lent to a sandbox can be written while its folder cannot.
     beside = os.access(folder, os.W_OK)
     temporary = os.path.join(folder if beside else '/tmp', f'.pappai-{uuid.uuid4().hex}.part')
@@ -818,7 +827,7 @@ def upload(path, params):
     if many:
         if os.path.exists(folder) and not os.path.isdir(folder):
             raise TransferError(f'{folder} is not a folder')
-    elif file is not None:
+    elif file is not None and (not os.path.exists(file) or os.path.isfile(file) or os.path.isdir(file)):
         if os.path.isdir(file):
             raise TransferError(f'{file} is a folder; use: upload -d {file}')
         parent = os.path.dirname(os.path.realpath(file))

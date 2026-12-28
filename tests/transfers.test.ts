@@ -254,3 +254,56 @@ test('a terminal has at most 8 open transfers, and its end ends them', {skip: !l
   await s.wait(() => !s.w.ctx.downloads!.size, 'end of the transfers');
   assert.equal((await s.get(id)).status, 404);
 });
+
+test('download waits for a stdin that another program left non-blocking', {skip: !linux}, async t => {
+  const s = await terminal(t);
+  const r = s.run(`(echo one; sleep 1; echo two) | (python3 -c 'import os; os.set_blocking(0, False)'; download --name x)`);
+  assert.equal(await (await s.get((await s.asked()).id)).text(), 'one\ntwo\n');
+  assert.equal((await r.done()).status, 0);
+  const closed = await s.run('download <&-').done();
+  assert.equal(closed.status, 1);
+  assert.match(closed.text, /error: stdin is closed/);
+});
+
+test('upload writes to pipes, and a reader that leaves is no interruption', {skip: !linux}, async t => {
+  const s = await terminal(t);
+  const pipe = s.run('upload /dev/stdout | wc -c');
+  await s.give((await s.asked()).id, {a: 'hello'});
+  assert.match((await pipe.done()).text, /\b5\s/);
+  for (const size of [3, 2_000_000]) {
+    const left = s.run('upload | true');
+    await sleep(300);
+    await s.give((await s.asked()).id, {a: 'x'.repeat(size)}).catch(() => {});
+    assert.doesNotMatch((await left.done()).text, /interrupted|Exception|Traceback/);
+  }
+});
+
+test('a chosen file is sent once, and names cannot reorder themselves', {skip: !linux}, async t => {
+  const s = await terminal(t);
+  writeFileSync(join(s.tmp, 'again.py'), `
+import json, socket
+c = socket.socket(socket.AF_UNIX); c.connect('/run/pappai/rpc.sock'); f = c.makefile('rw')
+def ask(i, method, params):
+    f.write(json.dumps({'id': i, 'method': method, 'params': params}) + '\\n'); f.flush()
+    return json.loads(f.readline())
+r = ask(1, 'terminal.upload', {'prompt': 'p'})['result']
+for i in (2, 3):
+    f.write(json.dumps({'id': i, 'method': 'terminal.upload.receive', 'params': {'transfer': r['transfer'], 'index': 0, 'streamKey': str(i) * 32}}) + '\\n')
+f.flush()
+print('second:', json.loads(f.readline()))
+`);
+  const r = s.run('python3 again.py');
+  const {id} = await s.asked();
+  s.answer({transferFiles: {id, files: [{name: 'a', size: 1}]}});
+  assert.match((await r.done()).text, /second: \{'id': 3, 'error': .*No such file/);
+  assert.equal(s.frames.filter(f => f.transferSend).length, 1);
+  writeFileSync(join(s.tmp, 'invoice\u202efdp.exe'), 'x');
+  const renamed = s.run('download invoice*'), asked = await s.asked();
+  assert.equal(asked.name, 'invoice_fdp.exe');
+  s.answer({transferCancel: {id: asked.id}});
+  await renamed.done();
+  assert.match((await s.run(`download --name "$(printf 'a\\342\\200\\256b')" again.py`).done()).text, /direction/);
+  const many = s.run('upload -d all');
+  s.answer({transferFiles: {id: (await s.asked()).id, files: Array.from({length: 1001}, (_, i) => ({name: 'f' + i, size: 0}))}});
+  assert.match((await many.done()).text, /At most 1000 files/);
+});
