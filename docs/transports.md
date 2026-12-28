@@ -10,6 +10,7 @@ Every transport carries the same protocol: `{id, method, params}` answered with 
 | `/api/ws/web?as=ID` | a panel tab | [the chosen identity](accounts.md#choosing-an-identity) |
 | `/api/ws/terminal?as=ID` | a terminal tab | the chosen identity |
 | `/api/files/…`, `/api/files-zip` | the browser | the chosen identity |
+| `/api/transfers/ID` | the browser | the account that has the terminal |
 | `pappai mcp`, `POST /api/mcp` | MCP clients | the socket's identity, or the lease of an OAuth token |
 
 ## HTTP limits

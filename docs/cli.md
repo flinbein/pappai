@@ -28,6 +28,7 @@ A result is one JSON line on stdout with exit status 0. An error is the error ob
 | `publish EVENT [JSON] [--to SELECTOR]` | Publish an event of the caller's APP |
 | `files ls\|stat\|read\|write\|mkdir\|rm\|mv\|cp\|access [OPTION...] [--] PATH...` | [File operations](files.md#file-operations) |
 | `run [--tty] [--rpc] [--forward SRC:DST[:ro\|rw]]... [--forward-holder SRC:DST[:ro\|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]` | Start a process in the identity's sandbox ([processes](processes.md#pappai-run)) |
+| `upload [FILE \| -d [DIR] [--force]] [--prompt TEXT]`, `download [FILE] [--name NAME]` | Move files between a terminal of the panel and its browser; also available as `upload` and `download` ([terminals](terminal.md#files-between-the-terminal-and-the-browser)) |
 | `mcp [--tools NAME,...]` | Serve MCP on stdio ([MCP](transports.md#mcp)) |
 | `setup APP -- PROGRAM [ARG...]`, `submit MANIFEST_JSON` | [Setup sessions](app-setup.md#setup-sessions) |
 | `secret list`, `secret set KEY [VALUE\|-] [--delete]` | Secrets of the APP, inside its handler or a setup session; `-` reads the value from stdin |

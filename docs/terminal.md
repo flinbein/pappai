@@ -8,6 +8,31 @@ The terminal opens with the tab's identity: one of your USERs, a lease one of th
 
 The panel talks to `/api/ws/terminal?as=ID`; the frames are described in [transports](transports.md#web-sockets).
 
+### Files between the terminal and the browser
+
+| Command | Does |
+|---|---|
+| `upload` | Writes a file that you choose in the browser to stdout |
+| `upload FILE` | Saves it as `FILE`, replacing an existing file |
+| `upload -d [DIR]` | Saves one or more files in `DIR` (default `.`) under their names and prints their paths |
+| `download` | Sends stdin to the browser, from the keyboard until Ctrl+D |
+| `download FILE` | Sends `FILE` under its name |
+
+`pappai upload` and `pappai download` are the same commands.
+
+- When you have just entered the command, the browser opens its file dialog or starts the download at once. Otherwise the request waits in a line under the terminal, in every tab that shows it; the first answer counts. There is no time limit, Ctrl+C or **Cancel** ends it, and a terminal has at most 8 open transfers.
+- `upload --prompt TEXT` sets the text of the request; without it the request shows the command.
+- `upload -d` creates `DIR` when needed. When a name exists already, nothing is uploaded and the names are listed; `--force` replaces the files.
+- `upload FILE` replaces the file only after everything arrived. `upload > FILE` does not: the shell empties the file first.
+- `upload` without `FILE` refuses to print a binary file on the terminal.
+- `download --name NAME` sets the name; without it, stdin becomes `terminal-DATE-TIME.txt`, or `.bin` when it does not look like text.
+- `download` takes one file, not a folder: `tar cz -C DIR . | download --name dir.tgz`.
+- Messages go to stderr. The status is 0 only when every byte was transferred; for `download` this means that the browser received them, not that it saved the file.
+
+A computer file dropped on a program in **Files** opens a shell with `upload --id ID | ./program` typed. The ID is random and gives that file once, in that terminal; afterwards the same command asks for a file.
+
+The commands work only in shell terminals of the panel: not under `pappai run`, in APP handlers or in method terminals.
+
 ## From the CLI
 
 In the container's root shell, `pappai run --tty sh` starts a shell in the sandbox of the current identity, and `pappai --as LEASE run --tty sh` one through a lease. Without `--tty`, `run` connects stdin, stdout and stderr and allocates no PTY; see [`pappai run`](processes.md#pappai-run).

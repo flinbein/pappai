@@ -1194,6 +1194,80 @@ async function terminalScenario() {
   await go(page, '/');
 }
 
+// upload and download between a shell of the panel and the browser.
+async function transfersScenario() {
+  const {page} = S.A;
+  sh('rm -rf /workspace/e2e-up && mkdir -p /workspace/e2e-up && printf \'#!/bin/sh\\necho "count-$(wc -c)"\\n\' > /workspace/e2e-up/count.sh && chmod 755 /workspace/e2e-up/count.sh && printf "file text" > /workspace/e2e-up/out.txt');
+  await go(page, '/');
+  await openFiles(page, '/workspace');
+  await menuItem(await fileMenu(page, '/workspace/e2e-up'), 'Open shell here').click();
+  const rows = page.locator('.terminal-column .xterm-rows').first();
+  const shows = (text, what) => until(async () => (await rows.innerText()).includes(text), what);
+  await shows('#', 'the prompt');
+  const focus = () => page.locator('.terminal-column .terminal-screen').first().click();
+  const requests = page.locator('.terminal-column .terminal-transfer');
+  const content = async download => readFileSync(await download.path(), 'utf8');
+  await focus();
+
+  // Right after Enter: at once.
+  let download = page.waitForEvent('download');
+  await page.keyboard.type('download out.txt; echo "code-$?"\n');
+  assert((await download).suggestedFilename() === 'out.txt', 'the download has the name of the file');
+  assert(await content(await download) === 'file text', 'the download has the content');
+  await shows('code-0', 'download succeeds');
+  let chooser = page.waitForEvent('filechooser');
+  await page.keyboard.type('clear; upload in.txt; echo "up-$?"\n');
+  await (await chooser).setFiles({name: 'x.txt', mimeType: 'text/plain', buffer: Buffer.from('from the browser')});
+  await shows('up-0', 'upload succeeds');
+  assert(sh('cat /workspace/e2e-up/in.txt').trim() === 'from the browser', 'the file arrived');
+
+  // Later, and for the second request of one command: a line under the terminal, in every tab.
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  await other.locator('#nav-terminal').click();
+  await other.locator('.terminal-tree [data-terminal]').first().click();
+  await page.bringToFront();
+  await focus();   // takes the terminal back from the other tab
+  await gone(page.locator('.terminal-column .terminal-view[data-readonly]'));
+  await sleep(500);
+  await focus();
+  await page.keyboard.type('clear; sleep 7; upload -d many --prompt "Two files, please"; echo "many-$?"\n');
+  await seen(requests.getByText('Two files, please'));
+  const twin = other.locator('.terminal-column .terminal-transfer');
+  await seen(twin.getByText('Two files, please'));
+  await seen(other.locator('.terminal-tree [aria-label="Waits for a file"]'));
+  await page.screenshot({path: path.join(tmpdir(), 'pappai-transfer-rows.png')});
+  chooser = other.waitForEvent('filechooser');
+  await twin.getByRole('button', {name: 'Choose files'}).click();
+  await (await chooser).setFiles(['a', 'b'].map(name => ({name, mimeType: 'text/plain', buffer: Buffer.from(name)})));
+  await shows('many-0', 'both files are saved');
+  await gone(requests);
+  await gone(twin);
+  await other.close();
+  assert(sh('cat /workspace/e2e-up/many/a /workspace/e2e-up/many/b').trim() === 'ab', 'both files arrived');
+  await focus();
+  await page.keyboard.type('clear; sleep 7; download out.txt; echo "stop-$?"\n');
+  await requests.getByRole('button', {name: 'Cancel'}).click();
+  await shows('stop-1', 'a cancelled download fails');
+  await page.locator('.terminal-column').getByRole('button', {name: 'Close terminal', exact: true}).click({modifiers: ['Shift']});
+
+  // A computer file dropped on a program.
+  await openFiles(page, '/workspace/e2e-up');
+  const program = fileRow(page, '/workspace/e2e-up/count.sh');
+  await seen(program);
+  await program.evaluate(el => {
+    const data = new DataTransfer();
+    data.items.add(new File(['12345'], 'five.txt'));
+    for (const type of ['dragenter', 'dragover', 'drop']) el.dispatchEvent(new DragEvent(type, {dataTransfer: data, bubbles: true, cancelable: true}));
+  });
+  await shows('| ./count.sh', 'the command is typed');
+  await focus();
+  await page.keyboard.press('Enter');
+  await shows('count-5', 'the program reads the dropped file');
+  await page.locator('.terminal-column').getByRole('button', {name: 'Close terminal', exact: true}).click({modifiers: ['Shift']});
+  await go(page, '/');
+}
+
 async function methodTerminal() {
   const {page} = S.A;
   const tools = pcall(`${S.research}/+`, '$.new.app', {name: 'Tools', permissions: []}).id;
@@ -1376,7 +1450,7 @@ try {
     ['limits', limitsScenario, ['create']], ['members', membersScenario, ['create']],
     ['app', appScenario, ['create']], ['features', featuresScenario, ['create']], ['lease', leaseScenario, ['create']],
     ['user-stop', userStop, ['two-tabs']], ['files', filesScenario, ['sign-in']], ['holds-source', holdsSource, ['sign-in']], ['clone', cloneScenario, ['create', 'files', 'two-tabs']],
-    ['terminal', terminalScenario, ['sign-in']], ['method-terminal', methodTerminal, ['create']],
+    ['terminal', terminalScenario, ['sign-in']], ['transfers', transfersScenario, ['sign-in']], ['method-terminal', methodTerminal, ['create']],
     ['accounts', accountsScenario, ['create']], ['connect', connectScenario, ['sign-in']], ['email-change', emailChange, ['sign-in']], ['console', consoleScenario, ['sign-in']],
   ];
   // PAPPAI_E2E_ONLY also runs the scenarios the chosen ones need.
