@@ -132,8 +132,10 @@ export function serveTerminal(ctx: Context, req: IncomingMessage, ws: WebSocket,
       if (!m.start || started) return;
       const size = terminalSize(m.start);
       const argv = Array.isArray(m.start.argv) && m.start.argv.length ? m.start.argv : [];
+      const cwd = m.start.cwd ?? '';
+      if (typeof cwd !== 'string' || cwd.includes('\0') || (cwd && !cwd.startsWith('/'))) throw new PappaiError('pappai.invalid_input', 'cwd is an absolute path');
       started = true;
-      launch(ctx, identity, terminalArgv(argv, size), {env: {TERM: 'xterm-256color'}, cwd: m.start.cwd, rpc: true, signal: abort.signal,
+      launch(ctx, identity, terminalArgv(argv, size, cwd), {env: {TERM: 'xterm-256color'}, rpc: true, signal: abort.signal,
         stdio: {stdin: term, stdout: term}, trustedForward: [PTY_FORWARD], channel: control.channel})
         .then(r => finish({exit: r}), e => finish({error: e instanceof PappaiError ? e.toJSON() : {code: 'pappai.failed', message: 'Cannot start the terminal'}}));
     } catch (e) {

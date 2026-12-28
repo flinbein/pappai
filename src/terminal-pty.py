@@ -1,6 +1,6 @@
 """Runs a program on a PTY inside the sandbox: stdin -> terminal, terminal -> stdout.
-Usage: terminal-pty.py ROWS COLS WIDTH HEIGHT -- [PROGRAM [ARG...]], the width and height in pixels or 0. Without a
-program it runs $SHELL, or /bin/sh when $SHELL is not set or cannot start. Descriptor 3,
+Usage: terminal-pty.py ROWS COLS WIDTH HEIGHT CWD -- [PROGRAM [ARG...]], the width and height in pixels or 0, CWD the
+folder to start in or empty. Without a program it runs $SHELL, or /bin/sh when $SHELL is not set or cannot start. Descriptor 3,
 when open, carries JSON lines {"rows", "cols", "pixelWidth"?, "pixelHeight"?}.
 The exit status is the program's (128 + signal when killed)."""
 import fcntl, json, os, pty, select, struct, sys, termios
@@ -22,10 +22,17 @@ def run_shell():
 
 def main():
     size = [int(n) for n in sys.argv[1:5]]
-    argv = sys.argv[6:]
+    cwd = sys.argv[5]
+    argv = sys.argv[7:]
     pid, master = pty.fork()
     if pid == 0:
         winsize(0, *size)
+        if cwd:
+            try:
+                os.chdir(cwd)
+            except OSError as e:
+                os.write(2, f'pappai: cannot open {cwd}: {e.strerror}\r\n'.encode())
+                os._exit(1)
         if not argv:
             run_shell()
         try:

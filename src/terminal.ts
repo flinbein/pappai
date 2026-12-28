@@ -20,8 +20,9 @@ export function terminalSize(value: unknown): TerminalSize {
   return {rows: v.rows as number, cols: v.cols as number, pixelWidth: v.pixelWidth as number, pixelHeight: v.pixelHeight as number};
 }
 
-export function terminalArgv(argv: string[], size: TerminalSize): string[] {
-  return ['python3', '-I', '/run/pappai-pty.py', String(size.rows), String(size.cols), String(size.pixelWidth ?? 0), String(size.pixelHeight ?? 0), '--', ...argv];
+// cwd: a folder the helper enters inside the sandbox; without it the program starts where launch() puts it.
+export function terminalArgv(argv: string[], size: TerminalSize, cwd = ''): string[] {
+  return ['python3', '-I', '/run/pappai-pty.py', String(size.rows), String(size.cols), String(size.pixelWidth ?? 0), String(size.pixelHeight ?? 0), cwd, '--', ...argv];
 }
 
 // The control side of one terminal: the channel callback for launch() and resize().

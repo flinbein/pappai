@@ -153,16 +153,29 @@ test('a $SHELL that cannot start falls back to /bin/sh with a warning', {skip: !
   }
 });
 
-test('the web terminal starts in cwd and refuses one it cannot see', {skip: !linux}, async t => {
+test('the web terminal starts in any folder that its sandbox shows', {skip: !linux}, async t => {
   const w = await shellWorld(t);
   mkdirSync(join(w.tmp, 'a b'));
   const s = await w.start({cwd: '/tmp/a b'});
   s.type('echo "[$(pwd)]"\n');
   await until(() => s.text.includes('[/tmp'));
   assert.match(s.text, /\[\/tmp\/a b\]/);
-  const refused = await w.start({cwd: '/root'});
-  await until(() => refused.control.length > 0);
-  assert.equal(refused.control[0].error?.code, 'pappai.permission_denied');
+  // Folders without a file key: the system ones, and the root.
+  for (const cwd of ['/', '/usr/bin']) {
+    const system = await w.start({cwd});
+    system.type('echo "[$(pwd)]"\n');
+    await until(() => system.text.includes(`[${cwd}]`));
+    assert.ok(system.text.includes(`[${cwd}]`), cwd);
+  }
+  const missing = await w.start({cwd: '/root'});
+  await until(() => missing.control.length > 0);
+  assert.match(missing.text, /pappai: cannot open \/root: /);
+  assert.equal(missing.control[0].exit?.exitCode, 1);
+  for (const cwd of ['tmp', '/tmp/\0', 5]) {
+    const invalid = await w.start({cwd});
+    await until(() => invalid.control.length > 0);
+    assert.equal(invalid.control[0].error?.code, 'pappai.invalid_input');
+  }
 });
 
 test('an explicit argv has no fallback', {skip: !linux}, async t => {
