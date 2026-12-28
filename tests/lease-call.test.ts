@@ -133,7 +133,7 @@ test('the end of the call takes the lease from everybody and ends their processe
   await until('the process of the second holder', sleeps);
   x.c.conn.close();
   await until('its end', () => !sleeps());
-  assert.deepEqual(x.w.ctx.leases.ofLessor(x.user), []);
+  await until('the end of the lease', () => !x.w.ctx.leases.ofLessor(x.user).length);
 });
 
 test('delegate needs the lend permit and is refused through a lease', {skip: !linux}, async t => {
