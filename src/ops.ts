@@ -207,7 +207,8 @@ const call: Op = async (params, conn) => {
   if (!Array.isArray(streams) || !streams.every(c => c === 'stdin' || c === 'stdout' || c === 'terminal')) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and terminal');
   const size = wanted === undefined ? undefined : terminalSize(wanted);
   if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');
-  // A lease for this call: it lives with the call. Files alone need only the right to call; rpc needs the lend permit.
+  // A lease for this call: it lives with the call. Files alone need only the right to call; rpc, exec and
+  // delegate (the target may add holders) need the lend permit.
   let lent: string | null = null;
   if (lend !== undefined) {
     const parent = conn.identity.lease && conn.ctx.leases.check(conn.identity.lease.id);
@@ -215,10 +216,11 @@ const call: Op = async (params, conn) => {
     const lessor = parent?.lessor ?? conn.identity.nodeId;
     const kind = conn.ctx.tree.get(lessor)?.type;
     if (kind !== 'app' && kind !== 'user') throw new PappaiError('pappai.invalid_input', 'Only an app or a user can lend for a call');
-    if (typeof lend !== 'object' || lend === null || Array.isArray(lend)) throw new PappaiError('pappai.invalid_input', 'lease is an object {files?, rpc?, exec?}', {path: '/lease'});
+    if (typeof lend !== 'object' || lend === null || Array.isArray(lend)) throw new PappaiError('pappai.invalid_input', 'lease is an object {files?, rpc?, exec?, delegate?}', {path: '/lease'});
     const spec = lend as Record<string, unknown>;
-    for (const k of Object.keys(spec)) if (!['rpc', 'files', 'exec'].includes(k)) throw new PappaiError('pappai.invalid_input', `Unknown lease field: ${k}`, {path: `/lease/${k}`});
-    const withRpc = (spec.rpc !== undefined && !(Array.isArray(spec.rpc) && spec.rpc.length === 0)) || (spec.exec !== undefined && spec.exec !== false && spec.exec !== null);
+    for (const k of Object.keys(spec)) if (!['rpc', 'files', 'exec', 'delegate'].includes(k)) throw new PappaiError('pappai.invalid_input', `Unknown lease field: ${k}`, {path: `/lease/${k}`});
+    const withRpc = (spec.rpc !== undefined && !(Array.isArray(spec.rpc) && spec.rpc.length === 0)) || (spec.exec !== undefined && spec.exec !== false && spec.exec !== null) ||
+      (spec.delegate !== undefined && spec.delegate !== false);
     // Through a lease: files within that lease, and nothing else.
     if (parent && withRpc) throw new PappaiError('pappai.permission_denied', 'A connection through a lease lends only files');
     const lease = {name: `call ${method}`, to: [node], ...spec};

@@ -14,7 +14,7 @@ const paths = (value: unknown, field: string): string[] => {
 export async function leaseForPaths(request: (method: string, params: object) => Promise<any>, read: unknown, write: unknown, base?: unknown): Promise<unknown> {
   const lends = [...paths(read, 'read').map(path => ({path, access: 'R'})), ...paths(write, 'write').map(path => ({path, access: 'RW'}))];
   if (!lends.length) return base;
-  if (base !== undefined && (typeof base !== 'object' || base === null || Array.isArray(base))) throw new PappaiError('pappai.invalid_input', 'lease is an object {files?, rpc?, exec?}', {path: '/lease'});
+  if (base !== undefined && (typeof base !== 'object' || base === null || Array.isArray(base))) throw new PappaiError('pappai.invalid_input', 'lease is an object {files?, rpc?, exec?, delegate?}', {path: '/lease'});
   const files = (base as {files?: unknown} | undefined)?.files ?? {open: []};
   // files: true lends everything already.
   if (files === true) return base;

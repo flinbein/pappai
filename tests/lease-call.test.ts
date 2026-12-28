@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { listenAdminSocket } from '../src/admin-socket.ts';
@@ -54,7 +54,7 @@ test('a string lease is refused', {skip: !linux}, async t => {
   const id = (await w.owner.call(`${user}/+`, '$.new.lease', {name: 'l', to: [target], files: {open: []}})).result.id;
   const r = await w.open(user).req('call', {node: target, method: 'x.meta', input: {}, lease: id});
   assert.equal(r.error?.code, 'pappai.invalid_input', JSON.stringify(r));
-  assert.equal(r.error.message, 'lease is an object {files?, rpc?, exec?}');
+  assert.equal(r.error.message, 'lease is an object {files?, rpc?, exec?, delegate?}');
   assert.equal(r.error.data.path, '/lease');
 });
 
@@ -90,4 +90,62 @@ test('a lease for a method that does not declare one is refused', {skip: !linux}
   assert.deepEqual(w.ctx.leases.ofLessor(user), []);
   const none = w.open(w.ctx.tree.create('~', 'user', {name: 'n', account: 'b', permissions: []}).id);
   assert.equal((await none.req('call', {node: target, method: 'x.meta', input: {}, lease: {}})).error.code, 'pappai.permission_denied', 'no oracle without the right to call');
+});
+
+// first adds second to the lease of its call; second works through it and tries to pass it on.
+async function chain(t: any, lend: object, {mayLend = true} = {}) {
+  const w = appWorld(); t.after(() => w.stopAll());
+  const env = {L: '{{input.lease}}', T: '{{input.third}}'};
+  const third = await w.app(META());
+  const second = await w.app({handlers: {
+    work: sh('pappai --as "$L" run /bin/sh -c "echo through-the-lease"', {stdout: 'text', env}),
+    hold: sh('pappai --as "$L" run /bin/sh -c "sleep 61.7" & echo $! > /tmp/started; wait $!', {env}),
+    pass: sh('pappai call "$L" \'$.lease.holders.add\' "{\\"node\\":\\"$T\\"}" 2>&1 || true', {stdout: 'text', env}),
+  }, features: {'x.work': method('work'), 'x.hold': method('hold'), 'x.pass': method('pass')}});
+  const script = 'pappai call "$L" \'$.lease.holders.add\' "{\\"node\\":\\"$S\\"}" 2>&1 >/dev/null || exit 0; pappai call "$S" "x.$DO" "{\\"lease\\":\\"$L\\",\\"third\\":\\"$T\\"}"';
+  const first = await w.app({handlers: {go: sh(script, {stdout: 'text', env: {L: '{{call.lent}}', S: '{{input.second}}', T: '{{input.third}}', DO: '{{input.do}}'}})}, features: {'x.go': method('go', {lease: true})}});
+  const user = w.ctx.tree.create('~', 'user', {name: 'u', account: 'a', permissions: [{node: first, methods: true, ...(mayLend ? {lease: true} : {})}]}).id;
+  const c = w.open(user);
+  return {w, second, user, c, go: (what: string) => c.req('call', {node: first, method: 'x.go', input: {second, third, do: what}, lease: lend})};
+}
+const ALL = {files: true, rpc: true, exec: true};
+
+test('with delegate the target passes the lease of the call on, one step', {skip: !linux}, async t => {
+  const x = await chain(t, {...ALL, delegate: 1});
+  const r = await x.go('work');
+  assert.match(r.result ?? JSON.stringify(r), /through-the-lease/);
+  assert.match((await x.go('pass')).result, /permission_denied/);
+  assert.deepEqual(x.w.ctx.leases.ofLessor(x.user), []);
+});
+
+test('without delegate the lease of a call stays with its target', {skip: !linux}, async t => {
+  for (const lend of [ALL, {...ALL, delegate: false}]) {
+    const r = await (await chain(t, lend)).go('work');
+    assert.match(r.result ?? JSON.stringify(r), /permission_denied/);
+  }
+});
+
+test('the end of the call takes the lease from everybody and ends their processes', {skip: !linux}, async t => {
+  const x = await chain(t, {...ALL, delegate: 1});
+  void x.go('hold');
+  const until = async (what: string, fn: () => boolean) => { for (let i = 0; i < 500; i++) { if (fn()) return; await new Promise(r => setTimeout(r, 20)); } assert.fail(what); };
+  const sleeps = () => readdirSync('/proc').some(p => { try { return /^\d+$/.test(p) && readFileSync(`/proc/${p}/cmdline`, 'latin1') === 'sleep\x0061.7\0'; } catch { return false; } });
+  await until('the process of the second holder', sleeps);
+  x.c.conn.close();
+  await until('its end', () => !sleeps());
+  assert.deepEqual(x.w.ctx.leases.ofLessor(x.user), []);
+});
+
+test('delegate needs the lend permit and is refused through a lease', {skip: !linux}, async t => {
+  const x = await chain(t, {files: {open: []}, delegate: 1}, {mayLend: false});
+  assert.equal((await x.go('work')).error?.code, 'pappai.permission_denied');
+  const w = appWorld(); t.after(() => w.stopAll());
+  const target = await w.app(META({lease: true}));
+  const holder = w.ctx.tree.create('~', 'user', {name: 'h', account: 'a1', permissions: []}).id;
+  const lessor = w.ctx.tree.create('~', 'user', {name: 'l', account: 'a2', permissions: [{node: [holder, target], lease: true}, {node: target, methods: true}]}).id;
+  const lease = (await w.owner.call(`${lessor}/+`, '$.new.lease', {name: 'l', to: [holder], rpc: true, files: {open: []}})).result.id;
+  const H = w.open(holder);
+  await H.req('as', {node: lease});
+  assert.equal((await H.req('call', {node: target, method: 'x.meta', input: {}, lease: {files: {open: []}, delegate: 1}})).error?.code, 'pappai.permission_denied');
+  assert.equal((await H.req('call', {node: target, method: 'x.meta', input: {}, lease: {files: {open: []}, delegate: 'x'}})).error?.code, 'pappai.permission_denied');
 });

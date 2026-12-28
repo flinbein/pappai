@@ -165,7 +165,7 @@ def build_request(args):
             elif a == '--lease':
                 flags['lease'] = parse_json(next(it, None) or usage('--lease takes JSON'), '--lease takes JSON')
                 if not isinstance(flags['lease'], dict):
-                    usage('--lease takes JSON: an object {files?, rpc?, exec?}')
+                    usage('--lease takes JSON: an object {files?, rpc?, exec?, delegate?}')
             else:
                 positional.append(a)
         if len(positional) not in (2, 3):

@@ -83,7 +83,7 @@ export const TOOLS = [
     'schema: true adds input/result/data schemas, doc: true the markdown docs, description: false drops descriptions.',
     inputSchema: obj({node: str, features: {anyOf: [{type: 'boolean'}, str, {type: 'array', items: str}]}, schema: {type: 'boolean'}, doc: {type: 'boolean'}, description: {type: 'boolean'}}, ['node']), annotations: {readOnlyHint: true}},
   {name: 'pappai_call', description: 'Calls a method of a node and returns its result. version, when given, must match the version that help shows. ' +
-    'A method whose help shows lease accepts files for the time of the call: list absolute paths in read or write; lease gives the lease object {files?, rpc?, exec?} itself. timeoutMs shortens the time limit of the method; ' +
+    'A method whose help shows lease accepts files for the time of the call: list absolute paths in read or write; lease gives the lease object {files?, rpc?, exec?, delegate?} itself. timeoutMs shortens the time limit of the method; ' +
     'restrictPermissions lists nodes that must be allowed to make this call too.',
     inputSchema: obj({node: str, method: str, input: {}, version: str, read: {type: 'array', items: str}, write: {type: 'array', items: str}, lease: {type: 'object'},
       timeoutMs: {type: 'integer', minimum: 1}, restrictPermissions: {type: 'array', items: str}}, ['node', 'method'])},
