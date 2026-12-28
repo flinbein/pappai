@@ -4,7 +4,7 @@ A terminal is a process on a PTY in the sandbox of an identity: it sees that ide
 
 ## In the panel
 
-The terminal opens with the tab's identity: one of your USERs, a lease one of them holds, or `~` after an owner elevated the tab ([choosing an identity](accounts.md#choosing-an-identity)). To open a terminal as someone else, switch the tab's identity first. A terminal through a lease needs the lease's `exec`. The terminal starts `/bin/sh -l` with `TERM=xterm-256color` and ends when its socket closes, the session ends, the USER's account is deleted or the elevation lapses.
+The terminal opens with the tab's identity: one of your USERs, a lease one of them holds, or `~` after an owner elevated the tab ([choosing an identity](accounts.md#choosing-an-identity)). To open a terminal as someone else, switch the tab's identity first. A terminal through a lease needs the lease's `exec`. The terminal starts `$SHELL` from the identity's [environment](environment.md) with `TERM=xterm-256color`, in `$HOME` when it is reachable, otherwise in `/tmp`. When `$SHELL` is not set it is `/bin/sh`; when it cannot start, the terminal says so and starts `/bin/sh`. The shell gets no flags: a login shell would read `/etc/profile`, which replaces `PATH`. A terminal ends when its socket closes, the session ends, the USER's account is deleted or the elevation lapses.
 
 The panel talks to `/api/ws/terminal?as=ID`; the frames are described in [transports](transports.md#web-sockets).
 

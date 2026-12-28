@@ -105,8 +105,8 @@ export function serveWeb(ctx: Context, req: IncomingMessage, ws: WebSocket, iden
   ws.on('error', () => conn?.close());
 }
 
-// The web terminal /api/ws/terminal?as=ID: the first text frame is {"start": {rows, cols, argv?}}; binary frames are the
-// terminal's bytes both ways; later text frames {"resize": {rows, cols, …}}. The controller answers {"exit": …} or
+// The web terminal /api/ws/terminal?as=ID: the first text frame is {"start": {rows, cols, argv?, cwd?}}, without argv for
+// the identity's $SHELL (chosen by terminal-pty.py); binary frames are the terminal's bytes both ways; later text frames {"resize": {rows, cols, …}}. The controller answers {"exit": …} or
 // {"error": …} as a text frame and closes. Closing the socket stops the process.
 export function serveTerminal(ctx: Context, req: IncomingMessage, ws: WebSocket, identity: Identity) {
   const abort = new AbortController();
@@ -131,9 +131,9 @@ export function serveTerminal(ctx: Context, req: IncomingMessage, ws: WebSocket,
       if (m.resize && started) control.resize(terminalSize(m.resize));
       if (!m.start || started) return;
       const size = terminalSize(m.start);
-      const argv = Array.isArray(m.start.argv) && m.start.argv.length ? m.start.argv : ['/bin/sh', '-l'];
+      const argv = Array.isArray(m.start.argv) && m.start.argv.length ? m.start.argv : [];
       started = true;
-      launch(ctx, identity, terminalArgv(argv, size), {env: {TERM: 'xterm-256color'}, rpc: true, signal: abort.signal,
+      launch(ctx, identity, terminalArgv(argv, size), {env: {TERM: 'xterm-256color'}, cwd: m.start.cwd, rpc: true, signal: abort.signal,
         stdio: {stdin: term, stdout: term}, trustedForward: [PTY_FORWARD], channel: control.channel})
         .then(r => finish({exit: r}), e => finish({error: e instanceof PappaiError ? e.toJSON() : {code: 'pappai.failed', message: 'Cannot start the terminal'}}));
     } catch (e) {

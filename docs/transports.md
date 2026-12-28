@@ -20,7 +20,7 @@ Headers must arrive within 30 seconds. A request body that pauses for more than 
 
 A web socket needs the session cookie, `?as=ID` and the panel's `Origin`; an elevated owner adds `elevation=`. The identity is checked when the socket opens, before every request and every few seconds: a session that ended, a USER in `error` or an elevation that lapsed closes the socket, and ends a terminal. Each frame is one protocol message. A socket whose first message is `{"stream": {"key", "channel"}}` carries the raw bytes of that stream instead. The controller pings every web socket each 30 seconds, so that a proxy does not close a quiet one.
 
-The terminal socket starts with a text frame `{"start": {rows, cols, pixelWidth?, pixelHeight?, argv?}}` (default `/bin/sh -l`), then carries the terminal's bytes as binary frames; `{"resize": {rows, cols, pixelWidth?, pixelHeight?}}` changes the size. The controller ends with `{"exit": {exitCode, signal}}` or `{"error": …}`. Closing the socket stops the process. Through a lease the terminal needs `exec`.
+The terminal socket starts with a text frame `{"start": {rows, cols, pixelWidth?, pixelHeight?, argv?, cwd?}}`, then carries the terminal's bytes as binary frames; `{"resize": {rows, cols, pixelWidth?, pixelHeight?}}` changes the size. Without `argv` it runs [the identity's shell](terminal.md#in-the-panel); a `cwd` the sandbox cannot see is refused with `pappai.permission_denied`. The controller ends with `{"exit": {exitCode, signal}}` or `{"error": …}`. Closing the socket stops the process. Through a lease the terminal needs `exec`.
 
 ## Files over HTTP
 
