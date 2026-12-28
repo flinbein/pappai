@@ -24,6 +24,8 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE [--tag NAME=VALUE]...] COMMA
   pappai handler subscriptions get | add JSON | set JSON | delete ID...   (inside a handler process)
   pappai files ls|stat|read|write|mkdir|rm|mv|cp|access [OPTION...] [--] PATH...
   pappai run [--tty] [--rpc] [--forward SRC:DST[:ro|rw]]... [--forward-holder SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]
+  pappai upload [FILE | -d [DIR] [--force]] [--prompt TEXT]   (in a terminal of the panel; also: upload)
+  pappai download [FILE] [--name NAME]   (in a terminal of the panel; also: download)
   pappai mcp [--tools NAME,...]   (an MCP server on stdin and stdout, acting as this socket's identity)"""
 
 SOCKETS = ('/run/pappai/rpc.sock', '/run/pappai-admin/rpc.sock')
@@ -85,6 +87,8 @@ def build_request(args):
         return op, params
     if op == 'run':
         return 'run', build_run(rest)
+    if op in TRANSFER_USAGE:
+        return build_transfer(op, rest)
     if op in ('return', 'throw'):
         if len(rest) != 1:
             usage(f'{op} requires JSON')
@@ -572,6 +576,294 @@ def setup_session(conn, identity, params):
         return 0 if status == 0 else 1
 
 
+TRANSFER_USAGE = {
+    'upload': """Usage: upload [--prompt TEXT] [FILE]
+       upload -d [DIR] [--force] [--prompt TEXT]
+Takes a file from the browser of a pappai terminal: to stdout, to FILE, or one or more files into DIR (default .).
+  -d, --dir      save the chosen files in DIR under their names and print their paths
+  --force        with -d, replace existing files
+  --prompt TEXT  what the terminal asks
+  --id ID        take the file that was dropped on a program (once)""",
+    'download': """Usage: download [--name NAME] [FILE]
+Sends FILE, or stdin, to the browser of a pappai terminal.
+  --name NAME    the name of the downloaded file""",
+}
+
+
+class TransferError(Exception):
+    pass
+
+
+def transfer_usage(op, message):
+    sys.stderr.write(f'error: {message}\n{TRANSFER_USAGE[op]}\n')
+    sys.exit(2)
+
+
+def build_transfer(op, rest):
+    params = {'path': None}
+    switches = {'-d': 'dir', '--dir': 'dir', '--force': 'force'} if op == 'upload' else {}
+    values = {'--prompt': 'prompt', '--id': 'fileId'} if op == 'upload' else {'--name': 'name'}
+    paths, shown, args = [], [op], list(rest)
+    while args:
+        a = args.pop(0)
+        if a == '--':
+            paths += args
+            shown += [a, *args]
+            break
+        if a in ('-h', '--help'):
+            print(TRANSFER_USAGE[op])
+            sys.exit(0)
+        if a in values:
+            if not args:
+                transfer_usage(op, f'{a} requires a value')
+            params[values[a]] = args.pop(0)
+            continue
+        if a in switches:
+            params[switches[a]] = True
+        elif a.startswith('-') and a != '-':
+            transfer_usage(op, f'unknown option: {a}')
+        else:
+            paths.append(a)
+        shown.append(a)
+    if len(paths) > 1:
+        transfer_usage(op, 'only one path')
+    if paths and paths[0] != '-':
+        params['path'] = paths[0]
+    if params.get('force') and not params.get('dir'):
+        transfer_usage(op, '--force needs -d')
+    if op == 'upload':
+        import shlex
+        params.setdefault('prompt', shlex.join(shown))
+    return op, params
+
+
+class TextCheck:
+    """Whether chunks of bytes read like UTF-8 text without control characters that text does not have."""
+
+    def __init__(self):
+        import codecs
+        self.decoder = codecs.getincrementaldecoder('utf-8')()
+
+    def __call__(self, chunk):
+        if any(b < 7 or 13 < b < 27 or 27 < b < 32 for b in chunk):
+            return False
+        try:
+            self.decoder.decode(chunk)
+        except UnicodeDecodeError:
+            return False
+        return True
+
+
+def transfer_reply(reply, op):
+    if reply is None:
+        raise TransferError('the terminal closed the transfer')
+    if 'error' in reply:
+        error = reply['error']
+        if error.get('code') == 'pappai.not_found' and str(error.get('message')).startswith('Unknown operation'):
+            raise TransferError(f'{op} works only in a terminal of the pappai panel')
+        raise TransferError('cancelled' if error.get('code') == 'pappai.cancelled' else error.get('message') or error.get('code'))
+    return reply['result']
+
+
+def open_stream(path, key, channel):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(path)
+    s.sendall((json.dumps({'stream': {'key': key, 'channel': channel}}) + '\n').encode())
+    return s
+
+
+def transfer(path, op, params):
+    import signal
+
+    def stop(number, _frame):
+        sys.exit(128 + number)   # through the cleanup of temporary files
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, stop)
+    try:
+        return (upload if op == 'upload' else download)(path, params)
+    except KeyboardInterrupt:
+        return 130
+    except BrokenPipeError:
+        # The reader of stdout is gone; nothing more can be flushed at exit.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        return 1
+    except TransferError as e:
+        sys.stderr.write(f'error: {e}\n')
+    except OSError as e:
+        sys.stderr.write(f'error: {e.filename + ": " if isinstance(e.filename, str) else ""}{e.strerror or e}\n')
+    return 1
+
+
+def connect_transfer(path):
+    conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        conn.connect(path)
+    except OSError:
+        raise TransferError('no connection to pappai') from None
+    return conn, Replies(conn)
+
+
+def download(path, params):
+    import re
+    import stat
+    import time
+    file, name, size, first = params['path'], params.get('name'), None, b''
+    if file is None:
+        source = sys.stdin.buffer.raw
+        first = source.read(65536) or b''
+        if name is None:
+            name = time.strftime('terminal-%Y-%m-%d-%H%M%S') + ('.txt' if TextCheck()(first) else '.bin')
+    else:
+        if os.path.isdir(file):
+            raise TransferError(f'{file} is a folder; try: tar cz -C {file} . | download --name folder.tgz')
+        source = open(file, 'rb', buffering=0)
+        info = os.fstat(source.fileno())
+        # Files of /proc say 0 and have content.
+        if stat.S_ISREG(info.st_mode) and info.st_size:
+            size = info.st_size
+        if name is None:
+            name = re.sub(r'[\x00-\x1f\x7f-\x9f\\]', '_', os.fsencode(os.path.basename(file)).decode('utf-8', 'replace'))
+    conn, reader = connect_transfer(path)
+    key = uuid.uuid4().hex + uuid.uuid4().hex
+    send(conn, {'id': 1, 'method': 'terminal.download', 'params': dict({'name': name, 'streamKey': key}, **({} if size is None else {'size': size}))})
+    failed = []
+
+    def feed():
+        stream = None
+        try:
+            stream = open_stream(path, key, 'data')
+            count, data = 0, first
+            while data is not None:
+                stream.sendall(data)
+                count += len(data)
+                # A file that grows meanwhile is sent as it was announced. Without a first block stdin has ended.
+                left = 65536 if size is None else min(65536, size - count)
+                try:
+                    data = source.read(left) if left and (file is not None or data) else None
+                except OSError as e:
+                    failed.append(e)
+                    conn.shutdown(socket.SHUT_RDWR)
+                    return
+                if data == b'':
+                    data = None
+            stream.shutdown(socket.SHUT_WR)
+            send(conn, {'id': 2, 'method': 'terminal.download.sent', 'params': {'streamKey': key, 'bytes': count}})
+        except OSError:
+            pass   # the reply to the request says why
+    threading.Thread(target=feed, daemon=True).start()
+    reply = reader.wait(1)
+    if failed:
+        raise failed[0]
+    transfer_reply(reply, 'download')
+    return 0
+
+
+def receive(path, conn, reader, request, transfer_id, index, sink):
+    key = uuid.uuid4().hex + uuid.uuid4().hex
+    send(conn, {'id': request, 'method': 'terminal.upload.receive', 'params': {'transfer': transfer_id, 'index': index, 'streamKey': key}})
+    try:
+        with open_stream(path, key, 'program') as stream:
+            while True:
+                data = stream.recv(65536)
+                if not data:
+                    break
+                sink(data)
+    except ConnectionError:
+        pass   # the reply says why
+    transfer_reply(reader.wait(request), 'upload')
+
+
+def save(target, replace, fill):
+    """Fills a temporary file next to target, then puts it in place at once."""
+    target = os.path.realpath(target)
+    folder = os.path.dirname(target)
+    exists = os.path.lexists(target)
+    direct = exists and not os.path.isfile(target)   # a device or a pipe
+    if direct:
+        with open(target, 'wb') as f:
+            fill(f.write)
+        return
+    # A single file lent to a sandbox can be written while its folder cannot.
+    beside = os.access(folder, os.W_OK)
+    temporary = os.path.join(folder if beside else '/tmp', f'.pappai-{uuid.uuid4().hex}.part')
+    try:
+        with open(temporary, 'xb') as f:
+            fill(f.write)
+            if exists and beside:
+                os.fchmod(f.fileno(), os.stat(target).st_mode & 0o777)
+        if not replace:
+            try:
+                os.link(temporary, target)
+                return
+            except FileExistsError:
+                raise TransferError(f'{target} already exists') from None
+            except OSError:
+                pass   # no hard links here
+        try:
+            os.replace(temporary, target)
+        except OSError:
+            if not exists:
+                raise
+            import shutil
+            with open(temporary, 'rb') as src, open(target, 'wb') as dst:
+                shutil.copyfileobj(src, dst)
+    finally:
+        if os.path.lexists(temporary):
+            os.unlink(temporary)
+
+
+def upload(path, params):
+    file, many = params['path'], params.get('dir', False)
+    folder = file if file is not None else '.'
+    if many:
+        if os.path.exists(folder) and not os.path.isdir(folder):
+            raise TransferError(f'{folder} is not a folder')
+    elif file is not None:
+        if os.path.isdir(file):
+            raise TransferError(f'{file} is a folder; use: upload -d {file}')
+        parent = os.path.dirname(os.path.realpath(file))
+        if not os.path.isdir(parent):
+            raise TransferError(f'{parent} is not a folder')
+        if not os.access(file if os.path.exists(file) else parent, os.W_OK):
+            raise TransferError(f'{file} cannot be written')
+    conn, reader = connect_transfer(path)
+    request = {'prompt': params['prompt'], 'multiple': many}
+    if params.get('fileId'):
+        request['fileId'] = params['fileId']
+    send(conn, {'id': 1, 'method': 'terminal.upload', 'params': request})
+    chosen = transfer_reply(reader.wait(1), 'upload')
+    files, transfer_id = chosen['files'], chosen['transfer']
+    fetch = lambda i: lambda sink: receive(path, conn, reader, 2 + i, transfer_id, i, sink)
+    if many:
+        targets = [os.path.join(folder, f['name']) for f in files]
+        blocked = [t for t in targets if os.path.lexists(t) and (not params.get('force') or os.path.isdir(t))]
+        if blocked:
+            raise TransferError('nothing was uploaded, these exist already' + ('' if params.get('force') else ' (--force replaces files)') + ':\n' + '\n'.join(blocked))
+        os.makedirs(folder, exist_ok=True)
+        for i, target in enumerate(targets):
+            try:
+                save(target, params.get('force', False), fetch(i))
+            except BaseException:
+                if i:
+                    sys.stderr.write(f'{i} of {len(targets)} files were saved\n')
+                raise
+            sys.stdout.write(target + '\n')
+            sys.stdout.flush()
+        return 0
+    if file is not None:
+        save(file, True, fetch(0))
+        return 0
+    text = TextCheck() if sys.stdout.isatty() else None
+
+    def show(data):
+        if text and not text(data):
+            raise TransferError(f'{files[0]["name"]} is a binary file; use: upload FILE')
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+    fetch(0)(show)
+    return 0
+
+
 def main(argv):
     explicit = None
     identity = None   # the parameters of the `as` operation
@@ -598,6 +890,10 @@ def main(argv):
         identity['tag'] = tag
     method, params = build_request(argv)
     path = choose_socket(explicit)
+    if method in TRANSFER_USAGE:
+        if identity is not None:
+            usage(f'{method} takes no --as')
+        return transfer(path, method, params)
     try:
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         conn.connect(path)
@@ -692,4 +988,6 @@ def report(message, print_result=False):
 
 
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    # The commands `upload` and `download` are links to this file.
+    name = os.path.basename(sys.argv[0])
+    sys.exit(main(([name] if name in TRANSFER_USAGE else []) + sys.argv[1:]))

@@ -1,0 +1,256 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import WebSocket from 'ws';
+import { createAccount } from '../src/accounts.ts';
+import { createSession } from '../src/auth.ts';
+import { createHttpServer } from '../src/http.ts';
+import { isFileName } from '../src/transfers.ts';
+import { attachWebSockets } from '../src/web-socket.ts';
+import { appWorld } from './apps-helpers.ts';
+import { listen } from './ws-helpers.ts';
+
+const linux = process.env.PAPPAI_TEST_BWRAP === '1';
+const ORIGIN = 'http://localhost:3000';
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+test('names of transferred files', () => {
+  for (const ok of ['a.txt', 'с пробелом', '...', '-rf', '.env']) assert.ok(isFileName(ok), ok);
+  for (const bad of ['', '.', '..', 'a/b', '../a', 'a\\b', 'a\nb', 'a\x1b[2J', '\ud800', 'x'.repeat(256), 5, undefined]) assert.ok(!isFileName(bad), String(bad));
+});
+
+// A web terminal of a signed-in USER and the browser's part in its transfers.
+async function terminal(t: TestContext) {
+  const w = appWorld(); t.after(() => w.stopAll());
+  const acc = createAccount(w.ctx, 'ana@example.test', false, null);
+  const user = w.ctx.tree.create('~', 'user', {name: 'Ana', account: acc.id}).id;
+  const cookie = `pappai_session=${createSession(w.ctx, acc.id)}`;
+  const server = createHttpServer(w.ctx);
+  attachWebSockets(server, w.ctx);
+  const port = await listen(server);
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const socket = (path: string) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${path}?as=${user}`, {headers: {origin: ORIGIN, cookie}});
+    ws.on('error', () => {});
+    t.after(() => ws.terminate());
+    return ws;
+  };
+  const ws = socket('/api/ws/terminal');
+  let text = '';
+  const frames: any[] = [];
+  ws.on('message', (d, binary) => { if (binary) text += d; else frames.push(JSON.parse(String(d))); });
+  await new Promise(r => ws.once('open', r));
+  ws.send(JSON.stringify({start: {rows: 24, cols: 200, cwd: '/tmp'}}));
+  let commands = 0, asked = 0;
+  const type = (s: string) => ws.send(Buffer.from(s), {binary: true});
+  const wait = async <T>(f: () => T | undefined | false, what: string): Promise<T> => {
+    for (let i = 0; i < 500; i++) { const v = f(); if (v) return v; await sleep(20); }
+    throw new Error(`no ${what}; the terminal shows: ${text.slice(-600)}`);
+  };
+  return {
+    w, tmp: w.ctx.tmp.dir(user), ws, frames, type, wait, get text() { return text; },
+    // Types a command; done() gives its exit status and what it printed.
+    run(command: string) {
+      const n = ++commands, from = text.length;
+      type(`${command}; echo "end$((${n}+1000))=$?"\n`);
+      return {done: async () => {
+        const m = await wait(() => text.slice(from).match(new RegExp(`end${n + 1000}=(\\d+)`)), `end of ${command}`);
+        return {status: Number(m![1]), text: text.slice(from, from + m!.index!)};
+      }};
+    },
+    asked: async () => { const f = await wait(() => frames.filter(f => f.transfer)[asked], 'request'); asked++; return f.transfer; },
+    answer: (frame: object) => ws.send(JSON.stringify(frame)),
+    get: (id: string, headers: Record<string, string> = {cookie}) => fetch(`http://127.0.0.1:${port}/api/transfers/${id}`, {headers}),
+    // Answers an upload with files and sends each when it is asked for; cut drops the end of the content.
+    async give(id: string, files: Record<string, string | Buffer>, cut = 0) {
+      const list = Object.entries(files);
+      ws.send(JSON.stringify({transferFiles: {id, files: list.map(([name, c]) => ({name, size: Buffer.byteLength(c as string)}))}}));
+      for (const [i, [, content]] of list.entries()) {
+        const f = await wait(() => frames.find(f => f.transferSend?.id === id && f.transferSend.index === i), `turn of file ${i}`);
+        const s = socket('/api/ws/web');
+        await new Promise(r => s.once('open', r));
+        s.send(JSON.stringify({stream: {key: f.transferSend.key, channel: 'browser'}}));
+        const data = Buffer.from(content as string);
+        s.send(data.subarray(0, data.length - cut), {binary: true});
+        s.close();
+      }
+    },
+  };
+}
+
+test('download sends a file and stdin to the browser', {skip: !linux}, async t => {
+  const s = await terminal(t);
+  const big = randomBytes(3_000_000);
+  writeFileSync(join(s.tmp, 'отчёт 1.bin'), big);
+  const file = s.run('download "отчёт 1.bin"');
+  const asked = await s.asked();
+  assert.deepEqual({...asked, id: 0}, {id: 0, kind: 'download', name: 'отчёт 1.bin', size: big.length});
+  assert.equal((await s.get(asked.id, {})).status, 404, 'without a session');
+  const other = createAccount(s.w.ctx, 'eve@example.test', false, null);
+  assert.equal((await s.get(asked.id, {cookie: `pappai_session=${createSession(s.w.ctx, other.id)}`})).status, 404, 'another account');
+  const res = await s.get(asked.id);
+  assert.equal(res.headers.get('content-disposition'), `attachment; filename*=UTF-8''${encodeURIComponent('отчёт 1.bin')}`);
+  assert.equal(res.headers.get('content-length'), String(big.length));
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.ok(Buffer.from(await res.arrayBuffer()).equals(big));
+  assert.equal((await file.done()).status, 0);
+  assert.equal((await s.get(asked.id)).status, 404, 'once');
+  assert.ok(s.frames.some(f => f.transferEnd?.id === asked.id));
+
+  for (const [command, name, content] of [
+    ['printf "a\\nb" | download', /^terminal-\d{4}-\d\d-\d\d-\d{6}\.txt$/, 'a\nb'],
+    ['printf "a\\000b" | download', /\.bin$/, 'a\0b'],
+    [': | download --name empty.log', /^empty\.log$/, ''],
+    ['download /proc/sys/kernel/ostype', /^ostype$/, 'Linux\n'],
+    ['pappai download --name x.txt -- /proc/sys/kernel/ostype', /^x\.txt$/, 'Linux\n'],
+  ] as const) {
+    const r = s.run(command), a = await s.asked();
+    assert.match(a.name, name, command);
+    assert.equal(a.size, undefined);
+    assert.equal(await (await s.get(a.id)).text(), content, command);
+    assert.equal((await r.done()).status, 0, command);
+  }
+});
+
+test('download says why it fails', {skip: !linux}, async t => {
+  const s = await terminal(t);
+  mkdirSync(join(s.tmp, 'dir'));
+  writeFileSync(join(s.tmp, 'f'), 'text');
+  for (const [command, status, message] of [
+    ['download dir', 1, /is a folder; try: tar/], ['download missing', 1, /missing: No such file/], ['download a b', 2, /only one path/],
+    ['download --name a/b f', 1, /without a folder/], ['pappai --as x download f', 2, /takes no --as/],
+    ['pappai run --rpc download f', 1, /only in a terminal of the pappai panel/],
+  ] as const) {
+    const r = await s.run(command).done();
+    assert.equal(r.status, status, command + r.text);
+    assert.match(r.text, message);
+  }
+  const cancelled = s.run('download f');
+  s.answer({transferCancel: {id: (await s.asked()).id}});
+  const r = await cancelled.done();
+  assert.equal(r.status, 1);
+  assert.match(r.text, /error: cancelled/);
+  // Ctrl+C takes the request back.
+  const stopped = s.run('download f');
+  const {id} = await s.asked();
+  s.type('\x03');
+  await s.wait(() => s.frames.some(f => f.transferEnd?.id === id), 'end of the request');
+  assert.equal((await s.get(id)).status, 404);
+  void stopped;
+});
+
+test('a download whose program dies is broken, not complete', {skip: !linux}, async t => {
+  const s = await terminal(t);
+  s.run('{ (echo start; sleep 30) | download --name x & }');
+  const {id} = await s.asked();
+  const res = await s.get(id);
+  const reader = res.body!.getReader();
+  assert.equal(Buffer.from((await reader.read()).value!).toString(), 'start\n');
+  s.run('pkill -9 -f "[d]ownload --name"');
+  await assert.rejects(async () => { while (!(await reader.read()).done); });
+});
+
+test('upload gives a file to stdout, to a file and to a program', {skip: !linux}, async t => {
+  const s = await terminal(t);
+  const big = randomBytes(2_000_000);
+  const toFile = s.run('upload "my file"');
+  const asked = await s.asked();
+  assert.deepEqual({...asked, id: 0}, {id: 0, kind: 'upload', prompt: "upload 'my file'", multiple: false});
+  await s.give(asked.id, {'photo.jpg': big});
+  assert.equal((await toFile.done()).status, 0);
+  assert.ok(readFileSync(join(s.tmp, 'my file')).equals(big));
+
+  const pipe = s.run('upload --id abc --prompt "  $(printf "Pick\\n\\033[31mone")" | wc -c');
+  const second = await s.asked();
+  assert.deepEqual({...second, id: 0}, {id: 0, kind: 'upload', prompt: 'Pick [31mone', multiple: false, fileId: 'abc'});
+  await s.give(second.id, {a: 'hello'});
+  assert.match((await pipe.done()).text, /\b5\s/);
+
+  const screen = s.run('upload');
+  await s.give((await s.asked()).id, {'a.txt': 'on-the-' + 'screen'});
+  assert.match((await screen.done()).text, /on-the-screen/);
+  const binary = s.run('upload');
+  await s.give((await s.asked()).id, {'a.bin': Buffer.from([0, 1, 2, 65])});
+  const refused = await binary.done();
+  assert.equal(refused.status, 1);
+  assert.match(refused.text, /a\.bin is a binary file; use: upload FILE/);
+
+  // A replaced file keeps its mode, and a link its target.
+  writeFileSync(join(s.tmp, 'run.sh'), 'old');
+  chmodSync(join(s.tmp, 'run.sh'), 0o750);
+  symlinkSync('run.sh', join(s.tmp, 'link'));
+  const link = s.run('upload link');
+  await s.give((await s.asked()).id, {x: 'new'});
+  assert.equal((await link.done()).status, 0);
+  assert.equal(readFileSync(join(s.tmp, 'run.sh'), 'utf8'), 'new');
+  assert.equal(statSync(join(s.tmp, 'run.sh')).mode & 0o777, 0o750);
+  const empty = s.run('upload none');
+  await s.give((await s.asked()).id, {x: ''});
+  assert.equal((await empty.done()).status, 0);
+  assert.equal(readFileSync(join(s.tmp, 'none'), 'utf8'), '');
+});
+
+test('an upload that is cancelled or cut leaves the old file', {skip: !linux}, async t => {
+  const s = await terminal(t);
+  mkdirSync(join(s.tmp, 'dir'));
+  writeFileSync(join(s.tmp, 'f'), 'old');
+  const before = readdirSync(s.tmp).sort();
+  const cut = s.run('upload f');
+  await s.give((await s.asked()).id, {x: 'a longer text'}, 4);
+  const r = await cut.done();
+  assert.equal(r.status, 1);
+  assert.match(r.text, /interrupted/);
+  const cancelled = s.run('upload f');
+  s.answer({transferCancel: {id: (await s.asked()).id}});
+  assert.equal((await cancelled.done()).status, 1);
+  const names = s.run('upload f');
+  s.answer({transferFiles: {id: (await s.asked()).id, files: [{name: '../x', size: 1}]}});
+  assert.match((await names.done()).text, /unusable names/);
+  for (const [command, message] of [['upload dir', /use: upload -d dir/], ['upload no/file', /is not a folder/], ['upload --force f', /--force needs -d/]] as const)
+    assert.match((await s.run(command).done()).text, message);
+  assert.equal(readFileSync(join(s.tmp, 'f'), 'utf8'), 'old');
+  assert.deepEqual(readdirSync(s.tmp).sort(), before, 'no temporary files stay');
+});
+
+test('upload -d saves several files and replaces only with --force', {skip: !linux}, async t => {
+  const s = await terminal(t);
+  const many = s.run('upload -d new/dir');
+  const asked = await s.asked();
+  assert.equal(asked.multiple, true);
+  assert.ok(!existsSync(join(s.tmp, 'new')), 'no folder before the answer');
+  await s.give(asked.id, {'a.txt': 'A', 'b c': 'B'});
+  const r = await many.done();
+  assert.equal(r.status, 0);
+  assert.match(r.text, /new\/dir\/a\.txt\r\nnew\/dir\/b c/);
+  assert.equal(readFileSync(join(s.tmp, 'new/dir/b c'), 'utf8'), 'B');
+
+  const conflict = s.run('upload new/dir -d');
+  s.answer({transferFiles: {id: (await s.asked()).id, files: [{name: 'fresh', size: 1}, {name: 'a.txt', size: 1}]}});
+  const refused = await conflict.done();
+  assert.equal(refused.status, 1);
+  assert.match(refused.text, /nothing was uploaded[^]*new\/dir\/a\.txt/);
+  assert.ok(!existsSync(join(s.tmp, 'new/dir/fresh')));
+  const forced = s.run('upload --dir --force new/dir');
+  await s.give((await s.asked()).id, {'a.txt': 'again'});
+  assert.equal((await forced.done()).status, 0);
+  assert.equal(readFileSync(join(s.tmp, 'new/dir/a.txt'), 'utf8'), 'again');
+});
+
+test('a terminal has at most 8 open transfers, and its end ends them', {skip: !linux}, async t => {
+  const s = await terminal(t);
+  s.run('for i in 1 2 3 4 5 6 7 8; do upload f$i & done');
+  const ids: string[] = [];
+  for (let i = 0; i < 8; i++) ids.push((await s.asked()).id);
+  const ninth = await s.run('upload f9').done();
+  assert.equal(ninth.status, 1);
+  assert.match(ninth.text, /At most 8 transfers/);
+  s.answer({transferCancel: {id: ids[3]}});
+  await s.wait(() => s.frames.some(f => f.transferEnd?.id === ids[3]), 'end');
+  s.run('echo text | download --name last');
+  const {id} = await s.asked();
+  s.ws.close();
+  await s.wait(() => !s.w.ctx.downloads!.size, 'end of the transfers');
+  assert.equal((await s.get(id)).status, 404);
+});

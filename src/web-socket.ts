@@ -13,6 +13,7 @@ import { builtinOps } from './ops.ts';
 import { launch } from './process.ts';
 import { PappaiError } from './protocol.ts';
 import { PTY_FORWARD, terminalArgv, terminalControl, terminalSize } from './terminal.ts';
+import { terminalTransfers } from './transfers.ts';
 
 type Upgrade = (ctx: Context, req: IncomingMessage, ws: WebSocket, identity: Identity) => void;
 
@@ -106,7 +107,8 @@ export function serveWeb(ctx: Context, req: IncomingMessage, ws: WebSocket, iden
 }
 
 // The web terminal /api/ws/terminal?as=ID: the first text frame is {"start": {rows, cols, argv?, cwd?}}, without argv for
-// the identity's $SHELL (chosen by terminal-pty.py); binary frames are the terminal's bytes both ways; later text frames {"resize": {rows, cols, …}}. The controller answers {"exit": …} or
+// the identity's $SHELL (chosen by terminal-pty.py); binary frames are the terminal's bytes both ways; later text frames {"resize": {rows, cols, …}} and the
+// frames of file transfers (transfers.ts). The controller answers {"exit": …} or
 // {"error": …} as a text frame and closes. Closing the socket stops the process.
 export function serveTerminal(ctx: Context, req: IncomingMessage, ws: WebSocket, identity: Identity) {
   const abort = new AbortController();
@@ -121,6 +123,7 @@ export function serveTerminal(ctx: Context, req: IncomingMessage, ws: WebSocket,
   const output = new Writable({write(chunk, _e, cb) { if (ws.readyState === ws.OPEN) ws.send(chunk, {binary: true}); cb(); }});
   const term = Duplex.from({readable: input, writable: output});
   const control = terminalControl();
+  const transfers = terminalTransfers(ctx, identity.account, frame => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame)); }, abort.signal);
   let started = false;
   const finish = (frame: object) => { if (ws.readyState === ws.OPEN) { ws.send(JSON.stringify(frame)); ws.close(); } };
   ws.on('message', (data, binary) => {
@@ -128,6 +131,7 @@ export function serveTerminal(ctx: Context, req: IncomingMessage, ws: WebSocket,
     let m: any;
     try { m = JSON.parse(String(data)); } catch { return; }
     try {
+      if (transfers.frame(m)) return;
       if (m.resize && started) control.resize(terminalSize(m.resize));
       if (!m.start || started) return;
       const size = terminalSize(m.start);
@@ -135,7 +139,7 @@ export function serveTerminal(ctx: Context, req: IncomingMessage, ws: WebSocket,
       const cwd = m.start.cwd ?? '';
       if (typeof cwd !== 'string' || cwd.includes('\0') || (cwd && !cwd.startsWith('/'))) throw new PappaiError('pappai.invalid_input', 'cwd is an absolute path');
       started = true;
-      launch(ctx, identity, terminalArgv(argv, size, cwd), {env: {TERM: 'xterm-256color'}, rpc: true, signal: abort.signal,
+      launch(ctx, identity, terminalArgv(argv, size, cwd), {env: {TERM: 'xterm-256color'}, rpc: true, callOps: transfers.ops, signal: abort.signal,
         stdio: {stdin: term, stdout: term}, trustedForward: [PTY_FORWARD], channel: control.channel})
         .then(r => finish({exit: r}), e => finish({error: e instanceof PappaiError ? e.toJSON() : {code: 'pappai.failed', message: 'Cannot start the terminal'}}));
     } catch (e) {

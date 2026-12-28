@@ -2,6 +2,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { confirmEmail, heldLeases } from './account-ops.ts';
 import { accountView, getAccount } from './accounts.ts';
+import { getTransfer } from './transfers.ts';
 import {
   authenticationOptions, createSession, elevate, endSession, enrollOptions, enrollPasskey, requestLink, resolveWebIdentity, sessionCookieName, sessionOf, SESSION_TTL, verifyPasskey,
 } from './auth.ts';
@@ -157,7 +158,7 @@ const RAW = new Set<Route>([getFile, putFile, getZip, register, tokenEndpoint, c
 const ORIGIN_POLICY = new Map<Route, 'any' | 'ownOrNone'>([[register, 'any'], [tokenEndpoint, 'any'], [mcpEndpoint, 'ownOrNone']]);
 const RAW_PATHS = ['/api/files'];
 const CONTROLLER_PREFIXES = ['/api/', '/oauth/', '/.well-known/'];
-export const ROUTES: Record<string, Route> = {...AUTH_ROUTES, 'GET /api/files/*': getFile, 'PUT /api/files/*': putFile, 'GET /api/files-zip': getZip,
+export const ROUTES: Record<string, Route> = {...AUTH_ROUTES, 'GET /api/files/*': getFile, 'PUT /api/files/*': putFile, 'GET /api/files-zip': getZip, 'GET /api/transfers/*': getTransfer,
   'GET /.well-known/oauth-authorization-server': authorizationServerMetadata, 'GET /.well-known/oauth-protected-resource': protectedResourceMetadata,
   'POST /oauth/register': register, 'GET /oauth/authorize': authorize, 'POST /oauth/token': tokenEndpoint,
   'GET /api/oauth/request': requestInfo, 'POST /api/oauth/consent': consent, 'POST /api/mcp': mcpEndpoint, 'GET /api/mcp': mcpEndpoint, 'DELETE /api/mcp': mcpEndpoint};

@@ -5,7 +5,8 @@ RUN apk add --no-cache bubblewrap git jq nano python3 tini viu \
 COPY package*.json ./
 RUN npm ci --omit=dev --ignore-scripts
 COPY src ./src
-RUN install -m 0755 src/pappai /usr/local/bin/pappai
+RUN install -m 0755 src/pappai /usr/local/bin/pappai \
+    && ln -s pappai /usr/local/bin/upload && ln -s pappai /usr/local/bin/download
 COPY examples ./examples
 RUN mkdir -p /var/lib/pappai/tmp /workspace
 EXPOSE 8080

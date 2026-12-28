@@ -16,7 +16,7 @@ export type Apps = {
   httpSocket?(node: string): Promise<string>; httpDirs?(node: string): {app: string; live: string};
   call(node: string, method: string, input: unknown, opts: {from: string; restrictedBy?: import('./access.ts').Restriction[]; version?: string; lease?: string | null; holder?: string | null; lent?: string | null; tag?: import('./connection.ts').Tag | null; signal?: AbortSignal; terminal?: import('./apps.ts').CallTerminal; stdio?: {stdin?: import('node:stream').Readable; stdout?: import('node:stream').Writable}}): Promise<unknown>;
 };
-export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; streams: StreamHub; cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number; apps?: Apps; leases: LeasesRuntime; users: UsersRuntime; tmp: NodeTmp;
+export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; streams: StreamHub; cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number; apps?: Apps; leases: LeasesRuntime; users: UsersRuntime; tmp: NodeTmp; downloads?: import('./transfers.ts').Downloads;
   mail?: (message: {to: string; subject: string; text: string}) => Promise<void>;
   adminSocket?: string; httpWaitMs?: number; webCheckMs?: number; webPingMs?: number; httpBodyIdleMs?: number; batchDetachMs?: number};
 
