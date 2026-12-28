@@ -1226,6 +1226,9 @@ async function transfersScenario() {
   await other.goto(page.url());
   await other.locator('#nav-terminal').click();
   await other.locator('.terminal-tree [data-terminal]').first().click();
+  // Both pages count as focused here, and the new one claims the terminal a moment after it opens.
+  await seen(other.locator('.terminal-column .terminal-view:not([data-readonly])'));
+  await sleep(500);
   await page.bringToFront();
   await focus();   // takes the terminal back from the other tab
   await gone(page.locator('.terminal-column .terminal-view[data-readonly]'));
