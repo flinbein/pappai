@@ -155,7 +155,7 @@ async function newPanel(name) {
   return {context, page, cdp, authenticatorId, name};
 }
 
-// Console output and dialogs of a page. Native dialogs are not expected: any is dismissed and recorded.
+// Console output and dialogs of a page. Every native dialog is recorded, and dismissed unless page.acceptDialogs is set.
 function track(page, name) {
   pages.add(page);
   const lines = [];
@@ -163,7 +163,7 @@ function track(page, name) {
   page.dialogs = [];
   page.on('console', m => lines.push(`[${m.type()}] ${m.text()}`));
   page.on('pageerror', e => lines.push(`[pageerror] ${e.message}`));
-  page.on('dialog', async d => { page.dialogs.push(`${d.type()}: ${d.message()}`); await d.dismiss(); });
+  page.on('dialog', async d => { page.dialogs.push(`${d.type()}: ${d.message()}`); await (page.acceptDialogs ? d.accept() : d.dismiss()); });
   page.on('close', () => pages.delete(page));
   page.setDefaultTimeout(TIMEOUT);
 }
@@ -1118,12 +1118,12 @@ async function terminalScenario() {
   const {page} = S.A;
   await go(page, '/');
   await page.locator('#nav-terminal').click();
-  await page.locator('#new-terminal').click();
-  await page.locator('#terminal-command').fill('/bin/sh');
-  await page.locator('#start-terminal').click();
+  await page.locator('#new-terminal').dblclick();
   const rows = page.locator('.terminal-column .xterm-rows').first();
   await seen(rows);
   await page.locator('.terminal-column .xterm').first().click();
+  assert(await page.locator('.terminal-tree [data-terminal]').count() === 1, 'a double click opens one terminal');
+  await until(async () => (await rows.innerText()).includes('#'), 'the prompt');
   await page.keyboard.type('echo e2e-$((6*7))\n');
   await until(async () => (await rows.innerText()).includes('e2e-42'), 'echo printed its output');
   await page.keyboard.type('stty size\n');
@@ -1137,8 +1137,61 @@ async function terminalScenario() {
   await page.keyboard.type('exit\n');
   await seen(page.locator('.terminal-tree [aria-label*="exit code 0"], .terminal-tree [title*="exit code 0"]'));
   await page.setViewportSize({width: 1440, height: 900});
-  await page.locator('.terminal-column').getByRole('button', {name: 'Close terminal', exact: true}).click();
-  await gone(page.locator('.terminal-column .xterm'));
+  const close = async () => {
+    await page.locator('.terminal-column').getByRole('button', {name: 'Close terminal', exact: true}).click({modifiers: ['Shift']});
+    await gone(page.locator('.terminal-column .xterm'));
+  };
+  await close();
+  const shows = (text, what) => until(async () => (await rows.innerText()).includes(text), what);
+
+  // A running terminal restarts only after a question.
+  await page.locator('#new-terminal').click();
+  await shows('#', 'the prompt');
+  await page.locator('.terminal-column .xterm').first().click();
+  await page.keyboard.type('X=kept; echo ready-$X\n');
+  await shows('ready-kept', 'the shell runs');
+  const restart = page.locator('.terminal-column').getByRole('button', {name: 'Restart', exact: true});
+  const asked = page.dialogs.length;
+  await restart.click();
+  await page.locator('.terminal-column .xterm').first().click();
+  await page.keyboard.type('echo still-$X\n');
+  await shows('still-kept', 'the process goes on after a refusal');
+  page.acceptDialogs = true;
+  await restart.click();
+  await until(async () => { const text = await rows.innerText(); return !text.includes('still-kept') && text.includes('#'); }, 'the new shell shows its prompt');
+  page.acceptDialogs = false;
+  await page.locator('.terminal-column .xterm').first().click();
+  await page.keyboard.type('echo "new-[$X]"\n');
+  await shows('new-[]', 'a new shell runs');
+  assert(page.dialogs.slice(asked).join('|') === Array(2).fill('confirm: Restart this terminal and end its running process?').join('|'), `the restart asks: ${page.dialogs.slice(asked)}`);
+  await close();
+
+  // Files: a shell in the folder, and a command that is typed but not run.
+  sh('mkdir -p "/workspace/e2e dir" && printf \'#!/bin/sh\\necho "ran-$1"\\n\' > "/workspace/e2e dir/hi you.sh" && chmod 755 "/workspace/e2e dir/hi you.sh"');
+  await openFiles(page, '/workspace');
+  const fromFiles = async (path, item) => {
+    await menuItem(await fileMenu(page, path), item).click();
+    await shows('#', 'the prompt');
+  };
+  await seen(fileRow(page, '/workspace/e2e dir'));
+  await fromFiles('/workspace/e2e dir', 'Open shell here');
+  await page.locator('.terminal-column .xterm').first().click();
+  await page.keyboard.type('echo "in-[$(pwd)]"\n');
+  await shows('in-[/workspace/e2e dir]', 'the shell starts in the folder');
+  await close();
+  await openFiles(page, '/workspace/e2e dir');
+  await seen(fileRow(page, '/workspace/e2e dir/hi you.sh'));
+  await fromFiles('/workspace/e2e dir/hi you.sh', 'Run');
+  await shows("'./hi you.sh'", 'the command is typed');
+  await sleep(500);
+  assert(!(await rows.innerText()).includes('ran-'), 'the command is not run');
+  await page.locator('.terminal-column .xterm').first().click();
+  await page.keyboard.type('ok\n');
+  await shows('ran-ok', 'the command runs with the added argument');
+  await close();
+  await go(page, '/terminal');
+  await seen(page.getByText('Page not found.'));
+  await go(page, '/');
 }
 
 async function methodTerminal() {
