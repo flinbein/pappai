@@ -78,6 +78,14 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+// Waits until everything has gone from `from` into `to`, or nobody takes it any more.
+const passed = (from: PassThrough, to: Writable, signal: AbortSignal) => new Promise<void>(resolve => {
+  if (from.readableEnded || to.destroyed || signal.aborted) return resolve();
+  const done = () => { from.off('end', done); to.off('close', done); signal.removeEventListener('abort', done); resolve(); };
+  from.once('end', done); to.once('close', done); signal.addEventListener('abort', done);
+  from.end();
+});
+
 export class AppsRuntime {
   readonly ctx: Context;
   #calls = new Map<string, Set<Running>>();
@@ -341,6 +349,8 @@ export class AppsRuntime {
         stdio: terminal ? {stdin: terminal.stream, stdout: terminal.stream} : {stdin, stdout: run.stdout || stdio?.stdout ? stdout : undefined},
         ...(terminal ? {trustedForward: [PTY_FORWARD], channel: terminal.control.channel} : {}),
       });
+      // The process may end before a slow reader has taken all of its output.
+      if (stdio?.stdout && !run.stdout && !terminal) await passed(stdout, stdio.stdout, signal);
       if (signal.aborted) throw signal.reason instanceof PappaiError ? signal.reason : new PappaiError('pappai.cancelled', 'The call was cancelled');
       if (explicit?.error) throw explicit.error;
       if (explicit) return explicit.result;

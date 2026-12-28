@@ -132,3 +132,22 @@ test('a refused call ends pappai call cleanly while its stdin is still open', {s
     if (method === 'x.missing') { assert.equal(code, 1); assert.equal(JSON.parse(stderr).code, 'pappai.not_found'); }
   }
 });
+
+test('a call gives all of its output to a slow reader', {skip: !linux}, async t => {
+  const w = appWorld();
+  t.after(() => w.stopAll());
+  const id = await w.app({handlers: {big: sh('head -c 1000000 /dev/zero | tr "\\0" a')}, features: {'x.big': method('big', {streams: {stdout: 'required'}})}});
+  const path = join(w.dir, 'admin.sock'), server = await listenAdminSocket(path, w.ctx);
+  t.after(() => server.close());
+  const key = 'k'.repeat(36);
+  const reply = new Promise<any>(resolve => {
+    const ctl = connect(path, () => ctl.write(JSON.stringify({id: 1, method: 'call', params: {node: id, method: 'x.big', input: {}, streamKey: key, streams: ['stdout']}}) + '\n'));
+    ctl.on('data', d => { resolve(JSON.parse(String(d))); ctl.end(); });
+  });
+  const out = connect(path, () => out.write(JSON.stringify({stream: {key, channel: 'stdout'}}) + '\n'));
+  out.pause();
+  let size = 0;
+  out.on('data', d => { size += d.length; out.pause(); setTimeout(() => out.resume(), 40); }).resume();
+  await new Promise(r => out.once('end', r));
+  assert.deepEqual([(await reply).result, size], [{}, 1_000_000]);
+});
