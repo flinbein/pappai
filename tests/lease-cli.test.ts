@@ -68,3 +68,15 @@ test('pappai mcp answers initialize with the reason it cannot start', {skip: !li
   assert.match((await first([...w.socket, '--as', 'missing', 'mcp']))[0].error.message, /No node missing/);
   assert.equal((await cli([...w.as, 'mcp', '--tools'])).code, 2);
 });
+
+test('a run answers as soon as its output is taken', {skip: !linux}, async t => {
+  const w = await world(t);
+  const timed = async (...args: string[]) => { const start = Date.now(), r = await cli([...w.as, 'run', ...args]); return {...r, ms: Date.now() - start}; };
+  const small = await timed('echo', 'x');
+  assert.deepEqual([small.code, small.out], [0, 'x\n'], small.err);
+  assert.ok(small.ms < 1500, `${small.ms} ms`);
+  // Everything arrives, also when it does not fit into the buffers of the sockets.
+  const large = await timed('sh', '-c', 'head -c 5000000 /dev/zero | tr "\\0" a; echo end >&2');
+  assert.deepEqual([large.code, large.out.length, large.err], [0, 5_000_000, 'end\n']);
+  assert.ok(large.ms < 1900, `${large.ms} ms`);
+});

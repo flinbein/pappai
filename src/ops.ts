@@ -253,7 +253,7 @@ const call: Op = async (params, conn) => {
       ...(size ? {terminal: {stream: sockets.get('terminal')!, size: control.size ?? size, control}} : {}), from: lease ? lease.lessor : conn.identity.nodeId, version, lease: lease?.id ?? null, holder: lease?.holder ?? null, lent, tag: lease?.tag ?? null, restrictedBy, signal: abort.signal,
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout')}});
     const out = sockets.get('stdout');
-    if (out) await new Promise(r => { out.end(); out.once('close', r); setTimeout(r, 2000); });
+    if (out) await written(out);
     return result;
   } finally {
     for (const s of sockets.values()) s.destroy();
@@ -266,6 +266,14 @@ const call: Op = async (params, conn) => {
     if (lent) conn.ctx.leases.revoke(lent, 'callEnded');
   }
 };
+
+// Ends an output stream and waits until the client's socket has taken it all. The client may keep its side open until it has
+// the answer, so the end of the connection would never come.
+const written = (s: Socket) => new Promise<void>(resolve => {
+  const timer = setTimeout(resolve, 2000), done = () => { clearTimeout(timer); resolve(); };
+  s.once('close', done);
+  s.end(done);
+});
 
 // Terminal sizes for the outstanding requests of a connection: resize({id, rows, cols}).
 const RESIZERS = new WeakMap<object, Map<unknown, (size: {rows: number; cols: number}) => void>>();
@@ -319,7 +327,7 @@ const run: Op = async (params, conn) => {
       forward: forwards,
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout'), stderr: sockets.get('stderr')}, signal: abort.signal,
     });
-    await Promise.all(['stdout', 'stderr'].map(c => sockets.get(c)).filter((s): s is Socket => !!s).map(s => new Promise(r => { s.end(); s.once('close', r); setTimeout(r, 2000); })));
+    await Promise.all(['stdout', 'stderr'].map(c => sockets.get(c)).filter((s): s is Socket => !!s).map(written));
     return result;
   } finally {
     released();
