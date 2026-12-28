@@ -745,6 +745,23 @@ async function appScenario() {
   await form.getByRole('button', {name: 'Call method'}).click();
   await seen(page.locator('#method-result', {hasText: '"lent text"'}));
 
+  // All permissions for one call: without the File access rows, after a question that says who gets them.
+  await go(page, `/nodes/${S.app}/features/hello.greet`);
+  await seen(form.getByRole('button', {name: 'Call method'}));
+  assert(await form.getByRole('button', {name: 'Call with your permissions'}).count() === 0, 'a method that takes no lease has one button');
+  await go(page, `/nodes/${S.app}/features/hello.read`);
+  await form.getByLabel('path', {exact: true}).fill('/workspace/e2e-lend.txt');
+  const lendAll = form.getByRole('button', {name: 'Call with your permissions'}), ask = page.locator('#lend-all');
+  await lendAll.click();
+  await seen(ask.getByText(/While this call runs, “.+” can read and change your files, run programs and manage pappai as you\./));
+  assert(await ask.getByRole('button', {name: 'Cancel'}).evaluate(b => b === document.activeElement), 'Cancel has the focus');
+  await page.keyboard.press('Escape');
+  await gone(ask);
+  assert(!(await page.locator('#method-result').innerText()).includes('lent text'), 'a refusal calls nothing');
+  await lendAll.click();
+  await ask.getByRole('button', {name: 'Continue'}).click();
+  await seen(page.locator('#method-result', {hasText: '"lent text"'}));
+
   // HTTP: the http permit publishes it on its own host.
   await go(page, `/nodes/${S.app}/app`);
   await seen(ed.getByText('Not published.'));
@@ -1128,8 +1145,11 @@ async function methodTerminal() {
   const {page} = S.A;
   const tools = pcall(`${S.research}/+`, '$.new.app', {name: 'Tools', permissions: []}).id;
   pcall(tools, '$.app.configure', {baseVersion: 0, manifest: {
-    handlers: {tty: {run: {command: '/bin/sh', args: ['-c', 'printf "Your name: "; read n; echo "Hi, $n"']}}},
-    features: {'tool.shell': {type: 'method', handler: 'tty', description: 'An interactive greeting.', streams: {terminal: 'required'}}}}});
+    handlers: {tty: {run: {command: '/bin/sh', args: ['-c', 'printf "Your name: "; read n; echo "Hi, $n"']}},
+      home: {run: {command: '/bin/sh', args: ['-c', 'pappai --as "$1" files read /workspace/e2e-terminal.txt; read n', 'sh', '{{call.lent}}']}}},
+    features: {'tool.shell': {type: 'method', handler: 'tty', description: 'An interactive greeting.', streams: {terminal: 'required'}},
+      'tool.home': {type: 'method', handler: 'home', lease: true, description: 'Read a file of the caller.', streams: {terminal: 'required'}}}}});
+  sh('printf "lent to a terminal" > /workspace/e2e-terminal.txt');
   pcall(tools, '$.lifecycle.start');
   await go(page, `/nodes/${tools}/features/tool.shell`);
   const hide = page.getByRole('button', {name: 'Hide terminal'});
@@ -1140,6 +1160,18 @@ async function methodTerminal() {
   await page.locator('.terminal-column .xterm').first().click();
   await page.keyboard.type('Ann\n');
   await until(async () => (await rows.innerText()).includes('Hi, Ann'), 'the method answered on its terminal');
+  await page.locator('.terminal-column').getByRole('button', {name: 'Close terminal', exact: true}).click();
+  await gone(page.locator('.terminal-column .xterm'));
+  assert(await page.getByRole('button', {name: 'Run with your permissions'}).count() === 0, 'a method that takes no lease has one button');
+
+  // The second button lends everything for the run, after a question.
+  await go(page, `/nodes/${tools}/features/tool.home`);
+  if (await hide.isVisible()) await hide.click();
+  await page.getByRole('button', {name: 'Run with your permissions'}).click();
+  await page.locator('#lend-all').getByRole('button', {name: 'Continue'}).click();
+  await until(async () => (await rows.innerText()).includes('lent to a terminal'), 'the method reads with the rights of the caller');
+  await page.locator('.terminal-column .xterm').first().click();
+  await page.keyboard.type('\n');
   await page.locator('.terminal-column').getByRole('button', {name: 'Close terminal', exact: true}).click();
   await gone(page.locator('.terminal-column .xterm'));
 }
