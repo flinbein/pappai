@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, openSync, readFileSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { Mount } from '../src/mount-plan.ts';
-import { bwrapArgs, prepareMounts, sandboxEnv } from '../src/sandbox.ts';
+import { bwrapArgs, envOptions, LAUNCHER_ENV, prepareMounts, type SandboxSpec } from '../src/sandbox.ts';
 
 const linux = process.env.PAPPAI_TEST_BWRAP === '1';
 const r = '/workspace/projects/ricardo';
@@ -24,6 +24,16 @@ test('arguments follow the mount plan', () => {
   assert.ok(bwrapArgs({node: 'n', plan: [], tmp: '/t', network: true, cwd: '/tmp', env: {}}).includes('--share-net'));
 });
 
+test('a variable cannot add an option of bwrap', () => {
+  assert.throws(() => envOptions({node: 'n', plan: [], tmp: '/t', network: false, cwd: '/tmp', env: {A: 'x\0--bind\0/\0/'}}), /NUL/);
+});
+
+function envFile(spec: SandboxSpec) {
+  const path = join(mkdtempSync(join(tmpdir(), 'pappai-env-')), 'env');
+  writeFileSync(path, envOptions(spec));
+  return path;
+}
+
 function host() {
   const root = mkdtempSync(join(tmpdir(), 'pappai-sbx-'));
   const key = join(root, 'key'); mkdirSync(join(key, 'secrets'), {recursive: true}); mkdirSync(join(key, 'pub'));
@@ -40,7 +50,7 @@ function host() {
 function run(h: ReturnType<typeof host>, plan: Mount[], script: string, network = false) {
   prepareMounts(plan, () => true);
   const spec = {node: 'n', plan, tmp: h.tmp, network, cwd: '/tmp', env: {}};
-  return spawnSync('bwrap', [...bwrapArgs(spec), '--', 'sh', '-c', script], {encoding: 'utf8', env: sandboxEnv(spec)});
+  return spawnSync('bwrap', [...bwrapArgs({...spec, envFd: 3}), '--', 'sh', '-c', script], {encoding: 'utf8', env: LAUNCHER_ENV, stdio: ['pipe', 'pipe', 'pipe', openSync(envFile(spec), 'r')]});
 }
 
 test('exclude hides and modes apply', {skip: !linux}, () => {

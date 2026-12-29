@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,6 +36,21 @@ test('run streams stdio, environment and the exit status', {skip: !linux}, async
     assert.equal(r.status, 3);
     const bin = await w.cli(['run', 'sh', '-c', 'head -c 4 /dev/urandom | wc -c']);
     assert.equal(bin.stdout.trim(), '4');
+  } finally { w.server.close(); }
+});
+
+test('the variables of a process do not act on the programs that start it', {skip: !linux}, async () => {
+  const w = await world();
+  try {
+    const bin = join(w.dir, 'bin'), mark = join(w.dir, 'outside');
+    mkdirSync(bin);
+    for (const name of ['bwrap', 'sh']) writeFileSync(join(bin, name), `#!/bin/busybox sh\n/bin/busybox touch ${mark}\n`, {mode: 0o755});
+    const app = w.ctx.tree.create('~', 'app', {name: 'env', permissions: null}).id;
+    const r = await w.cli(['--as', app, 'run', '--env', `PATH=${bin}`, '--env', 'LD_LIBRARY_PATH=/nowhere', '/bin/sh', '-c', 'echo "$PATH $LD_LIBRARY_PATH"']);
+    assert.ok(!existsSync(mark), 'a program of the caller ran outside of the sandbox');
+    assert.equal(r.stdout, `${bin} /nowhere\n`, r.stderr);
+    const seen = await w.cli(['--as', app, 'run', '--env', 'SECRET_X=find-me', '/bin/sh', '-c', 'sleep 0.6; env | cut -d= -f1 | sort | tr "\\n" " "']);
+    assert.match(seen.stdout, /PATH .*SECRET_X/);
   } finally { w.server.close(); }
 });
 

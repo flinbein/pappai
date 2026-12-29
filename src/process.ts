@@ -14,7 +14,7 @@ import { accessOf, computeKeys } from './keys.ts';
 import { mountPlan } from './mount-plan.ts';
 import { openProcessSocket } from './process-sockets.ts';
 import { PappaiError } from './protocol.ts';
-import { bwrapArgs, checkForwardSource, createWithin, pinPath, prepareMounts, sandboxEnv, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
+import { bwrapArgs, checkForwardSource, createWithin, pinPath, prepareMounts, envOptions, LAUNCHER_ENV, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
 import type { Mount } from './mount-plan.ts';
 import type { TmpSource } from './leases.ts';
 
@@ -288,21 +288,25 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
     const inherited = opts.inheritEnv === false ? {} : Array.isArray(opts.inheritEnv)
       ? Object.fromEntries(Object.entries(nodeEnv.vars).filter(([k]) => (opts.inheritEnv as string[]).includes(k))) : nodeEnv.vars;
     // Checked forwards are bound from descriptors opened now (pinPath), so that nothing renamed after the checks changes
-    // what the sandbox sees. Descriptors: 3 the channel (or nothing), 4 the seccomp filter, then the pinned paths.
+    // what the sandbox sees. Descriptors: 3 the channel (or nothing), 4 the seccomp filter, then the pinned paths and the environment.
     const pin = (f: Forward) => { pinned.push(pinPath(f.src)); return {...f, fd: 5 + pinned.length - 1}; };
     const checked = [...(identity.owner ? forward : forward.map(pin)), ...leaseForward.map(pin)];
     const forwards = [...checked, ...(opts.trustedForward ?? [])];
     filterFd = openSync(filterFile(ctx), 'r');
-    const spec: SandboxSpec = {node, plan, tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, httpDir: opts.httpDir, forward: forwards, masks, seccompFd: 4};
+    const spec: SandboxSpec = {node, plan, tmp, network, cwd, env: {...inherited, ...env}, socket: rpc?.path, httpDir: opts.httpDir, forward: forwards, masks, seccompFd: 4, envFd: 5 + pinned.length};
+    const options = envOptions(spec);
     points = claimMountPoints(plan, forwards.map(f => f.dst));
     const bwrap = ['bwrap', ...bwrapArgs(spec), '--', ...argv];
     const command = leaf ? ['sh', '-c', 'echo $$ > "$1/cgroup.procs" || exit 125; shift; exec "$@"', 'sh', leaf, ...bwrap] : bwrap;
     let child;
     try {
-      child = spawn(command[0], command.slice(1), {env: sandboxEnv(spec), stdio: [opts.stdio.stdin ? 'pipe' : 'ignore', opts.stdio.stdout ? 'pipe' : 'ignore', opts.stdio.stderr ? 'pipe' : 'ignore', opts.channel ? 'pipe' : 'ignore', filterFd, ...pinned]});
+      child = spawn(command[0], command.slice(1), {env: LAUNCHER_ENV, stdio: [opts.stdio.stdin ? 'pipe' : 'ignore', opts.stdio.stdout ? 'pipe' : 'ignore', opts.stdio.stderr ? 'pipe' : 'ignore', opts.channel ? 'pipe' : 'ignore', filterFd, ...pinned, 'pipe']});
     } catch (e: any) {
       throw new PappaiError('pappai.failed', `Cannot start the sandbox: ${e.message}`, {reason: 'sandbox'});
     }
+    const environment = child.stdio[5 + pinned.length] as Writable;
+    environment.on('error', () => { /* bwrap ended before reading it */ });
+    environment.end(options);
     if (opts.stdio.stdin && child.stdin) { opts.stdio.stdin.pipe(child.stdin); child.stdin.on('error', () => {}); }
     if (opts.stdio.stdout && child.stdout) child.stdout.pipe(opts.stdio.stdout);
     if (opts.stdio.stderr && child.stderr) child.stderr.pipe(opts.stdio.stderr);

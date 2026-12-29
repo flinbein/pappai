@@ -13,6 +13,7 @@ export type SandboxSpec = {
   socket?: string; forward?: {src: string; dst: string; mode: 'ro' | 'rw'; fd?: number}[];
   masks?: {path: string; file: boolean}[];   // sandbox paths hidden after the forwards: an empty tmpfs, or /dev/null over a file
   httpDir?: string;   // a host directory mounted as /run/pappai, where an HTTP handler creates http.sock
+  envFd?: number; // a descriptor of the child that carries envOptions()
   seccompFd?: number; // a descriptor of the child that carries userNamespaceFilter()
 };
 
@@ -99,8 +100,16 @@ export function createWithin(base: string, path: string, kind: 'file' | 'directo
   }
 }
 
-export function sandboxEnv(spec: SandboxSpec): Record<string, string> {
-  return {PATH: BASE_PATH, ...spec.env};
+// The environment of bwrap and of the shell before it. They run outside of the sandbox, so nothing that a caller names
+// may reach them: PATH would choose the program, LD_PRELOAD its libraries.
+export const LAUNCHER_ENV = {PATH: '/usr/sbin:/usr/bin:/sbin:/bin'};
+
+/** The environment of the sandboxed process, as options that bwrap reads from the descriptor spec.envFd. */
+export function envOptions(spec: SandboxSpec): string {
+  const options = Object.entries({PATH: BASE_PATH, ...spec.env}).flatMap(([k, v]) => ['--setenv', k, v]);
+  // After a NUL bwrap would read an option of its own.
+  if (options.some(o => o.includes('\0'))) throw new PappaiError('pappai.invalid_input', 'An environment variable contains NUL');
+  return ['--clearenv', ...options].map(o => o + '\0').join('');
 }
 
 export function bwrapArgs(spec: SandboxSpec): string[] {
@@ -134,8 +143,8 @@ export function bwrapArgs(spec: SandboxSpec): string[] {
     else args.push(f.mode === 'rw' ? '--bind' : '--ro-bind', f.src, f.dst);
   }
   for (const m of spec.masks ?? []) args.push(...(m.file ? ['--ro-bind', '/dev/null', m.path] : ['--tmpfs', m.path]));
-  // The environment is not passed as arguments (they are visible in /proc/*/cmdline): bwrap passes its own
-  // environment to the sandboxed process, and the launcher gives bwrap exactly sandboxEnv(spec).
+  // The environment is not on the command line, which /proc/*/cmdline shows: see envOptions().
+  if (spec.envFd !== undefined) args.push('--args', String(spec.envFd));
   if (spec.seccompFd !== undefined) args.push('--seccomp', String(spec.seccompFd));
   args.push('--chdir', spec.cwd);
   return args;
