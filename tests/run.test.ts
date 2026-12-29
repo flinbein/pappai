@@ -49,6 +49,11 @@ test('the variables of a process do not act on the programs that start it', {ski
     const r = await w.cli(['--as', app, 'run', '--env', `PATH=${bin}`, '--env', 'LD_LIBRARY_PATH=/nowhere', '/bin/sh', '-c', 'echo "$PATH $LD_LIBRARY_PATH"']);
     assert.ok(!existsSync(mark), 'a program of the caller ran outside of the sandbox');
     assert.equal(r.stdout, `${bin} /nowhere\n`, r.stderr);
+    // The variables of a node go the same way.
+    const node = w.ctx.tree.create('~', 'app', {name: 'vars', permissions: null, env: {vars: {PATH: bin}}}).id;
+    const own = await w.cli(['--as', node, 'run', '/bin/sh', '-c', 'echo "$PATH"']);
+    assert.ok(!existsSync(mark), 'a program named by the variables of a node ran outside of the sandbox');
+    assert.equal(own.stdout, `${bin}\n`, own.stderr);
     const seen = await w.cli(['--as', app, 'run', '--env', 'SECRET_X=find-me', '/bin/sh', '-c', 'sleep 0.6; env | cut -d= -f1 | sort | tr "\\n" " "']);
     assert.match(seen.stdout, /PATH .*SECRET_X/);
   } finally { w.server.close(); }
