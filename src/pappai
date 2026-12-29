@@ -25,7 +25,7 @@ USAGE = """Usage: pappai [--socket PATH] [--as NODE [--tag NAME=VALUE]...] COMMA
   pappai handler subscriptions get | add JSON | set JSON | delete ID...   (inside a handler process)
   pappai files ls|stat|read|write|mkdir|rm|mv|cp|access [OPTION...] [--] PATH...
   pappai run [--tty] [--rpc] [--forward SRC:DST[:ro|rw]]... [--forward-holder SRC:DST[:ro|rw]]... [--env NAME=VALUE]... PROGRAM [ARG...]
-  pappai upload [FILE | -d [DIR] [--force]] [--prompt TEXT]   (in a terminal of the panel; also: upload)
+  pappai upload [FILE | -d [DIR] [--single] [--force]] [--prompt TEXT]   (in a terminal of the panel; also: upload)
   pappai download [FILE] [--name NAME]   (in a terminal of the panel; also: download)
   pappai mcp [--tools NAME,...]   (an MCP server on stdin and stdout, acting as this socket's identity)"""
 
@@ -579,9 +579,10 @@ def setup_session(conn, identity, params):
 
 TRANSFER_USAGE = {
     'upload': """Usage: upload [--prompt TEXT] [FILE]
-       upload -d [DIR] [--force] [--prompt TEXT]
+       upload -d [DIR] [--single] [--force] [--prompt TEXT]
 Takes a file from the browser of a pappai terminal: to stdout, to FILE, or one or more files into DIR (default .).
   -d, --dir      save the chosen files in DIR under their names and print their paths
+  --single       with -d, take one file
   --force        with -d, replace existing files
   --prompt TEXT  what the terminal asks
   --id ID        take the file that was dropped on a program (once)""",
@@ -602,7 +603,7 @@ def transfer_usage(op, message):
 
 def build_transfer(op, rest):
     params = {'path': None}
-    switches = {'-d': 'dir', '--dir': 'dir', '--force': 'force'} if op == 'upload' else {}
+    switches = {'-d': 'dir', '--dir': 'dir', '--force': 'force', '--single': 'single'} if op == 'upload' else {}
     values = {'--prompt': 'prompt', '--id': 'fileId'} if op == 'upload' else {'--name': 'name'}
     paths, shown, args = [], [op], list(rest)
     while args:
@@ -632,6 +633,8 @@ def build_transfer(op, rest):
         params['path'] = paths[0]
     if params.get('force') and not params.get('dir'):
         transfer_usage(op, '--force needs -d')
+    if params.get('single') and not params.get('dir'):
+        transfer_usage(op, '--single needs -d')
     if op == 'upload':
         import shlex
         params.setdefault('prompt', shlex.join(shown))
@@ -834,7 +837,7 @@ def upload(path, params):
         if not os.access(file if os.path.exists(file) else parent, os.W_OK):
             raise TransferError(f'{file} cannot be written')
     conn, reader = connect_transfer(path)
-    request = {'prompt': params['prompt'], 'multiple': many}
+    request = {'prompt': params['prompt'], 'multiple': many and not params.get('single', False)}
     if params.get('fileId'):
         request['fileId'] = params['fileId']
     send(conn, {'id': 1, 'method': 'terminal.upload', 'params': request})

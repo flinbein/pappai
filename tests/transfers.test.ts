@@ -7,6 +7,7 @@ import WebSocket from 'ws';
 import { createAccount } from '../src/accounts.ts';
 import { createSession } from '../src/auth.ts';
 import { createHttpServer } from '../src/http.ts';
+import { McpSession } from '../src/mcp.ts';
 import { isFileName } from '../src/transfers.ts';
 import { attachWebSockets } from '../src/web-socket.ts';
 import { appWorld, method } from './apps-helpers.ts';
@@ -23,11 +24,11 @@ test('names of transferred files', () => {
 
 // A web terminal of a signed-in USER and the browser's part in its transfers.
 // asApp: the terminal is a method of an APP that the panel calls, with a shell in the APP's sandbox.
-async function terminal(t: TestContext, {asApp = false, transfers = true} = {}) {
+async function terminal(t: TestContext, {asApp = false, transfers = true, lend = false} = {}) {
   const w = appWorld(); t.after(() => w.stopAll());
   const acc = createAccount(w.ctx, 'ana@example.test', false, null);
   const user = w.ctx.tree.create('~', 'user', {name: 'Ana', account: acc.id, permissions: [{node: '~/**', methods: true, lease: true}]}).id;
-  const codex = () => w.app({handlers: {main: {run: {command: '/bin/sh', cwd: '/tmp'}}}, features: {term: method('main', {streams: {terminal: 'required'}})}}, {name: 'codex'});
+  const codex = () => w.app({handlers: {main: {run: {command: '/bin/sh', cwd: '/tmp'}}}, features: {term: method('main', {streams: {terminal: 'required'}, ...(lend ? {lease: 'optional'} : {})})}}, {name: 'codex'});
   const cookie = `pappai_session=${createSession(w.ctx, acc.id)}`;
   const server = createHttpServer(w.ctx);
   attachWebSockets(server, w.ctx);
@@ -53,7 +54,7 @@ async function terminal(t: TestContext, {asApp = false, transfers = true} = {}) 
   let keys = ws;
   if (app) {
     const streamKey = randomBytes(16).toString('hex');
-    ws.send(JSON.stringify({id: 1, method: 'call', params: {node: app, method: 'term', streamKey, streams: ['terminal'], terminal: {rows: 24, cols: 200}, ...(transfers ? {transfers} : {})}}));
+    ws.send(JSON.stringify({id: 1, method: 'call', params: {node: app, method: 'term', streamKey, streams: ['terminal'], terminal: {rows: 24, cols: 200}, ...(transfers ? {transfers} : {}), ...(lend ? {lease: {exec: true, files: true, rpc: true}} : {})}}));
     await sleep(100);
     keys = socket('/api/ws/web');
     keys.on('message', d => { text += d; });
@@ -406,4 +407,97 @@ test('a program through a lease is named, and ends its requests with the lease',
   const a = await s.asked();
   s.w.ctx.leases.revoke(made.result.id, 'revoked');
   await s.wait(() => s.frames.some(f => f.transferEnd?.id === a.id), 'end of the request');
+});
+
+// The lease that the call of the terminal s was given.
+const lentLease = (s: Awaited<ReturnType<typeof terminal>>) =>
+  s.wait(() => (s.w.ctx.db.prepare('SELECT node_id FROM leases WHERE ephemeral = 1').get() as {node_id: string} | undefined)?.node_id, 'lent lease');
+async function mcp(s: Awaited<ReturnType<typeof terminal>>, lease: string) {
+  const session = new McpSession(s.w.ctx, {nodeId: s.app!, owner: false});
+  await session.as(lease);
+  return {
+    tools: async () => ((await session.handle({id: 0, method: 'tools/list'})) as any).result.tools.map((t: any) => t.name) as string[],
+    use: async (name: string, args: object, id = 1) => { const {result} = await session.handle({id, method: 'tools/call', params: {name, arguments: args}}) as any; return {error: !!result.isError, value: JSON.parse(result.content[0].text)}; },
+    session,
+  };
+}
+
+test('what works through the lease of a call asks in the terminal of that call', {skip: !linux}, async t => {
+  const s = await terminal(t, {asApp: true, lend: true});
+  const lease = await lentLease(s), {tmp} = {tmp: s.w.ctx.tmp.dir(s.user)};
+  writeFileSync(join(tmp, 'r.txt'), 'report');
+  // No terminal is given on here, and the caller lent the lease itself, so the request is not named.
+  const down = s.run(`pappai --as ${lease} run --rpc -- download /tmp/r.txt`), d = await s.asked();
+  assert.deepEqual({...d, id: 0}, {id: 0, kind: 'download', name: 'r.txt', size: 6});
+  assert.equal(await (await s.get(d.id)).text(), 'report');
+  assert.equal((await down.done()).status, 0);
+  // The lease lets nothing else into the call: it cannot answer it or take its terminal.
+  const through = s.w.open(s.app!);
+  assert.ok((await through.req('as', {node: lease})).result);
+  for (const op of ['return', 'throw']) assert.ok((await through.req(op, {value: 1})).error, op);
+  assert.equal((await through.req('terminal.transfer.answer', {request: 1, transferCancel: {id: d.id}})).error.code, 'pappai.not_found');
+  // A lasting lease of the same user finds no terminal.
+  const made = await s.w.open(s.user).call(`${s.user}/+`, '$.new.lease', {name: 'lasting', to: [s.app], exec: true, files: true, rpc: true});
+  const refused = await s.run(`pappai --as ${made.result.id} run --rpc -- download /tmp/r.txt`).done();
+  assert.equal(refused.status, 1);
+  assert.match(refused.text, /only in a terminal/);
+  assert.ok(!(await (await mcp(s, made.result.id)).tools()).includes('pappai_send_file'));
+  // The end of the call ends the request.
+  s.run(`pappai --as ${lease} run --rpc -- download /tmp/r.txt`);
+  const last = await s.asked();
+  s.ws.close();
+  await s.wait(() => !s.w.ctx.leases.get(lease), 'end of the lease');
+  assert.equal((await s.get(last.id)).status, 404);
+});
+
+test('MCP tools send and request files in the terminal of the call that lent the lease', {skip: !linux}, async t => {
+  const s = await terminal(t, {asApp: true, lend: true});
+  const m = await mcp(s, await lentLease(s)), tmp = s.w.ctx.tmp.dir(s.user);
+  assert.ok((await m.tools()).includes('pappai_request_file'));
+  writeFileSync(join(tmp, 'r.txt'), 'report');
+  const sent = m.use('pappai_send_file', {path: '/tmp/r.txt', name: 'Отчёт.txt'}), d = await s.asked();
+  assert.equal(d.name, 'Отчёт.txt');
+  assert.equal(await (await s.get(d.id)).text(), 'report');
+  assert.deepEqual(await sent, {error: false, value: {}});
+
+  const several = m.use('pappai_request_file', {folder: '/tmp/in', prompt: 'Photos', multiple: true}), u = await s.asked();
+  assert.deepEqual({...u, id: 0}, {id: 0, kind: 'upload', prompt: 'Photos', multiple: true});
+  await s.give(u.id, {'a b.txt': 'one', 'c.txt': 'two'});
+  assert.deepEqual(await several, {error: false, value: {files: ['/tmp/in/a b.txt', '/tmp/in/c.txt']}});
+  assert.equal(readFileSync(join(tmp, 'in/c.txt'), 'utf8'), 'two');
+
+  const again = m.use('pappai_request_file', {folder: '/tmp/in', prompt: 'One'}), o = await s.asked();
+  assert.equal(o.multiple, false);
+  s.answer({transferFiles: {id: o.id, files: [{name: 'c.txt', size: 1}]}});
+  const exists = await again;
+  assert.ok(exists.error);
+  assert.match(exists.value.message, /exist already/);
+  const over = m.use('pappai_request_file', {folder: '/tmp/in', prompt: 'One', overwrite: true});
+  await s.give((await s.asked()).id, {'c.txt': 'new'});
+  assert.deepEqual((await over).value, {files: ['/tmp/in/c.txt']});
+  assert.equal(readFileSync(join(tmp, 'in/c.txt'), 'utf8'), 'new');
+
+  const declined = m.use('pappai_send_file', {path: '/tmp/r.txt'});
+  s.answer({transferCancel: {id: (await s.asked()).id}});
+  assert.equal((await declined).value.code, 'pappai.cancelled');
+  assert.match((await m.use('pappai_send_file', {path: '/tmp/none'})).value.message, /No such file/);
+  assert.equal((await m.use('pappai_send_file', {path: 'r.txt'})).value.code, 'pappai.invalid_input');
+  // The client gives up waiting.
+  const dropped = m.use('pappai_send_file', {path: '/tmp/r.txt'}, 77), waiting = await s.asked();
+  await m.session.handle({method: 'notifications/cancelled', params: {requestId: 77}});
+  assert.ok((await dropped).error);
+  await s.wait(() => s.frames.some(f => f.transferEnd?.id === waiting.id), 'end of the request');
+});
+
+test('pappai mcp goes on while a file waits for the person', {skip: !linux}, async t => {
+  const s = await terminal(t, {asApp: true, lend: true});
+  const lease = await lentLease(s);
+  writeFileSync(join(s.w.ctx.tmp.dir(s.user), 'r.txt'), 'report');
+  writeFileSync(join(s.tmp, 'ask'), [{id: 1, method: 'tools/call', params: {name: 'pappai_send_file', arguments: {path: '/tmp/r.txt'}}}, {id: 2, method: 'tools/call', params: {name: 'pappai_me', arguments: {}}}].map(m => JSON.stringify(m) + '\n').join(''));
+  const r = s.run(`(cat ask; sleep 4) | pappai --as ${lease} mcp > answers`);
+  const d = await s.asked();
+  await s.wait(() => readFileSync(join(s.tmp, 'answers'), 'utf8').includes('"id":2'), 'answer of the other tool');
+  assert.equal(await (await s.get(d.id)).text(), 'report');
+  await r.done();
+  assert.match(readFileSync(join(s.tmp, 'answers'), 'utf8'), /"id":2[^]*"id":1/);
 });

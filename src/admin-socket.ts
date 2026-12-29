@@ -10,7 +10,7 @@ import { LineReader, PappaiError } from './protocol.ts';
 // A connection whose first line is {"mcp": {as?, tag?, tools?}} speaks MCP JSON-RPC lines with the socket's identity
 // (pappai mcp). When it cannot start so, the first request is answered with the reason and the connection ends.
 function serveMcp(socket: Socket, ctx: Context, identity: Connection['identity'], rest: Buffer, opts: {as?: unknown; tag?: unknown; tools?: unknown}) {
-  // An MCP client's terminals are its own; nobody sees them in the panel.
+  // An MCP client's terminals are its own; nobody sees them in the panel. That of a call that lent the lease stays.
   const session = new McpSession(ctx, {...identity, terminal: undefined});
   session.conn.onClose(() => socket.destroy());
   let refused: {code: string; message: string} | undefined;
@@ -28,8 +28,9 @@ function serveMcp(socket: Socket, ctx: Context, identity: Connection['identity']
         if (m?.id !== undefined && m.id !== null && socket.writable) socket.end(JSON.stringify({jsonrpc: '2.0', id: m.id, error: {code: -32000, message: refused.message, data: refused}}) + '\n');
         return;
       }
-      const reply = await session.handle(m);
-      if (reply && !socket.destroyed) socket.write(JSON.stringify(reply) + '\n');
+      const done = session.handle(m).then(reply => { if (reply && !socket.destroyed) socket.write(JSON.stringify(reply) + '\n'); });
+      // The other tools go on while a person decides about a file.
+      if (!session.waitsForPerson(m)) await done;
     });
   });
   socket.on('data', d => { try { reader.push(d); } catch { socket.destroy(); } });

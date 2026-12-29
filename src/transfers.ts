@@ -54,9 +54,14 @@ export function terminalTransfers(ctx: Context, opener: Identity, send: (frame: 
   const transfers = new Map<string, Transfer>();
   const downloads: Downloads = ctx.downloads ??= new Map();
 
-  // Another node than the opener's (an APP, a lease) is named to the person, who then always confirms.
-  const from = (conn: Connection) => conn.identity.nodeId === opener.nodeId ? {}
-    : {from: [...(ctx.tree.get(conn.identity.nodeId)?.name ?? conn.identity.nodeId).replace(/[\p{C}\s]+/gu, ' ').trim()].slice(0, 100).join('')};
+  // Another node than the opener's (an APP, a lease) is named to the person, who then always confirms. What the opener
+  // lent to a call acts for the opener. A lease for one call has no name of its own: its holder is named.
+  const from = ({identity: {nodeId, lease}}: Connection) => {
+    const lent = lease && ctx.leases.get(lease.id)?.ephemeral;
+    if (nodeId === opener.nodeId || lent && lease.lessor === (opener.lease?.lessor ?? opener.nodeId)) return {};
+    const id = lent ? lease.holder : nodeId;
+    return {from: [...(ctx.tree.get(id)?.name ?? id).replace(/[\p{C}\s]+/gu, ' ').trim()].slice(0, 100).join('')};
+  };
 
   // Lives until end(), the end of its connection or the end of the terminal; abort then rejects what waits.
   function open(conn: Connection, signal: AbortSignal): Transfer {
@@ -214,8 +219,19 @@ export function terminalTransfers(ctx: Context, opener: Identity, send: (frame: 
   return within(signal);
 }
 
+// The terminals of the calls that were given a lease. What works through the lease of a call asks in the terminal of that
+// call, also in a process that the APP started elsewhere, such as the commands of an agent beside its window.
+const lentTo = new WeakMap<Context, Map<string, TerminalTransfers>>();
+export function lendTerminal(ctx: Context, lease: string, terminal: TerminalTransfers): () => void {
+  let of = lentTo.get(ctx);
+  if (!of) lentTo.set(ctx, of = new Map());
+  of.set(lease, terminal);
+  return () => { of.delete(lease); };
+}
+export const terminalOf = (ctx: Context, {terminal, lease}: Identity): TerminalTransfers | undefined => terminal ?? (lease && lentTo.get(ctx)?.get(lease.id));
+
 const inTerminal = (op: 'download' | 'sent' | 'upload' | 'receive'): Op => (params, conn) => {
-  const terminal = conn.identity.terminal;
+  const terminal = terminalOf(conn.ctx, conn.identity);
   if (!terminal) throw new PappaiError('pappai.failed', 'upload and download work only in a terminal of the pappai panel', {reason: 'no_terminal'});
   return terminal[op](params, conn);
 };

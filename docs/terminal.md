@@ -22,7 +22,7 @@ The panel talks to `/api/ws/terminal?as=ID`; the frames are described in [transp
 
 - When you have just entered the command, the browser opens its file dialog or starts the download at once. Otherwise the request waits in a line under the terminal, in every tab that shows it; the first answer counts. There is no time limit, Ctrl+C or **Cancel** ends it, and a terminal has at most 8 open transfers.
 - `upload --prompt TEXT` sets the text of the request; without it the request shows the command.
-- `upload -d` takes at most 1000 files and creates `DIR` when needed. When a name exists already, nothing is uploaded and the names are listed; `--force` replaces the files.
+- `upload -d` takes at most 1000 files and creates `DIR` when needed. When a name exists already, nothing is uploaded and the names are listed; `--force` replaces the files. `--single` takes only one file.
 - `upload FILE` replaces the file only after everything arrived. `upload > FILE` does not: the shell empties the file first.
 - `upload` without `FILE` refuses to print a binary file on the terminal.
 - `download --name NAME` sets the name; without it, stdin becomes `terminal-DATE-TIME.txt`, or `.bin` when it does not look like text.
@@ -34,8 +34,10 @@ A computer file dropped on a program in **Files** opens a shell with `upload --i
 The browser that opened the terminal answers every program in it, also one that got the terminal from another program: a method with a terminal opened in the panel, `pappai call APP METHOD --tty` and `pappai run --rpc --tty` in a shell of the panel, at any depth. So an agent that runs as an APP can hand you a file with `download report.pdf`. It sends only what its own sandbox sees, and gets only the files that you choose.
 
 - A program that acts as another node than the terminal, such as an APP or a lease, always waits for your click, and its request starts with the name of that node: `codex: download report.pdf`.
+- What works through [the lease that you lent to the call](leases.md#a-lease-for-one-call), as with "Run with your permissions", acts for you, so it asks like your own shell. It asks in the terminal of that call even when the APP runs it elsewhere, such as the commands of an agent beside its window. A lasting lease belongs to no terminal, and there the commands fail.
+- An agent with the MCP tools of pappai has [`pappai_send_file` and `pappai_request_file`](transports.md#mcp) in such a call.
 - The end of a call or a run ends its transfers.
-- Without a browser there is nobody to ask, and the commands fail at once: in the container's root shell, in terminals of MCP clients, and in calls and runs without a terminal.
+- Without a browser there is nobody to ask, and the commands fail at once: in the container's root shell, in terminals of MCP clients, and in other calls and runs without a terminal.
 - An agent with a sandbox of its own must let its commands connect to `/run/pappai/rpc.sock`. Codex cannot start its sandbox inside pappai's; with `danger-full-access` its commands reach it, and pappai's sandbox still holds.
 
 Planned: transfers in terminals of persistent handlers, with `--call ID`.

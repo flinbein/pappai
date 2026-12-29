@@ -22,7 +22,7 @@ import { ACCOUNT_OPS } from './account-ops.ts';
 import { contractOf, validateManifest } from './manifest.ts';
 import { listSecrets, setSecret } from './secrets.ts';
 import { PTY_FORWARD, terminalArgv, terminalControl, terminalSize } from './terminal.ts';
-import { terminalTransfers, transferOps, type TerminalTransfers } from './transfers.ts';
+import { lendTerminal, terminalTransfers, transferOps, type TerminalTransfers } from './transfers.ts';
 
 const object = (params: unknown): Record<string, unknown> => {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) throw new PappaiError('pappai.invalid_input', 'Parameters must be an object');
@@ -247,6 +247,7 @@ const call: Op = async (params, conn) => {
   const transfers = answers ? terminalTransfers(conn.ctx, conn.identity, frame => conn.notify('terminal.transfer', {request: requestId, ...frame}), abort.signal)
     : conn.identity.terminal;
   if (answers) answerers(conn).set(requestId, transfers!);
+  if (lent && size && transfers) unregister.push(lendTerminal(conn.ctx, lent, transfers));
   if (lent) unregister.push(conn.ctx.leases.register(lent, 'call', () => abort.abort(new PappaiError('pappai.lease_revoked', 'The lease was revoked'))));
   try {
   const sockets = streams.length
@@ -325,6 +326,7 @@ const run: Op = async (params, conn) => {
   if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');
   const abort = new AbortController();
   const released = conn.onClose(() => abort.abort());
+  conn.onCancel(requestId, () => abort.abort());
   let sockets = new Map<string, Socket>();
   const lease = conn.identity.lease?.id;
   const unregister: (() => void)[] = [];

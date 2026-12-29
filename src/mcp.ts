@@ -8,6 +8,7 @@ import { leaseForPaths } from './call-lease.ts';
 import type { Context } from './context.ts';
 import { builtinOps } from './ops.ts';
 import { PappaiError } from './protocol.ts';
+import { terminalOf } from './transfers.ts';
 
 const MAX_WAIT = 25_000;
 const MAX_LINES = 1000;
@@ -47,6 +48,7 @@ class StreamState {
     this.error = reply.error;
     this.wake();
   }
+  onChange(fn: () => void) { this.#waiters.push(fn); }
   wake() { for (const w of this.#waiters.splice(0)) w(); }
   ready() { return this.lines.length > 0 || this.dropped > 0 || this.data.length > 0 || this.closed; }
   async read(waitMs: number) {
@@ -70,6 +72,15 @@ class StreamState {
     return out;
   }
 }
+
+const text = (v: unknown, name: string): string => {
+  if (typeof v !== 'string' || !v || /\p{Cc}/u.test(v)) throw new PappaiError('pappai.invalid_input', `${name} is a text of one line`, {path: `/${name}`});
+  return v;
+};
+const absolute = (v: unknown, name: string): string => {
+  if (!text(v, name).startsWith('/')) throw new PappaiError('pappai.invalid_input', `${name} is an absolute path`, {path: `/${name}`});
+  return v as string;
+};
 
 const str = {type: 'string'};
 const obj = (properties: Record<string, object>, required: string[] = []) => ({type: 'object', properties, required, additionalProperties: false});
@@ -95,7 +106,13 @@ export const TOOLS = [
   {name: 'pappai_stream_resize', description: 'Changes the size of a stream\'s terminal.', inputSchema: obj({streamId: str, rows: {type: 'integer'}, cols: {type: 'integer'}, ...pixels}, ['streamId', 'rows', 'cols'])},
   {name: 'pappai_stream_close_input', description: 'Closes a stream\'s input.', inputSchema: obj({streamId: str}, ['streamId'])},
   {name: 'pappai_stream_cancel', description: 'Cancels a stream\'s call or process, or ends a subscription.', inputSchema: obj({streamId: str}, ['streamId'])},
+  {name: 'pappai_send_file', description: 'Offers a file to the user in their web terminal and waits until they save or decline it. path: absolute.', inputSchema: obj({path: str, name: {type: 'string', description: 'Another name for the saved file.'}}, ['path']), annotations: {readOnlyHint: true}},
+  {name: 'pappai_request_file', description: 'Asks the user in their web terminal for a file, or with multiple for one or more files, waits for their choice, saves the files in folder under their own names and returns {files: [paths]}.',
+    inputSchema: obj({folder: {type: 'string', description: 'Absolute; created when missing.'}, prompt: {type: 'string', description: 'What you ask for, shown to the user.'}, multiple: {type: 'boolean'}, overwrite: {type: 'boolean', description: 'Replace files of the same names; otherwise they are an error.'}}, ['folder', 'prompt'])},
 ];
+
+// Only for a session whose lease was lent to a call on a terminal of the panel; the others do not see them.
+const FILE_TOOLS = new Set(['pappai_send_file', 'pappai_request_file']);
 
 export class McpSession {
   readonly ctx: Context;
@@ -104,6 +121,7 @@ export class McpSession {
   #tools = TOOLS;
   #pending = new Map<number, (m: any) => void>();
   #streams = new Map<string, StreamState>();
+  #asking = new Map<unknown, number>();   // MCP request → the process that waits for the person
 
   constructor(ctx: Context, identity: Identity) {
     this.ctx = ctx;
@@ -119,6 +137,21 @@ export class McpSession {
   }
 
   close() { this.conn.close(); }
+
+  #offered() { return terminalOf(this.ctx, this.conn.identity) ? this.#tools : this.#tools.filter(t => !FILE_TOOLS.has(t.name)); }
+  waitsForPerson(m: Rpc) { return m?.method === 'tools/call' && FILE_TOOLS.has(m.params?.name); }
+
+  // upload or download in the sandbox of the session, which asks in the terminal. Returns what it printed.
+  async #transfer(argv: string[], id: unknown): Promise<string> {
+    const streamId = this.#withStreams('run', {argv, rpc: true}, ['stdout', 'stderr']);
+    const s = this.#streams.get(streamId)!;
+    if (id !== undefined) this.#asking.set(id, s.requestId!);
+    try { while (!s.closed) await new Promise<void>(resolve => s.onChange(resolve)); } finally { this.#asking.delete(id); this.#streams.delete(streamId); }
+    if (s.error) throw Object.assign(new Error('failed'), {pappai: s.error});
+    if ((s.result as {exitCode: number | null}).exitCode === 0) return s.data;
+    const message = s.data.trim().replace(/^error: /, '');
+    throw message === 'cancelled' ? new PappaiError('pappai.cancelled', 'The user declined, or the terminal was closed') : new PappaiError('pappai.failed', message || 'The transfer was stopped');
+  }
 
   #onLine(line: string) {
     const m = JSON.parse(line);
@@ -180,13 +213,13 @@ export class McpSession {
     return streamId;
   }
 
-  async #tool(name: string, a: any): Promise<unknown> {
+  async #tool(name: string, a: any, id?: unknown): Promise<unknown> {
     const stream = () => {
       const s = this.#streams.get(String(a.streamId));
       if (!s) throw Object.assign(new Error('No such stream'), {pappai: {code: 'pappai.not_found', message: 'No such stream'}});
       return s;
     };
-    if (TOOLS.some(t => t.name === name) && !this.#tools.some(t => t.name === name)) throw new PappaiError('pappai.permission_denied', 'The tool is not enabled');
+    if (TOOLS.some(t => t.name === name) && !this.#offered().some(t => t.name === name)) throw new PappaiError('pappai.permission_denied', 'The tool is not enabled');
     switch (name) {
       case 'pappai_me': return this.request('me', {});
       case 'pappai_discover': return this.request('discover', {...(a.node ? {node: a.node} : {}), ...(a.description ? {description: true} : {})});
@@ -214,6 +247,13 @@ export class McpSession {
         if (s.delivered && this.#streams.get(String(a.streamId)) === s) this.#streams.delete(String(a.streamId));
         return out;
       }
+      case 'pappai_send_file':
+        await this.#transfer(['download', ...(a.name === undefined ? [] : ['--name', text(a.name, 'name')]), '--', absolute(a.path, 'path')], id);
+        return {};
+      case 'pappai_request_file': {
+        const out = await this.#transfer(['upload', '-d', ...(a.multiple === true ? [] : ['--single']), ...(a.overwrite === true ? ['--force'] : []), '--prompt', text(a.prompt, 'prompt'), '--', absolute(a.folder, 'folder')], id);
+        return {files: out.split('\n').filter(Boolean)};
+      }
       case 'pappai_stream_write': stream().input?.write(String(a.data)); return {};
       case 'pappai_stream_close_input': stream().input?.end(); return {};
       case 'pappai_stream_resize': return this.request('resize', {id: stream().requestId, rows: a.rows, cols: a.cols, ...(a.pixelWidth !== undefined ? {pixelWidth: a.pixelWidth} : {}), ...(a.pixelHeight !== undefined ? {pixelHeight: a.pixelHeight} : {})});
@@ -233,12 +273,17 @@ export class McpSession {
       case 'initialize':
         return reply({result: {protocolVersion: typeof m.params?.protocolVersion === 'string' ? m.params.protocolVersion : '2025-06-18',
           capabilities: {tools: {}}, serverInfo: {name: 'pappai', version: '2'}}});
-      case 'notifications/initialized': case 'notifications/cancelled': return undefined;
+      case 'notifications/initialized': return undefined;
+      case 'notifications/cancelled': {
+        const asking = this.#asking.get(m.params?.requestId);
+        if (asking !== undefined) this.conn.cancel(asking);
+        return undefined;
+      }
       case 'ping': return reply({result: {}});
-      case 'tools/list': return reply({result: {tools: this.#tools}});
+      case 'tools/list': return reply({result: {tools: this.#offered()}});
       case 'tools/call': {
         try {
-          const value = await this.#tool(String(m.params?.name), m.params?.arguments ?? {});
+          const value = await this.#tool(String(m.params?.name), m.params?.arguments ?? {}, m.id);
           return reply({result: {content: [{type: 'text', text: JSON.stringify(value)}]}});
         } catch (e: any) {
           const error = e?.pappai ?? (e instanceof PappaiError ? e.toJSON() : undefined) ?? {code: 'pappai.failed', message: 'Internal error'};
