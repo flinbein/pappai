@@ -20,7 +20,7 @@ The panel talks to `/api/ws/terminal?as=ID`; the frames are described in [transp
 
 `pappai upload` and `pappai download` are the same commands.
 
-- When you have just entered the command, the browser opens its file dialog or starts the download at once. Otherwise the request waits in a line under the terminal, in every tab that shows it; the first answer counts. There is no time limit, Ctrl+C or **Cancel** ends it, and a terminal has at most 8 open transfers.
+- When you have just entered the command, the browser opens its file dialog or starts the download at once. Otherwise the request waits in a line under the terminal, in every tab and Picture-in-Picture window that shows it; the first answer counts. There is no time limit, Ctrl+C or **Cancel** ends it, and a terminal has at most 8 open transfers.
 - `upload --prompt TEXT` sets the text of the request; without it the request shows the command.
 - `upload -d` takes at most 1000 files and creates `DIR` when needed. When a name exists already, nothing is uploaded and the names are listed; `--force` replaces the files. `--single` takes only one file.
 - `upload FILE` replaces the file only after everything arrived. `upload > FILE` does not: the shell empties the file first.

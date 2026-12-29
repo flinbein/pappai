@@ -106,8 +106,8 @@ export const TOOLS = [
   {name: 'pappai_stream_resize', description: 'Changes the size of a stream\'s terminal.', inputSchema: obj({streamId: str, rows: {type: 'integer'}, cols: {type: 'integer'}, ...pixels}, ['streamId', 'rows', 'cols'])},
   {name: 'pappai_stream_close_input', description: 'Closes a stream\'s input.', inputSchema: obj({streamId: str}, ['streamId'])},
   {name: 'pappai_stream_cancel', description: 'Cancels a stream\'s call or process, or ends a subscription.', inputSchema: obj({streamId: str}, ['streamId'])},
-  {name: 'pappai_send_file', description: 'Offers a file to the user in their web terminal and waits until they save or decline it. path: absolute.', inputSchema: obj({path: str, name: {type: 'string', description: 'Another name for the saved file.'}}, ['path']), annotations: {readOnlyHint: true}},
-  {name: 'pappai_request_file', description: 'Asks the user in their web terminal for a file, or with multiple for one or more files, waits for their choice, saves the files in folder under their own names and returns {files: [paths]}.',
+  {name: 'pappai_send_file', description: 'Offers a file to the user and waits until they save or decline it. The offer appears at the bottom of their web terminal, below its output: tell them before the call to look there. path: absolute.', inputSchema: obj({path: str, name: {type: 'string', description: 'Another name for the saved file.'}}, ['path']), annotations: {readOnlyHint: true}},
+  {name: 'pappai_request_file', description: 'Asks the user for a file, or with multiple for one or more files, waits for their choice, saves the files in folder under their own names and returns {files: [paths]}. The request appears at the bottom of their web terminal, below its output: tell them before the call to look there.',
     inputSchema: obj({folder: {type: 'string', description: 'Absolute; created when missing.'}, prompt: {type: 'string', description: 'What you ask for, shown to the user.'}, multiple: {type: 'boolean'}, overwrite: {type: 'boolean', description: 'Replace files of the same names; otherwise they are an error.'}}, ['folder', 'prompt'])},
 ];
 

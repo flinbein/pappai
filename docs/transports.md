@@ -43,7 +43,7 @@ The adapter offers these tools:
 - `pappai_subscribe` for events;
 - `pappai_stream_read({streamId, waitMs})`, a long poll of up to 25 seconds;
 - `pappai_stream_write`, `pappai_stream_resize`, `pappai_stream_close_input` and `pappai_stream_cancel`;
-- `pappai_send_file({path, name?})` and `pappai_request_file({folder, prompt, multiple?, overwrite?})`, which exchange files with the person at the terminal.
+- `pappai_send_file({path, name?})` and `pappai_request_file({folder, prompt, multiple?, overwrite?})`, which exchange files with the person at the terminal. Their descriptions tell the agent that the request appears at the bottom of the terminal, so that it can say where to look.
 
 The file tools are listed only in a session through [a lease lent to a call](leases.md#a-lease-for-one-call) that a person opened on a terminal of the panel, so never over HTTP. They run [`download` and `upload -d`](terminal.md#files-between-the-terminal-and-the-browser) in the sandbox of the session, which needs `exec`, and return when the person has answered; the other tools go on meanwhile, and `notifications/cancelled` ends the wait. `pappai_request_file` returns `{files: [paths]}`: one file, or with `multiple` as many as the person chose. Existing files are an error without `overwrite`.
 
