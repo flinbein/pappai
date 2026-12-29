@@ -1257,6 +1257,30 @@ async function transfersScenario() {
   await page.keyboard.type('clear; sleep 7; download out.txt; echo "stop-$?"\n');
   await requests.getByRole('button', {name: 'Cancel'}).click();
   await shows('stop-1', 'a cancelled download fails');
+  // In the floating window: a pipe asks twice, and the buttons are inside of the window.
+  await page.locator('.terminal-pip-button').first().click();
+  const pip = (fn, arg) => page.evaluate(`(${fn})(documentPictureInPicture.window, ${JSON.stringify(arg)})`);
+  await until(() => pip(w => !!w?.document.querySelector('.xterm-rows')?.textContent.includes('#')), 'the floating terminal');
+  // A headless browser ignores the size of the window, so its content gets narrow instead.
+  await pip(w => { Object.assign(w.document.querySelector('.terminal-pip-screen').style, {flex: 'none', height: '100%', width: '500px'}); });
+  const right = () => pip(w => [...w.document.querySelectorAll('.terminal-transfer button')].find(b => b.textContent === 'Download')?.getBoundingClientRect().right);
+  await pip(w => { const data = new w.DataTransfer(); data.setData('text/plain', "clear; upload | tr '[:lower:]' '[:upper:]' | download --name up.txt\r");
+    w.document.querySelector('.xterm-helper-textarea').dispatchEvent(new w.ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true})); });
+  await until(() => pip(w => !!w.document.querySelector('.terminal-transfer input[type=file]')), 'the request for a file');
+  await pip(w => {
+    const input = w.document.querySelector('.terminal-transfer input[type=file]'), data = new w.DataTransfer();
+    data.items.add(new w.File(['small letters'], 'small.txt'));
+    input.files = data.files;
+    input.dispatchEvent(new w.Event('change', {bubbles: true}));
+  });
+  await until(right, 'the button of the download');
+  assert(await right() <= 500, 'the button is inside of the window');
+  download = page.waitForEvent('download');
+  await pip(w => [...w.document.querySelectorAll('.terminal-transfer button')].find(b => b.textContent === 'Download').click());
+  assert(await content(await download) === 'SMALL LETTERS', 'the changed file arrived');
+  await until(() => pip(w => !w.document.querySelector('.terminal-transfer')), 'the end of the transfers');
+  await pip(w => w.close());
+
   await page.locator('.terminal-column').getByRole('button', {name: 'Close terminal', exact: true}).click({modifiers: ['Shift']});
   await gone(page.locator('.terminal-column .xterm'));
 
