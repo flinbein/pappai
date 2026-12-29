@@ -1,13 +1,14 @@
 // Files between the browser and a program in a terminal of the panel: `pappai upload` and `pappai download`. The
-// operations exist only on the RPC sockets of processes that /api/ws/terminal started, so the controller knows which
-// terminal asks without any ID in the environment. The panel answers over the terminal's web socket.
+// panel opens a terminal and answers its requests; the terminal is part of the identity of the process in it, and a
+// process that gives its terminal on (`call` and `run` with a terminal) gives the requests on with it. So the controller
+// knows which browser to ask without any ID in the environment.
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { sessionOf } from './auth.ts';
-import type { Connection, Op } from './connection.ts';
+import type { Connection, Identity, Op } from './connection.ts';
 import type { Context } from './context.ts';
 import { PappaiError } from './protocol.ts';
 
@@ -20,6 +21,13 @@ type Transfer = {id: string; conn: Connection; abort: AbortController; bytes: nu
   choose?: (files: unknown) => void; files?: Chosen[]; asked: Set<number>};
 type Download = {account: string; streamKey: string; sent?: number; sentNow?: () => void; serve(res: ServerResponse): Promise<void>};
 export type Downloads = Map<string, Download>;
+export type TerminalTransfers = {
+  download: Op; sent: Op; upload: Op; receive: Op;
+  // A text frame of the panel; false when it is about something else.
+  frame(m: any): boolean;
+  // The same terminal for a process in it: signal ends the transfers of that process.
+  within(signal: AbortSignal): TerminalTransfers;
+};
 
 const cancelled = (message = 'Cancelled') => new PappaiError('pappai.cancelled', message);
 const invalid = (message: string) => new PappaiError('pappai.invalid_input', message);
@@ -40,13 +48,18 @@ function notFound(res: ServerResponse) {
   res.end('No such transfer');
 }
 
-// The transfers of one terminal. send: a text frame to the panel. signal: the terminal ends.
-export function terminalTransfers(ctx: Context, account: string | undefined, send: (frame: object) => void, signal: AbortSignal) {
+// The transfers of one terminal. opener: who has it on the screen. send: a frame to the panel. signal: the terminal ends.
+export function terminalTransfers(ctx: Context, opener: Identity, send: (frame: object) => void, signal: AbortSignal): TerminalTransfers {
+  const account = opener.account;
   const transfers = new Map<string, Transfer>();
   const downloads: Downloads = ctx.downloads ??= new Map();
 
+  // Another node than the opener's (an APP, a lease) is named to the person, who then always confirms.
+  const from = (conn: Connection) => conn.identity.nodeId === opener.nodeId ? {}
+    : {from: [...(ctx.tree.get(conn.identity.nodeId)?.name ?? conn.identity.nodeId).replace(/[\p{C}\s]+/gu, ' ').trim()].slice(0, 100).join('')};
+
   // Lives until end(), the end of its connection or the end of the terminal; abort then rejects what waits.
-  function open(conn: Connection): Transfer {
+  function open(conn: Connection, signal: AbortSignal): Transfer {
     if (transfers.size >= MAX_TRANSFERS) throw new PappaiError('pappai.failed', `At most ${MAX_TRANSFERS} transfers can wait in one terminal`, {reason: 'too_many'});
     if (signal.aborted) throw cancelled('The terminal ended');
     const id = randomBytes(16).toString('hex'), abort = new AbortController();
@@ -75,14 +88,14 @@ export function terminalTransfers(ctx: Context, account: string | undefined, sen
     t.abort.signal.addEventListener('abort', () => reject(cancelled()), {once: true});
   });
 
-  const download: Op = async (params, conn) => {
+  const download = (signal: AbortSignal): Op => async (params, conn) => {
     const {name, size, streamKey} = object(params);
     if (!isFileName(name)) throw invalid('name is the name of a file, without a folder');
     // The panel shows the name; these would display another extension than the file has.
     if (/[\u202a-\u202e\u2066-\u2069]/.test(name)) throw invalid('name has characters that change the text direction');
     if (size !== undefined && !isSize(size)) throw invalid('size is a number of bytes');
     if (account === undefined) throw new PappaiError('pappai.permission_denied', 'The terminal has no account');
-    const t = open(conn);
+    const t = open(conn, signal);
     // Known before its stream comes: a short program may report the end first.
     const d: Download = {account, streamKey, serve: async res => notFound(res)};
     downloads.set(t.id, d);
@@ -98,7 +111,7 @@ export function terminalTransfers(ctx: Context, account: string | undefined, sen
         };
       });
       served.catch(() => {});
-      send({transfer: {id: t.id, kind: 'download', name, ...(size === undefined ? {} : {size})}});
+      send({transfer: {id: t.id, kind: 'download', name, ...(size === undefined ? {} : {size}), ...from(conn)}});
       await Promise.race([served, aborted(t)]);
       return {};
     } finally {
@@ -143,11 +156,11 @@ export function terminalTransfers(ctx: Context, account: string | undefined, sen
     } finally { t.abort.signal.removeEventListener('abort', stop); }
   }
 
-  const upload: Op = async (params, conn) => {
+  const upload = (signal: AbortSignal): Op => async (params, conn) => {
     const {prompt, multiple, fileId} = object(params);
     if (typeof prompt !== 'string') throw invalid('prompt is a text');
     if (fileId !== undefined && (typeof fileId !== 'string' || fileId.length > 200)) throw invalid('fileId is a text');
-    const t = open(conn);
+    const t = open(conn, signal);
     try {
       const chosen = new Promise<Chosen[]>((resolve, reject) => {
         t.choose = files => {
@@ -161,7 +174,7 @@ export function terminalTransfers(ctx: Context, account: string | undefined, sen
       });
       chosen.catch(() => {});
       const text = prompt.replace(/[\p{C}\s]+/gu, ' ').trim();
-      send({transfer: {id: t.id, kind: 'upload', prompt: [...text].slice(0, 200).join('') || 'upload', multiple: multiple === true, ...(fileId ? {fileId} : {})}});
+      send({transfer: {id: t.id, kind: 'upload', prompt: [...text].slice(0, 200).join('') || 'upload', multiple: multiple === true, ...(fileId ? {fileId} : {}), ...from(conn)}});
       t.files = await Promise.race([chosen, aborted(t)]);
       return {transfer: t.id, files: t.files};
     } catch (e) { t.end(); throw e; }
@@ -174,7 +187,7 @@ export function terminalTransfers(ctx: Context, account: string | undefined, sen
     const file = t?.conn === conn && !t.asked.has(index) ? t.files?.[index] : undefined;   // each file once
     if (!t || !file) throw t || typeof transfer !== 'string' ? invalid('No such file') : cancelled();
     t.asked.add(index);
-    const wait = ctx.streams.expect(streamKey, conn.identity.nodeId, ['browser', 'program'], ctx.streamTimeoutMs ?? 10_000, t.abort.signal);
+    const wait = ctx.streams.expect(streamKey, {browser: [opener.nodeId, ...(opener.lease ? [opener.lease.holder] : [])], program: [conn.identity.nodeId]}, ['browser', 'program'], ctx.streamTimeoutMs ?? 10_000, t.abort.signal);
     wait.catch(() => {});
     send({transferSend: {id: t.id, index, key: streamKey}});
     let bytes = 0;
@@ -190,17 +203,24 @@ export function terminalTransfers(ctx: Context, account: string | undefined, sen
     return {};
   };
 
-  return {
-    ops: new Map<string, Op>([['terminal.download', download], ['terminal.download.sent', sent], ['terminal.upload', upload], ['terminal.upload.receive', receive]]),
-    // A text frame of the panel; false when it is about something else.
-    frame(m: any): boolean {
-      if (m?.transferCancel) transfers.get(m.transferCancel.id)?.end();
-      else if (m?.transferFiles) transfers.get(m.transferFiles.id)?.choose?.(m.transferFiles.files);
-      else return false;
-      return true;
-    },
+  const frame = (m: any): boolean => {
+    if (m?.transferCancel) transfers.get(m.transferCancel.id)?.end();
+    else if (m?.transferFiles) transfers.get(m.transferFiles.id)?.choose?.(m.transferFiles.files);
+    else return false;
+    return true;
   };
+  const within = (signal: AbortSignal): TerminalTransfers => ({download: download(signal), sent, upload: upload(signal), receive, frame,
+    within: inner => within(AbortSignal.any([signal, inner]))});
+  return within(signal);
 }
+
+const inTerminal = (op: 'download' | 'sent' | 'upload' | 'receive'): Op => (params, conn) => {
+  const terminal = conn.identity.terminal;
+  if (!terminal) throw new PappaiError('pappai.failed', 'upload and download work only in a terminal of the pappai panel', {reason: 'no_terminal'});
+  return terminal[op](params, conn);
+};
+export const transferOps: [string, Op][] = [['terminal.download', inTerminal('download')], ['terminal.download.sent', inTerminal('sent')],
+  ['terminal.upload', inTerminal('upload')], ['terminal.upload.receive', inTerminal('receive')]];
 
 // GET /api/transfers/ID: the browser fetches a download once, with a session of the account that has the terminal.
 export async function getTransfer(ctx: Context, req: IncomingMessage, res: ServerResponse): Promise<void> {

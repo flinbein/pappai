@@ -1,5 +1,6 @@
 // One protocol connection: an identity, a line reader and the dispatch of built-in operations.
 import type { Context } from './context.ts';
+import type { TerminalTransfers } from './transfers.ts';
 import { encode, LineReader, PappaiError, parseMessage, type Id, type Message } from './protocol.ts';
 
 // Through a lease, nodeId is the LEASE node: rights are the lessor's narrowed by the lease.
@@ -10,7 +11,8 @@ export type LeaseIdentity = {id: string; lessor: string; holder: string; tag?: T
   entered?: {tmp?: string}};
 export type ProcessHandle = {onExit(fn: () => void): void; tmp?: string};   // tmp: the host directory that is its /tmp
 // account: the signed-in account of a web connection (absent on sockets).
-export type Identity = {nodeId: string; owner: boolean; lease?: LeaseIdentity; process?: ProcessHandle; account?: string; session?: string};
+// terminal: the process runs in a terminal whose browser answers `upload` and `download` (transfers.ts).
+export type Identity = {nodeId: string; owner: boolean; lease?: LeaseIdentity; process?: ProcessHandle; account?: string; session?: string; terminal?: TerminalTransfers};
 // Operations of an app on itself; never through a lease.
 const SELF_OPS = new Set(['fail', 'update', 'secret.set', 'secret.list', 'handler.sleep', ...['add', 'set', 'delete', 'get'].map(n => `handler.subscriptions.${n}`)]);
 export type { Context };
@@ -51,7 +53,8 @@ export class Connection {
     if (this.#identity.lease) throw new PappaiError('pappai.permission_denied', 'A connection through a lease cannot switch again');
     // The holder's process keeps its handle, but its /tmp is the holder's own and is not part of the lease.
     const process = this.#identity.process;
-    this.#identity = {nodeId: lease.id, owner: false, lease: {...lease, entered: {tmp: process?.tmp}}, process: process && {onExit: fn => process.onExit(fn)}};
+    this.#identity = {nodeId: lease.id, owner: false, lease: {...lease, entered: {tmp: process?.tmp}}, process: process && {onExit: fn => process.onExit(fn)},
+      ...(this.#identity.terminal ? {terminal: this.#identity.terminal} : {})};
     this.#switched = true;
     const unregister = this.ctx.leases.register(lease.id, 'connection', () => this.close());
     this.onClose(unregister);

@@ -655,13 +655,11 @@ class TextCheck:
         return True
 
 
-def transfer_reply(reply, op):
+def transfer_reply(reply):
     if reply is None:
         raise TransferError('the terminal closed the transfer')
     if 'error' in reply:
         error = reply['error']
-        if error.get('code') == 'pappai.not_found' and str(error.get('message')).startswith('Unknown operation'):
-            raise TransferError(f'{op} works only in a terminal of the pappai panel')
         raise TransferError('cancelled' if error.get('code') == 'pappai.cancelled' else error.get('message') or error.get('code'))
     return reply['result']
 
@@ -759,7 +757,7 @@ def download(path, params):
     reply = reader.wait(1)
     if failed:
         raise failed[0]
-    transfer_reply(reply, 'download')
+    transfer_reply(reply)
     return 0
 
 
@@ -779,7 +777,7 @@ def receive(path, conn, reader, request, transfer_id, index, sink):
             if not data:
                 break
             sink(data)
-    transfer_reply(reader.wait(request), 'upload')
+    transfer_reply(reader.wait(request))
 
 
 def save(target, replace, fill):
@@ -840,7 +838,7 @@ def upload(path, params):
     if params.get('fileId'):
         request['fileId'] = params['fileId']
     send(conn, {'id': 1, 'method': 'terminal.upload', 'params': request})
-    chosen = transfer_reply(reader.wait(1), 'upload')
+    chosen = transfer_reply(reader.wait(1))
     files, transfer_id = chosen['files'], chosen['transfer']
     fetch = lambda i: lambda sink: receive(path, conn, reader, 2 + i, transfer_id, i, sink)
     if many:

@@ -17,6 +17,7 @@ import { PappaiError } from './protocol.ts';
 import { bwrapArgs, checkForwardSource, createWithin, pinPath, prepareMounts, envOptions, LAUNCHER_ENV, userNamespaceFilter, type ExclusionRecords, type SandboxSpec } from './sandbox.ts';
 import type { Mount } from './mount-plan.ts';
 import type { TmpSource } from './leases.ts';
+import type { TerminalTransfers } from './transfers.ts';
 
 // source "holder": src is a path of the holder's view, given to a process of a lease by the holder's connection.
 export type Forward = {src: string; dst: string; mode: 'ro' | 'rw'; source?: 'holder'};
@@ -25,6 +26,7 @@ export type LaunchOptions = {cwd?: string; env?: Record<string, string>; rpc?: b
   network?: boolean;            // overrides the network permit (only to remove it)
   trustedForward?: Forward[];   // controller-provided host paths, not checked against the identity's view
   callOps?: Map<string, Op>;    // extra operations on the process's RPC socket (return, throw, fail)
+  terminal?: TerminalTransfers; // the process runs in this terminal: its `upload` and `download` ask there
   channel?: (socket: Duplex) => void;   // a controller channel on the process's descriptor 3
   onSpawn?: (stop: () => void) => void; // lets the owner stop the process later
   onHandle?: (handle: object) => void;  // the handle that the process's RPC socket connections carry as identity.process
@@ -264,11 +266,13 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
   const pinned: number[] = [];
   // Registered before the first await: a revocation or narrowing from now on stops the process, or keeps it from starting.
   let closedEarly = false;
+  const ended = new AbortController();
   if (lease) unregister = ctx.leases.register(lease.id, 'process', () => { closedEarly = true; stop?.(); });
   // A USER that stops (or whose account is deleted) stops the processes acting as it.
   const unregisterUsers = ctx.users.actors(identity).map(u => ctx.users.register(u, () => { closedEarly = true; stop?.(); }));
   try {
-    rpc = opts.rpc ? await openProcessSocket(ctx, {...identity, owner: false, process: handle, ...(identity.lease ? {lease: {...identity.lease, entered: undefined}} : {})}, socketDir(ctx), opts.callOps) : undefined;
+    rpc = opts.rpc ? await openProcessSocket(ctx, {...identity, owner: false, process: handle,
+      terminal: opts.terminal?.within(opts.signal ? AbortSignal.any([opts.signal, ended.signal]) : ended.signal), ...(identity.lease ? {lease: {...identity.lease, entered: undefined}} : {})}, socketDir(ctx), opts.callOps) : undefined;
     if (ctx.cgroups) {
       for (let i = 1; i <= chain.length; i++) {
         const own = chain[i - 1] === '~' ? {} : ctx.tree.limits(chain[i - 1]).limits;
@@ -332,6 +336,7 @@ export async function launch(ctx: Context, identity: Identity, argv: string[], o
       });
     });
   } finally {
+    ended.abort();
     clearTimeout(killTimer);
     if (stop) opts.signal?.removeEventListener('abort', stop);
     rpc?.close();

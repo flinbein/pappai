@@ -9,7 +9,7 @@ import { createSession } from '../src/auth.ts';
 import { createHttpServer } from '../src/http.ts';
 import { isFileName } from '../src/transfers.ts';
 import { attachWebSockets } from '../src/web-socket.ts';
-import { appWorld } from './apps-helpers.ts';
+import { appWorld, method } from './apps-helpers.ts';
 import { listen } from './ws-helpers.ts';
 
 const linux = process.env.PAPPAI_TEST_BWRAP === '1';
@@ -22,10 +22,12 @@ test('names of transferred files', () => {
 });
 
 // A web terminal of a signed-in USER and the browser's part in its transfers.
-async function terminal(t: TestContext) {
+// asApp: the terminal is a method of an APP that the panel calls, with a shell in the APP's sandbox.
+async function terminal(t: TestContext, {asApp = false, transfers = true} = {}) {
   const w = appWorld(); t.after(() => w.stopAll());
   const acc = createAccount(w.ctx, 'ana@example.test', false, null);
-  const user = w.ctx.tree.create('~', 'user', {name: 'Ana', account: acc.id}).id;
+  const user = w.ctx.tree.create('~', 'user', {name: 'Ana', account: acc.id, permissions: [{node: '~/**', methods: true, lease: true}]}).id;
+  const codex = () => w.app({handlers: {main: {run: {command: '/bin/sh', cwd: '/tmp'}}}, features: {term: method('main', {streams: {terminal: 'required'}})}}, {name: 'codex'});
   const cookie = `pappai_session=${createSession(w.ctx, acc.id)}`;
   const server = createHttpServer(w.ctx);
   attachWebSockets(server, w.ctx);
@@ -37,20 +39,35 @@ async function terminal(t: TestContext) {
     t.after(() => ws.terminate());
     return ws;
   };
-  const ws = socket('/api/ws/terminal');
+  const app = asApp ? await codex() : undefined;
+  const ws = socket(asApp ? '/api/ws/web' : '/api/ws/terminal');
   let text = '';
   const frames: any[] = [];
-  ws.on('message', (d, binary) => { if (binary) text += d; else frames.push(JSON.parse(String(d))); });
+  ws.on('message', (d, binary) => { if (binary) { text += d; return; }
+    const m = JSON.parse(String(d));
+    if (!asApp) frames.push(m);
+    else if (m.method === 'terminal.transfer') { assert.equal(m.params.request, 1); frames.push(m.params); }
+    else if (m.id === 1) frames.push({exit: m});
+  });
   await new Promise(r => ws.once('open', r));
-  ws.send(JSON.stringify({start: {rows: 24, cols: 200, cwd: '/tmp'}}));
+  let keys = ws;
+  if (app) {
+    const streamKey = randomBytes(16).toString('hex');
+    ws.send(JSON.stringify({id: 1, method: 'call', params: {node: app, method: 'term', streamKey, streams: ['terminal'], terminal: {rows: 24, cols: 200}, ...(transfers ? {transfers} : {})}}));
+    await sleep(100);
+    keys = socket('/api/ws/web');
+    keys.on('message', d => { text += d; });
+    await new Promise(r => keys.once('open', r));
+    keys.send(JSON.stringify({stream: {key: streamKey, channel: 'terminal'}}));
+  } else ws.send(JSON.stringify({start: {rows: 24, cols: 200, cwd: '/tmp'}}));
   let commands = 0, asked = 0;
-  const type = (s: string) => ws.send(Buffer.from(s), {binary: true});
+  const type = (s: string) => keys.send(Buffer.from(s), {binary: true});
   const wait = async <T>(f: () => T | undefined | false, what: string): Promise<T> => {
     for (let i = 0; i < 500; i++) { const v = f(); if (v) return v; await sleep(20); }
     throw new Error(`no ${what}; the terminal shows: ${text.slice(-600)}`);
   };
   return {
-    w, tmp: w.ctx.tmp.dir(user), ws, frames, type, wait, get text() { return text; },
+    w, user, codex, app, socket, tmp: w.ctx.tmp.dir(app ?? user), ws, frames, type, wait, get text() { return text; },
     // Types a command; done() gives its exit status and what it printed.
     run(command: string) {
       const n = ++commands, from = text.length;
@@ -61,12 +78,12 @@ async function terminal(t: TestContext) {
       }};
     },
     asked: async () => { const f = await wait(() => frames.filter(f => f.transfer)[asked], 'request'); asked++; return f.transfer; },
-    answer: (frame: object) => ws.send(JSON.stringify(frame)),
+    answer: (frame: object) => ws.send(JSON.stringify(app ? {id: 2, method: 'terminal.transfer.answer', params: {request: 1, ...frame}} : frame)),
     get: (id: string, headers: Record<string, string> = {cookie}) => fetch(`http://127.0.0.1:${port}/api/transfers/${id}`, {headers}),
     // Answers an upload with files and sends each when it is asked for; cut drops the end of the content.
     async give(id: string, files: Record<string, string | Buffer>, cut = 0) {
       const list = Object.entries(files);
-      ws.send(JSON.stringify({transferFiles: {id, files: list.map(([name, c]) => ({name, size: Buffer.byteLength(c as string)}))}}));
+      this.answer({transferFiles: {id, files: list.map(([name, c]) => ({name, size: Buffer.byteLength(c as string)}))}});
       for (const [i, [, content]] of list.entries()) {
         const f = await wait(() => frames.find(f => f.transferSend?.id === id && f.transferSend.index === i), `turn of file ${i}`);
         const s = socket('/api/ws/web');
@@ -306,4 +323,87 @@ print('second:', json.loads(f.readline()))
   const many = s.run('upload -d all');
   s.answer({transferFiles: {id: (await s.asked()).id, files: Array.from({length: 1001}, (_, i) => ({name: 'f' + i, size: 0}))}});
   assert.match((await many.done()).text, /At most 1000 files/);
+});
+
+// Both directions with whoever answers the terminal s; from: the node that the request names.
+async function bothWays(s: Awaited<ReturnType<typeof terminal>>, from?: string) {
+  const down = s.run('echo report > r.txt; download r.txt'), d = await s.asked();
+  assert.deepEqual({...d, id: 0}, {id: 0, kind: 'download', name: 'r.txt', size: 7, ...(from ? {from} : {})});
+  assert.equal((await s.get(d.id, {})).status, 404, 'without a session');
+  assert.equal(await (await s.get(d.id)).text(), 'report\n');
+  assert.equal((await down.done()).status, 0);
+  const up = s.run('upload in.txt && cat in.txt'), u = await s.asked();
+  assert.equal(u.from, from);
+  await s.give(u.id, {'x.txt': 'from the browser'});
+  const r = await up.done();
+  assert.equal(r.status, 0, r.text);
+  assert.match(r.text, /from the browser/);
+}
+
+test('a method on a terminal asks the panel that called it', {skip: !linux}, async t => {
+  const s = await terminal(t, {asApp: true});
+  await bothWays(s, 'codex');
+  // Only the opener of the terminal sends the file, not the APP that asked.
+  const up = s.run('upload'), u = await s.asked();
+  s.answer({transferFiles: {id: u.id, files: [{name: 'a', size: 1}]}});
+  const {key} = (await s.wait(() => s.frames.find(f => f.transferSend?.id === u.id), 'turn')).transferSend;
+  assert.equal(s.w.ctx.streams.accept({} as never, {nodeId: s.app!, owner: false}, {key, channel: 'browser'}), false);
+  s.answer({transferCancel: {id: u.id}});
+  assert.equal((await up.done()).status, 1);
+  // The end of the call ends its requests.
+  s.run('(sleep 0.5; kill -9 $$) & download r.txt');
+  const last = await s.asked();
+  await s.wait(() => s.frames.some(f => f.transferEnd?.id === last.id), 'end of the request');
+  assert.equal((await s.get(last.id)).status, 404);
+});
+
+test('a call whose client does not answer transfers, and calls without a terminal, refuse them at once', {skip: !linux}, async t => {
+  const s = await terminal(t, {asApp: true, transfers: false});
+  const r = await s.run('echo x | download').done();
+  assert.equal(r.status, 1);
+  assert.match(r.text, /only in a terminal of the pappai panel/);
+  const conn = s.w.open(s.user);
+  for (const params of [{transfers: true}, {transfers: 'yes'}, {transfers: true, terminal: {rows: 1, cols: 1}, streams: ['terminal'], streamKey: 'k'.repeat(20)}])
+    assert.equal((await conn.req('call', {node: s.app, method: 'term', ...params})).error.code, 'pappai.invalid_input');
+  assert.equal((await conn.req('terminal.transfer.answer', {request: 1, transferCancel: {id: 'x'}})).error.code, 'pappai.not_found');
+});
+
+test('programs that a shell of the panel gives its terminal ask in that shell', {skip: !linux}, async t => {
+  const s = await terminal(t);
+  const app = await s.codex();
+  const enter = async (command: string) => { const from = s.text.length; s.type(command + '\n'); await s.wait(() => /# (\x1b\[6n)?$/.test(s.text.slice(from + command.length)), 'prompt'); };
+  await bothWays(s);
+  await enter('pappai run --rpc --tty -- sh -c "cd /tmp; exec sh"');
+  await bothWays(s);                              // the same node: nothing to name
+  await enter(`pappai call ${app} term --tty`);   // two levels deep
+  await bothWays(s, 'codex');
+  // The limit of 8 is shared by all levels, and the end of an inner program leaves the outer requests alone.
+  s.run('for i in 1 2 3; do echo x | download --name in$i & done');
+  const inner = [await s.asked(), await s.asked(), await s.asked()];
+  // A background job would keep the inner terminal open.
+  await enter('pkill -f bin/download; wait; exit');
+  await s.wait(() => inner.every(a => s.frames.some(f => f.transferEnd?.id === a.id)), 'end of the inner requests');
+  s.run('for i in 1 2 3 4 5 6 7 8; do echo x | download --name o$i & done');
+  const outer = []; for (let i = 0; i < 8; i++) outer.push(await s.asked());
+  await enter(`pappai call ${app} term --tty`);
+  const ninth = await s.run('echo x | download').done();
+  assert.equal(ninth.status, 1);
+  assert.match(ninth.text, /At most 8/);
+  s.type('exit\n');
+  await sleep(500);
+  assert.equal(await (await s.get(outer[7].id)).text(), 'x\n');
+});
+
+test('a program through a lease is named, and ends its requests with the lease', {skip: !linux}, async t => {
+  const s = await terminal(t);
+  const lender = s.w.ctx.tree.create('~', 'user', {name: 'Lender', account: createAccount(s.w.ctx, 'l@example.test', false, null).id, permissions: [{node: s.user, lease: true}]}).id;
+  const made = await s.w.open(lender).call(`${lender}/+`, '$.new.lease', {name: 'lent shell', to: [s.user], exec: true, files: true, rpc: true});
+  assert.ok(made.result, JSON.stringify(made));
+  s.type(`pappai --as ${made.result.id} run --rpc --tty -- sh -c "cd /tmp; exec sh"\n`);
+  await sleep(1500);
+  await bothWays(s, 'lent shell');
+  s.run('echo x | download');
+  const a = await s.asked();
+  s.w.ctx.leases.revoke(made.result.id, 'revoked');
+  await s.wait(() => s.frames.some(f => f.transferEnd?.id === a.id), 'end of the request');
 });

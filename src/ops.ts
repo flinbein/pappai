@@ -22,6 +22,7 @@ import { ACCOUNT_OPS } from './account-ops.ts';
 import { contractOf, validateManifest } from './manifest.ts';
 import { listSecrets, setSecret } from './secrets.ts';
 import { PTY_FORWARD, terminalArgv, terminalControl, terminalSize } from './terminal.ts';
+import { terminalTransfers, transferOps, type TerminalTransfers } from './transfers.ts';
 
 const object = (params: unknown): Record<string, unknown> => {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) throw new PappaiError('pappai.invalid_input', 'Parameters must be an object');
@@ -177,12 +178,12 @@ const as: Op = (params, conn) => {
   return me({}, conn);
 };
 
-const CALL_PARAMS = new Set(['node', 'method', 'input', 'version', 'streamKey', 'streams', 'terminal', 'lease', 'timeoutMs', 'restrictPermissions']);
+const CALL_PARAMS = new Set(['node', 'method', 'input', 'version', 'streamKey', 'streams', 'terminal', 'lease', 'timeoutMs', 'restrictPermissions', 'transfers']);
 const MAX_RESTRICTIONS = 16;
 const call: Op = async (params, conn) => {
   const p = object(params);
   for (const k of Object.keys(p)) if (!CALL_PARAMS.has(k)) throw new PappaiError('pappai.invalid_input', `Unknown call parameter: ${k}`, {path: `/${k}`});
-  const {node, method, input, streamKey, streams = [], lease: lend, terminal: wanted, version, timeoutMs, restrictPermissions: restrict = []} = p;
+  const {node, method, input, streamKey, streams = [], lease: lend, terminal: wanted, version, timeoutMs, transfers: answers, restrictPermissions: restrict = []} = p;
   if (typeof node !== 'string' || typeof method !== 'string') throw new PappaiError('pappai.invalid_input', 'call requires string node and method');
   if (version !== undefined && typeof version !== 'string') throw new PappaiError('pappai.invalid_input', 'version is a string', {path: '/version'});
   if (timeoutMs !== undefined && !(Number.isInteger(timeoutMs) && (timeoutMs as number) > 0 && (timeoutMs as number) < 2 ** 31)) throw new PappaiError('pappai.invalid_input', 'timeoutMs is a positive integer', {path: '/timeoutMs'});
@@ -207,6 +208,8 @@ const call: Op = async (params, conn) => {
   if (!Array.isArray(streams) || !streams.every(c => c === 'stdin' || c === 'stdout' || c === 'terminal')) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and terminal');
   const size = wanted === undefined ? undefined : terminalSize(wanted);
   if (!!size !== streams.includes('terminal')) throw new PappaiError('pappai.invalid_input', 'A terminal needs terminal: {rows, cols} and the terminal stream');
+  if (answers !== undefined && typeof answers !== 'boolean') throw new PappaiError('pappai.invalid_input', 'transfers is true or false', {path: '/transfers'});
+  if (answers && (!size || conn.identity.account === undefined)) throw new PappaiError('pappai.invalid_input', 'Only the panel answers transfers, for a call with a terminal', {path: '/transfers'});
   // A lease for this call: it lives with the call. Files alone need only the right to call; rpc, exec and
   // delegate (the target may add holders) need the lend permit.
   let lent: string | null = null;
@@ -240,6 +243,10 @@ const call: Op = async (params, conn) => {
   // Before the wait for the streams: the caller may send a new size at once.
   const control = terminalControl();
   if (size) resizers(conn).set(requestId, control.resize);
+  // The panel answers transfers itself; a program in a terminal gives on the one it runs in.
+  const transfers = answers ? terminalTransfers(conn.ctx, conn.identity, frame => conn.notify('terminal.transfer', {request: requestId, ...frame}), abort.signal)
+    : conn.identity.terminal;
+  if (answers) answerers(conn).set(requestId, transfers!);
   if (lent) unregister.push(conn.ctx.leases.register(lent, 'call', () => abort.abort(new PappaiError('pappai.lease_revoked', 'The lease was revoked'))));
   try {
   const sockets = streams.length
@@ -250,7 +257,7 @@ const call: Op = async (params, conn) => {
   try {
     const lease = conn.identity.lease;
     const result = await conn.ctx.apps.call(node, method, data, {
-      ...(size ? {terminal: {stream: sockets.get('terminal')!, size: control.size ?? size, control}} : {}), from: lease ? lease.lessor : conn.identity.nodeId, version, lease: lease?.id ?? null, holder: lease?.holder ?? null, lent, tag: lease?.tag ?? null, restrictedBy, signal: abort.signal,
+      ...(size ? {terminal: {stream: sockets.get('terminal')!, size: control.size ?? size, control, transfers}} : {}), from: lease ? lease.lessor : conn.identity.nodeId, version, lease: lease?.id ?? null, holder: lease?.holder ?? null, lent, tag: lease?.tag ?? null, restrictedBy, signal: abort.signal,
       stdio: {stdin: sockets.get('stdin'), stdout: sockets.get('stdout')}});
     const out = sockets.get('stdout');
     if (out) await written(out);
@@ -262,6 +269,7 @@ const call: Op = async (params, conn) => {
     clearTimeout(timer);
     released();
     resizers(conn).delete(requestId);
+    answerers(conn).delete(requestId);
     for (const u of unregister) u();
     if (lent) conn.ctx.leases.revoke(lent, 'callEnded');
   }
@@ -283,6 +291,17 @@ const resize: Op = (params, conn) => {
   const fn = resizers(conn).get(id);
   if (!fn) throw new PappaiError('pappai.not_found', 'No terminal request with that ID');
   fn(terminalSize(size));
+  return {};
+};
+
+// The panel's answers to the transfers of its calls: terminal.transfer.answer({request, …a frame of transfers.ts}).
+const ANSWERERS = new WeakMap<object, Map<unknown, TerminalTransfers>>();
+const answerers = (conn: object) => { let m = ANSWERERS.get(conn); if (!m) ANSWERERS.set(conn, m = new Map()); return m; };
+const answerTransfer: Op = (params, conn) => {
+  const {request, ...frame} = object(params);
+  const terminal = answerers(conn).get(request);
+  if (!terminal) throw new PappaiError('pappai.not_found', 'No terminal request with that ID');
+  if (!terminal.frame(frame)) throw new PappaiError('pappai.invalid_input', 'The answer is transferFiles or transferCancel');
   return {};
 };
 
@@ -320,7 +339,7 @@ const run: Op = async (params, conn) => {
       const term = sockets.get('terminal')!;
       return await launch(conn.ctx, conn.identity, terminalArgv(argv as string[], control.size ?? size), {cwd: cwd as string | undefined, cwdFallback: true,
         env: {TERM: 'xterm-256color', ...(env as Record<string, string> | undefined)}, rpc: rpc === true, forward: forwards, signal: abort.signal,
-        stdio: {stdin: term, stdout: term}, trustedForward: [PTY_FORWARD], channel: control.channel});
+        stdio: {stdin: term, stdout: term}, trustedForward: [PTY_FORWARD], channel: control.channel, terminal: conn.identity.terminal});
     }
     const result = await launch(conn.ctx, conn.identity, argv as string[], {
       cwd: cwd as string | undefined, cwdFallback: true, env: env as Record<string, string> | undefined, rpc: rpc === true,
@@ -410,7 +429,7 @@ const subscriptions: Record<string, Op> = {
   'subscriptions.get': (_params, conn) => ({subscriptions: conn.ctx.bus.get(conn)}),
 };
 
-export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['cancel', cancel], ['publish', publish], ['run', run], ['resize', resize],
+export const builtinOps = new Map<string, Op>([['me', me], ['discover', discover], ['help', help], ['checkPermissions', checkPermissions], ['as', as], ['call', call], ['cancel', cancel], ['publish', publish], ['run', run], ['resize', resize], ['terminal.transfer.answer', answerTransfer], ...transferOps,
   ...FILE_OPS.map(op => [`files.${op}`, ((params, conn) => fileOperation(conn, op, object(params))) as Op] as [string, Op]),
   ...([["plan", planBatch], ["start", startBatch], ["attach", attachBatch], ["cancel", cancelBatch]] as const).map(([n, f]) => [`files.batch.${n}`, ((params, conn) => f(conn, object(params))) as Op] as [string, Op]), ...Object.entries(subscriptions), ...ACCOUNT_OPS, ...setupOps]);
 

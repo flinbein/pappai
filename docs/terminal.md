@@ -31,7 +31,14 @@ The panel talks to `/api/ws/terminal?as=ID`; the frames are described in [transp
 
 A computer file dropped on a program in **Files** opens a shell with `upload --id ID | ./program` typed. The ID is random and gives that file once, in that terminal; afterwards the same command asks for a file.
 
-The commands work only in shell terminals of the panel: not under `pappai run`, in APP handlers or in method terminals.
+The browser that opened the terminal answers every program in it, also one that got the terminal from another program: a method with a terminal opened in the panel, `pappai call APP METHOD --tty` and `pappai run --rpc --tty` in a shell of the panel, at any depth. So an agent that runs as an APP can hand you a file with `download report.pdf`. It sends only what its own sandbox sees, and gets only the files that you choose.
+
+- A program that acts as another node than the terminal, such as an APP or a lease, always waits for your click, and its request starts with the name of that node: `codex: download report.pdf`.
+- The end of a call or a run ends its transfers.
+- Without a browser there is nobody to ask, and the commands fail at once: in the container's root shell, in terminals of MCP clients, and in calls and runs without a terminal.
+- An agent with a sandbox of its own must let its commands connect to `/run/pappai/rpc.sock`. Codex cannot start its sandbox inside pappai's; with `danger-full-access` its commands reach it, and pappai's sandbox still holds.
+
+Planned: transfers in terminals of persistent handlers, with `--call ID`.
 
 ## From the CLI
 

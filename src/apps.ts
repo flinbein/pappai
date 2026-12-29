@@ -17,13 +17,14 @@ import { versionMismatch } from './system.ts';
 import { listSecrets, readSecret, setSecret } from './secrets.ts';
 import { resolveArgs, resolveString, type Scope } from './substitute.ts';
 import { PTY_FORWARD, terminalArgv, terminalControl, type TerminalSize } from './terminal.ts';
+import type { TerminalTransfers } from './transfers.ts';
 import type { Snapshot } from './tree.ts';
 
 // lease, holder: the lease the caller acts through; createdBy: who created it (the lessor itself, or an administrator
 // acting as sudo; spec 7.2, 7.3); restrictedBy: nodes whose rights bound the call too (restrictPermissions); tag: the holder's mark on its connection. lent: the lease given to this call.
 export type CallInfo = {id: string; method: string; from: string; lease: string | null; holder: string | null; tag: Tag | null; lent: string | null; createdBy: string | null; restrictedBy: Restriction[]; streams: Record<string, boolean>; terminal: TerminalSize | null};
 // A terminal for the call: its byte stream, its size, and the control that receives later sizes.
-export type CallTerminal = {stream: Duplex; size: TerminalSize; control: ReturnType<typeof terminalControl>};
+export type CallTerminal = {stream: Duplex; size: TerminalSize; control: ReturnType<typeof terminalControl>; transfers?: TerminalTransfers};
 // version: the method version the caller expects, checked against the manifest this call runs with.
 export type CallOptions = {from: string; restrictedBy?: Restriction[]; version?: string; lease?: string | null; holder?: string | null; tag?: Tag | null; lent?: string | null; signal?: AbortSignal; terminal?: CallTerminal; stdio?: {stdin?: Readable; stdout?: Writable}};
 
@@ -347,7 +348,7 @@ export class AppsRuntime {
       const r = await launch(this.ctx, {nodeId: app, owner: false}, terminal ? terminalArgv(p.argv, terminal.size) : p.argv, {
         cwd: p.cwd, env: terminal ? {TERM: 'xterm-256color', ...p.env} : p.env, rpc: true, callOps: ops, signal, inheritEnv: handler.inheritEnv, tmpDir: p.tmpDir,
         stdio: terminal ? {stdin: terminal.stream, stdout: terminal.stream} : {stdin, stdout: run.stdout || stdio?.stdout ? stdout : undefined},
-        ...(terminal ? {trustedForward: [PTY_FORWARD], channel: terminal.control.channel} : {}),
+        ...(terminal ? {trustedForward: [PTY_FORWARD], channel: terminal.control.channel, terminal: terminal.transfers} : {}),
       });
       // The process may end before a slow reader has taken all of its output.
       if (stdio?.stdout && !run.stdout && !terminal) await passed(stdout, stdio.stdout, signal);

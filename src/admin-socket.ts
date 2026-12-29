@@ -10,7 +10,8 @@ import { LineReader, PappaiError } from './protocol.ts';
 // A connection whose first line is {"mcp": {as?, tag?, tools?}} speaks MCP JSON-RPC lines with the socket's identity
 // (pappai mcp). When it cannot start so, the first request is answered with the reason and the connection ends.
 function serveMcp(socket: Socket, ctx: Context, identity: Connection['identity'], rest: Buffer, opts: {as?: unknown; tag?: unknown; tools?: unknown}) {
-  const session = new McpSession(ctx, identity);
+  // An MCP client's terminals are its own; nobody sees them in the panel.
+  const session = new McpSession(ctx, {...identity, terminal: undefined});
   session.conn.onClose(() => socket.destroy());
   let refused: {code: string; message: string} | undefined;
   const start = async () => {

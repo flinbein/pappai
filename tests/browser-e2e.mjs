@@ -1282,11 +1282,12 @@ async function methodTerminal() {
   const {page} = S.A;
   const tools = pcall(`${S.research}/+`, '$.new.app', {name: 'Tools', permissions: []}).id;
   pcall(tools, '$.app.configure', {baseVersion: 0, manifest: {
-    handlers: {tty: {run: {command: '/bin/sh', args: ['-c', 'printf "Your name: "; read n; echo "Hi, $n"']}},
+    handlers: {files: {run: {command: '/bin/sh', cwd: '/tmp'}}, tty: {run: {command: '/bin/sh', args: ['-c', 'printf "Your name: "; read n; echo "Hi, $n"']}},
       home: {run: {command: '/bin/sh', args: ['-c', 'pappai --as "$1" files read /workspace/e2e-terminal.txt; read n', 'sh', '{{call.lent}}']}}},
     features: {'tool.shell': {type: 'method', handler: 'tty', description: 'An interactive greeting.', streams: {terminal: 'required'}},
+      'tool.files': {type: 'method', handler: 'files', description: 'A shell of the APP.', streams: {terminal: 'required'}},
       'tool.home': {type: 'method', handler: 'home', lease: true, description: 'Read a file of the caller.', streams: {terminal: 'required'}}}}});
-  sh('printf "lent to a terminal" > /workspace/e2e-terminal.txt');
+  sh('mkdir -p /workspace/e2e-files && printf "lent to a terminal" > /workspace/e2e-terminal.txt');
   pcall(tools, '$.lifecycle.start');
   await go(page, `/nodes/${tools}/features/tool.shell`);
   const hide = page.getByRole('button', {name: 'Hide terminal'});
@@ -1300,6 +1301,48 @@ async function methodTerminal() {
   await page.locator('.terminal-column').getByRole('button', {name: 'Close terminal', exact: true}).click();
   await gone(page.locator('.terminal-column .xterm'));
   assert(await page.getByRole('button', {name: 'Run with your permissions'}).count() === 0, 'a method that takes no lease has one button');
+
+  // The browser answers the APP's upload and download: never by itself, even right after a key press.
+  const requests = page.locator('.terminal-column .terminal-transfer');
+  const focus = () => page.locator('.terminal-column .xterm').first().click();
+  const shows = (text, what) => until(async () => (await rows.innerText()).includes(text), what);
+  const exchange = async () => {
+    await focus();
+    await page.keyboard.type('clear; echo from-the-app > r.txt; download r.txt; echo "down-$?"\n');
+    await seen(requests.getByText('Tools: download r.txt'));
+    const download = page.waitForEvent('download');
+    await requests.getByRole('button', {name: 'Download'}).click();
+    assert(readFileSync(await (await download).path(), 'utf8') === 'from-the-app\n', 'the file of the APP arrived');
+    await shows('down-0', 'download succeeds');
+    await focus();
+    await page.keyboard.type('clear; upload in.txt; cat in.txt; echo "up-$?"\n');
+    await seen(requests.getByText('Tools: upload in.txt'));
+    const chooser = page.waitForEvent('filechooser');
+    await requests.getByRole('button', {name: 'Choose file'}).click();
+    await (await chooser).setFiles({name: 'x.txt', mimeType: 'text/plain', buffer: Buffer.from('for the app ')});
+    await shows('for the app up-0', 'the APP reads the chosen file');
+    await gone(requests);
+  };
+  const close = async () => {
+    await page.locator('.terminal-column').getByRole('button', {name: 'Close terminal', exact: true}).click({modifiers: ['Shift']});
+    await gone(page.locator('.terminal-column .xterm'));
+  };
+  await go(page, `/nodes/${tools}/features/tool.files`);
+  if (await hide.isVisible()) await hide.click();
+  await page.getByRole('button', {name: 'Run', exact: true}).first().click();
+  await shows('/tmp #', 'the shell of the APP');
+  await exchange();
+  await close();
+  // The same method from a shell of the panel.
+  await go(page, '/');
+  await openFiles(page, '/workspace');
+  await menuItem(await fileMenu(page, '/workspace/e2e-files'), 'Open shell here').click();
+  await shows('#', 'the prompt');
+  await focus();
+  await page.keyboard.type(`clear; pappai call ${tools} tool.files --tty\n`);
+  await shows('/tmp #', 'the shell of the APP inside the shell');
+  await exchange();
+  await close();
 
   // The second button lends everything for the run, after a question.
   await go(page, `/nodes/${tools}/features/tool.home`);
