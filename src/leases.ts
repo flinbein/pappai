@@ -254,6 +254,13 @@ export class LeasesRuntime {
     return !!adder && (d === true || (typeof d === 'number' ? adder.depth < d : d !== false && selects(snap, d as Selector, row.lessor, node)));
   }
 
+  // Whether what works through a lease may lend its files to the node for one call. A lease for one call says so with
+  // delegate. The depth of the holder does not count: the files come back with the call, the lease itself goes nowhere.
+  mayLendFiles(snap: Snapshot, id: string, node: string): boolean {
+    const {ephemeral, delegate: d, lessor} = this.get(id)!;
+    return !ephemeral || d === true || (typeof d === 'number' ? d > 0 : d !== false && selects(snap, d as Selector, lessor, node));
+  }
+
   // $.lease.holders.add.
   addHolder(conn: Connection, id: string, node: string) {
     const row = this.get(id)!;

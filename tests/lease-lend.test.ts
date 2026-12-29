@@ -113,7 +113,7 @@ test('suspending or closing the lease ends the calls and leases it made', {skip:
   }
 });
 
-test('no rpc or exec through a lease, and no lending through a lent lease', {skip: !linux}, async t => {
+test('no rpc or exec through a lease, and no lending through a lent lease without delegate', {skip: !linux}, async t => {
   const w = await world(); t.after(() => w.stopAll());
   const c = await w.lease();
   const f = `${w.base}/data/f`;
@@ -124,7 +124,21 @@ test('no rpc or exec through a lease, and no lending through a lent lease', {ski
   }
   // A lent lease that could call at all: one with rpc, given by the lessor itself.
   const own = await w.open(w.lessor).req('call', {node: w.reader, method: 'x.chain', input: {path: f, target: w.reader}, lease: {...w.key1(f), rpc: true}});
-  assert.match(String(own.result), /A lease for one call cannot lend/);
+  assert.match(String(own.result), /A lease for one call lends files only when it has `delegate`/);
+});
+
+test('a lease for one call with delegate lends files within it, for calls inside of that call', {skip: !linux}, async t => {
+  const w = await world(); t.after(() => w.stopAll());
+  const f = `${w.base}/data/f`, docs = `${w.base}/docs/f`;
+  const chain = (path: string, given: object) => w.open(w.lessor).req('call', {node: w.reader, method: 'x.chain', input: {path, target: w.reader}, lease: {rpc: true, delegate: 1, ...given}});
+  assert.equal(JSON.parse((await chain(f, w.key1(f))).result), 'DATA');
+  assert.equal(JSON.parse((await chain(f, {files: true})).result), 'DATA');
+  // Only what the lease of the outer call gives, though the lessor has more.
+  assert.match(String((await chain(f, w.key1(docs))).result), /No access to/);
+  // A selector names the targets.
+  assert.equal(JSON.parse((await chain(f, {files: true, delegate: w.reader})).result), 'DATA');
+  for (const delegate of [w.holder, 0, false]) assert.match(String((await chain(f, {files: true, delegate})).result), /only when it has `delegate`/, String(delegate));
+  assert.deepEqual(w.ctx.leases.ofLessor(w.lessor), [], 'nothing stays when the calls have ended');
 });
 
 test('a process of the lease lends paths of its own /tmp', {skip: !linux}, async t => {

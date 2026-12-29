@@ -215,7 +215,7 @@ const call: Op = async (params, conn) => {
   let lent: string | null = null;
   if (lend !== undefined) {
     const parent = conn.identity.lease && conn.ctx.leases.check(conn.identity.lease.id);
-    if (parent?.ephemeral) throw new PappaiError('pappai.permission_denied', 'A lease for one call cannot lend');
+    if (parent && !conn.ctx.leases.mayLendFiles(conn.ctx.tree.snapshot(), parent.id, node)) throw new PappaiError('pappai.permission_denied', 'A lease for one call lends files only when it has `delegate`, and only to nodes that `delegate` selects');
     const lessor = parent?.lessor ?? conn.identity.nodeId;
     const kind = conn.ctx.tree.get(lessor)?.type;
     if (kind !== 'app' && kind !== 'user') throw new PappaiError('pappai.invalid_input', 'Only an app or a user can lend for a call');
