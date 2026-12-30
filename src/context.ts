@@ -18,7 +18,8 @@ export type Apps = {
 };
 export type Context = {db: DatabaseSync; tree: Tree; bus: EventBus; streams: StreamHub; cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number; apps?: Apps; leases: LeasesRuntime; users: UsersRuntime; tmp: NodeTmp; downloads?: import('./transfers.ts').Downloads;
   mail?: (message: {to: string; subject: string; text: string}) => Promise<void>;
-  adminSocket?: string; httpWaitMs?: number; webCheckMs?: number; webPingMs?: number; httpBodyIdleMs?: number; batchDetachMs?: number};
+  adminSocket?: string; httpWaitMs?: number; webCheckMs?: number; webPingMs?: number; httpBodyIdleMs?: number; batchDetachMs?: number;
+  webTerminals?: Map<string, import('./web-terminals.ts').WebTerminal>; keepTerminals?: Partial<import('./web-terminals.ts').KeepLimits>};
 
 export function createContext(db: DatabaseSync, extra: {cgroups?: Cgroups | null; config?: Config; streamTimeoutMs?: number} = {}): Context {
   const tree = new Tree(db);

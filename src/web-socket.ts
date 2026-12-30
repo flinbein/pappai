@@ -2,7 +2,7 @@
 // message is {"stream": {...}} carries the raw bytes of a stream instead. The identity is checked on connecting and
 // again before every request; a failed check closes the socket.
 import type { IncomingMessage, Server } from 'node:http';
-import { Duplex, PassThrough, Writable } from 'node:stream';
+import type { Duplex } from 'node:stream';
 import { createWebSocketStream, WebSocketServer, type WebSocket } from 'ws';
 import { appHostId, proxyAppUpgrade } from './app-http.ts';
 import { resolveWebIdentity } from './auth.ts';
@@ -10,10 +10,8 @@ import { Connection, type Identity } from './connection.ts';
 import type { Context } from './context.ts';
 import { HttpError, originAllowed, webIdentity } from './http.ts';
 import { builtinOps } from './ops.ts';
-import { launch } from './process.ts';
 import { PappaiError } from './protocol.ts';
-import { PTY_FORWARD, terminalArgv, terminalControl, terminalSize } from './terminal.ts';
-import { terminalTransfers } from './transfers.ts';
+import { identityLost, WebTerminal } from './web-terminals.ts';
 
 type Upgrade = (ctx: Context, req: IncomingMessage, ws: WebSocket, identity: Identity) => void;
 
@@ -106,46 +104,29 @@ export function serveWeb(ctx: Context, req: IncomingMessage, ws: WebSocket, iden
   ws.on('error', () => conn?.close());
 }
 
-// The web terminal /api/ws/terminal?as=ID: the first text frame is {"start": {rows, cols, argv?, cwd?}}, without argv for
-// the identity's $SHELL (chosen by terminal-pty.py); binary frames are the terminal's bytes both ways; later text frames {"resize": {rows, cols, …}} and the
-// frames of file transfers (transfers.ts). The controller answers {"exit": …} or
-// {"error": …} as a text frame and closes. Closing the socket stops the process.
+// The web terminal /api/ws/terminal?as=ID: the first text frame is {"start": {rows, cols, argv?, cwd?, keep?}}, without argv
+// for the identity's $SHELL (chosen by terminal-pty.py), or {"attach": {id, received}} for a terminal started with
+// keep: id whose socket was lost. Binary frames are the terminal's bytes both ways; later text frames {"resize": {rows,
+// cols, …}}, {"end": true} and the frames of file transfers (transfers.ts). The controller answers {"exit": …} or
+// {"error": …} as a text frame and closes. Closing the socket stops the process, unless it was started with keep.
 export function serveTerminal(ctx: Context, req: IncomingMessage, ws: WebSocket, identity: Identity) {
-  const abort = new AbortController();
-  // A terminal ends when its identity is no longer valid: logout, an account in error, a lapsed elevation.
-  const timer = setInterval(() => {
-    if (stillValid(ctx, req, identity, false)) return;
-    abort.abort();
-    finish({error: {code: 'pappai.permission_denied', message: 'The session or identity is no longer valid'}});
-  }, ctx.webCheckMs ?? 5000);
-  ws.once('close', () => clearInterval(timer));
-  const input = new PassThrough();
-  const output = new Writable({write(chunk, _e, cb) { if (ws.readyState === ws.OPEN) ws.send(chunk, {binary: true}); cb(); }});
-  const term = Duplex.from({readable: input, writable: output});
-  const control = terminalControl();
-  const transfers = terminalTransfers(ctx, identity, frame => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(frame)); }, abort.signal);
-  let started = false;
-  const finish = (frame: object) => { if (ws.readyState === ws.OPEN) { ws.send(JSON.stringify(frame)); ws.close(); } };
+  let term: WebTerminal | undefined;
+  const valid = () => stillValid(ctx, req, identity, false);
+  const fail = (error: object) => { if (ws.readyState === ws.OPEN) { ws.send(JSON.stringify({error})); ws.close(); } };
+  // A terminal checks its identity itself, also without a socket.
+  const timer = setInterval(() => { if (!term && !valid()) fail(identityLost); }, ctx.webCheckMs ?? 5000);
+  ws.once('close', () => { clearInterval(timer); term?.lost(ws); });
+  ws.on('error', () => {});   // 'close' follows
   ws.on('message', (data, binary) => {
-    if (binary) { if (started) input.write(data as Buffer); return; }
+    if (binary) { term?.input(ws, data as Buffer); return; }
     let m: any;
     try { m = JSON.parse(String(data)); } catch { return; }
     try {
-      if (transfers.frame(m)) return;
-      if (m.resize && started) control.resize(terminalSize(m.resize));
-      if (!m.start || started) return;
-      const size = terminalSize(m.start);
-      const argv = Array.isArray(m.start.argv) && m.start.argv.length ? m.start.argv : [];
-      const cwd = m.start.cwd ?? '';
-      if (typeof cwd !== 'string' || cwd.includes('\0') || (cwd && !cwd.startsWith('/'))) throw new PappaiError('pappai.invalid_input', 'cwd is an absolute path');
-      started = true;
-      launch(ctx, identity, terminalArgv(argv, size, cwd), {env: {TERM: 'xterm-256color'}, rpc: true, terminal: transfers, signal: abort.signal,
-        stdio: {stdin: term, stdout: term}, trustedForward: [PTY_FORWARD], channel: control.channel})
-        .then(r => finish({exit: r}), e => finish({error: e instanceof PappaiError ? e.toJSON() : {code: 'pappai.failed', message: 'Cannot start the terminal'}}));
+      if (term) term.frame(ws, m);
+      else if (m?.start) term = new WebTerminal(ctx, identity, ws, m.start, valid);
+      else if (m?.attach) term = WebTerminal.attach(ctx, identity, ws, m.attach, valid);
     } catch (e) {
-      finish({error: e instanceof PappaiError ? e.toJSON() : {code: 'pappai.failed', message: 'Invalid terminal request'}});
+      fail(e instanceof PappaiError ? e.toJSON() : {code: 'pappai.failed', message: 'Invalid terminal request'});
     }
   });
-  ws.on('close', () => { abort.abort(); input.end(); });
-  ws.on('error', () => abort.abort());
 }

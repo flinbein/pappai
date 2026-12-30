@@ -27,6 +27,20 @@ Decisions: `pruneAuth` drops expired rows on every write and global caps (`MAX_P
 
 The controller pings web sockets (`webPingMs`, 30 s) because Cloudflare closes one that is silent for 100 s, and a lost protocol socket cancels its calls: a method terminal would end while its user reads, since its bytes travel on another socket. A missing pong closes nothing: a stream socket paused by backpressure reads no pongs either.
 
+## Terminals without a socket
+
+`src/web-terminals.ts` separates a terminal from its socket. Measured on Android 17 with Chrome 159: 6 s after the browser went to the background the system destroyed its TCP sockets (`BATTERY_SAVER|APP_BACKGROUND`), and Chrome was frozen a minute later, so no ping or worker on the page can keep a connection. Decisions:
+
+- The panel chooses the ID in the start frame, so it can attach even when the socket is lost before any answer. The ID gives no access by itself: the session, node and owner state must be the same.
+- The browser has the screen (a headless xterm in the shared worker), so the controller keeps only a log of raw output and no terminal emulator. The log is also written while a socket is open: bytes sent into a dead socket are lost without a sign, and the controller learned of the loss 55 s late through Cloudflare. Text frames are in the same log, so a waiting transfer and the exit of the program arrive once and in order.
+- Only `{"end": true}` means that the person closed the terminal. Close codes do not tell: proxies replace them.
+- `valid()` is asked on a timer with and without a socket and does not count as activity, so signing out, a stopped USER or a lapsed elevation ends a terminal within `webCheckMs`. A stopped USER also ends its processes in `launch`.
+- The limit of terminals without a socket is per account, because one person may have several USERs. It applies after a minute: a short interruption cuts all sockets at once and must not end the sixth terminal. The last input decides, not the last connection, since a panel that comes back attaches to all of them together.
+- The panel answers `exit` with `{"end": true}`, and the controller then forgets the terminal at once: the browser has its screen. Without that answer within 10 s the socket counts as lost and the terminal stays like any other without a socket, because its last output and exit code may not have arrived.
+- Method terminals travel on `call` of the protocol socket, whose loss cancels its calls. They would need calls that outlive a connection.
+
+## MCP and OAuth
+
 `src/mcp.ts` implements MCP once over an in-process `Connection`. `pappai mcp` sends `{"mcp": {as?}}` as the first line on its socket and relays stdio. `/api/mcp` keeps a session per `Mcp-Session-Id` and answers JSON only (no SSE). Sessions are capped per lease, not per access token, because a refresh replaces the token while the client keeps its sessions; the cap evicts the least recently used session rather than refusing, so a client that restarts without `DELETE` is not locked out. A stream keeps one `StringDecoder` per channel: stdout and stderr share the output buffer, and a shared decoder would break a character split across stdout chunks with stderr in between. `src/oauth.ts` stores clients, pending requests, codes and tokens as SHA-256 hashes, with tokens bound to the lease node so that deleting the lease removes them. Tokens of one grant share `grant_id`; a rotated refresh token stays as `used` until it expires so that its reuse can be detected (RFC 9700 4.14.2). `/oauth/authorize` never redirects with an error: with dynamic registration the redirect URI proves nothing, so an error redirect would be an open redirect. Expired rows and stale clients are purged on registration and at the token endpoint, not by a timer.
 
 ## HTTP limits
