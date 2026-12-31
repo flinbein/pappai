@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { appWorld, method, sh } from './apps-helpers.ts';
+import { AppsRuntime } from '../src/apps.ts';
+import { createContext } from '../src/context.ts';
+import { builtinOps } from '../src/ops.ts';
 
 const linux = process.env.PAPPAI_TEST_BWRAP === '1';
 
@@ -112,6 +115,18 @@ test('update changes the contract until restart', {skip: !linux}, async (t) => {
   assert.ok(w.owner.out.slice(seen).some(m => m.method === '$.event' && m.params.name === '$.app.contract.changed'));
   await w.owner.call(id, '$.lifecycle.start');
   assert.ok(!('x.extra' in (await w.owner.req('help', {node: id, features: true})).result));
+});
+
+test('a new controller drops the features added by update, as it lost their handlers', async (t) => {
+  const w = appWorld();
+  const id = await w.app({handlers: {main: sh('true')}, features: {'x.go': method('main')}});
+  const configured = w.ctx.tree.app(id).contract;
+  w.ctx.tree.setContract(id, {...configured, 'x.extra': {type: 'method', description: 'Added at run time.'}});
+  const ctx2 = createContext(w.ctx.db, {config: w.ctx.config});
+  ctx2.apps = new AppsRuntime(ctx2, builtinOps);
+  t.after(() => { ctx2.leases.close(); w.stopAll(); });
+  assert.deepEqual(ctx2.tree.app(id).contract, configured);
+  assert.equal(ctx2.apps.status(id).status, 'running');
 });
 
 test('an answer that is too long fails its own call only', {skip: !linux}, async (t) => {

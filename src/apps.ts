@@ -112,6 +112,8 @@ export class AppsRuntime {
       for (const key of [...this.#sleeping.keys()]) if (key.startsWith(node + '\u0000')) this.#post(node, key.slice(node.length + 1), event);
     });
     for (const r of ctx.db.prepare("SELECT id FROM nodes WHERE type = 'app' AND status IN ('running', 'stopping')").all() as {id: string}[]) {
+      // The layer made with update went with the earlier controller: help must not show what a call cannot find.
+      this.#resetContract(r.id);
       if (this.status(r.id).status === 'stopping') ctx.tree.setStatus(r.id, 'stopped');
       else this.#autorun(r.id);
     }
