@@ -11,7 +11,7 @@ An error is `{code, message?, data?}`: `code` is snake_case, `message` English t
 | Code | Meaning |
 |---|---|
 | `invalid_request`, `invalid_input` | A malformed message or input; `data.path` names the offending field where known |
-| `not_found`, `permission_denied` | Unknown or not allowed; a caller without rights cannot tell the two apart for nodes it cannot see |
+| `not_found`, `permission_denied` | Unknown or not allowed; a caller without rights cannot tell the two apart for nodes it cannot see. A call of a method that is not in the [help](workspace.md#browse-a-nodes-contract) which the caller may read says so in its message, with a near name if there is one |
 | `conflict` | A stale `baseVersion` |
 | `version_mismatch` | `call` or `publish` named a `version` other than the feature's; `data.version` is the current one |
 | `app_stopped`, `queue_full`, `timeout`, `cancelled`, `failed`, `invalid_result`, `terminal_required` | Calls to APPs; `failed` carries `data.reason` for launch failures (`key_missing`, `unsafe_path`, `exclude_missing`, `env`, `substitution`, `secret_missing`, `memory`, …) |

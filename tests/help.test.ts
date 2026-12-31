@@ -129,6 +129,24 @@ test('call and publish check an optional version', async () => {
   assert.deepEqual((await self.req('publish', {event: 'deploy.done', version: '1'})).result, {});
 });
 
+test('a wrong method name says so, and names a near one, to a caller that may read the help', async () => {
+  const {ctx, owner, open, ana, bot, dev} = world();
+  await owner.call(bot, '$.app.configure', {manifest: DEPLOY});
+  const denied = async (method: string, node = bot) => (await open(ana).req('call', {node, method})).error;
+  assert.deepEqual(await denied('run'), {code: 'pappai.permission_denied', message: `Not allowed to call run on ${bot}. It has no such method; did you mean deploy.run?`});
+  assert.equal((await denied('logs.tail')).message, `Not allowed to call logs.tail on ${bot}. It has no such method; did you mean deploy.logs.tail?`);
+  assert.equal((await denied('fly')).message, `Not allowed to call fly on ${bot}. It has no such method`);
+  assert.equal((await denied('done')).message, `Not allowed to call done on ${bot}. It has no such method`, 'an event is not called');
+  assert.equal((await denied('deploy.run')).message, `Not allowed to call deploy.run on ${bot}`);
+  assert.equal((await denied('$.node.fly')).code, 'pappai.not_found');
+  // Without the right to its help a caller learns nothing about the node.
+  const hidden = ctx.tree.create(dev, 'app', {name: 'hidden', permissions: null}).id;
+  await owner.call(hidden, '$.app.configure', {manifest: DEPLOY});
+  assert.equal((await denied('run', hidden)).message, `Not allowed to call run on ${hidden}`);
+  assert.equal((await denied('run', 'nope')).message, 'Not allowed to call run on nope');
+  assert.equal((await owner.req('call', {node: bot, method: 'run'})).error.message, `Unknown method run on ${bot}; did you mean deploy.run?`);
+});
+
 test('every system method and every emitted system event is in the interface table', () => {
   for (const [name, m] of Object.entries(SYSTEM_METHODS)) {
     const iface = Object.keys(INTERFACES).filter(i => name.startsWith(i + '.')).sort((a, b) => b.length - a.length)[0];

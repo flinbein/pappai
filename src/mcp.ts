@@ -91,7 +91,8 @@ export const TOOLS = [
   {name: 'pappai_discover', description: 'Nodes visible to this session, under node (default ~).', inputSchema: obj({node: str, description: {type: 'boolean'}}), annotations: {readOnlyHint: true}},
   {name: 'pappai_help', description: 'The catalog of a node: documents, methods and events, system ($.…) and application, keyed by name with type, version and description. ' +
     'Without features it is a compact index of top-level entries; "provides" counts what is below. Drill down with features: a name, "x.*" (one level), "x.**" (all levels), a list of them or true (everything). ' +
-    'schema: true adds input/result/data schemas and hints: what a part of a value looks like, checked by the method itself and not by pappai. doc: true the markdown docs, description: false drops descriptions.',
+    'schema: true adds input/result/data schemas and hints: what a part of a value looks like, checked by the method itself and not by pappai. doc: true the markdown docs, description: false drops descriptions. ' +
+    'Choose by names and descriptions first, and ask for schema and doc only of the methods that you are about to call: for all of them at once the answer can be very large.',
     inputSchema: obj({node: str, features: {anyOf: [{type: 'boolean'}, str, {type: 'array', items: str}]}, schema: {type: 'boolean'}, doc: {type: 'boolean'}, description: {type: 'boolean'}}, ['node']), annotations: {readOnlyHint: true}},
   {name: 'pappai_call', description: 'Calls a method of a node and returns its result. version, when given, must match the version that help shows. ' +
     'A method whose help shows lease accepts files for the time of the call: list absolute paths in read or write; lease gives the lease object {files?, rpc?, exec?, delegate?} itself. timeoutMs shortens the time limit of the method; ' +

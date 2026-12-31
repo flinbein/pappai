@@ -48,6 +48,7 @@ pappai checks every input, result and event by `schema`, a JSON Schema of draft-
 - A key is `input` or `result` of a method, `data` of an event, or a part of them such as `input.arguments`.
 - `format` is any name, such as `json-schema`, `typescript` or `text`; `content` is a string or any JSON. A JSON Schema there may use any draft, and its references count from the hint itself.
 - Where a hint and the schema disagree, the schema decides.
+- The panel builds its form from a `json-schema` hint for a part of the input that the schema leaves open (only `type: object`). What breaks only the hint is a warning there and does not stop the call.
 
 ## Handlers
 

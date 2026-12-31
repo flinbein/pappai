@@ -21,7 +21,7 @@ A result is one JSON line on stdout with exit status 0. An error is the error ob
 |---|---|
 | `me` | Show the identity |
 | `discover [--description]` | List visible nodes |
-| `help NODE [FEATURE...] [--schema] [--doc] [--no-description]` | Show a node's [catalog](workspace.md#browse-a-nodes-contract): the compact index, or the named features (`x.*`, `x.**`) |
+| `help NODE [FEATURE...] [--schema] [--doc] [--no-description]` | Show a node's [catalog](workspace.md#browse-a-nodes-contract): the compact index, or the named features (`x.*`, `x.**`). Ask for `--schema` and `--doc` only of the methods you chose |
 | `checkPermissions JSON` | [Check an action](permissions.md#checking-permissions) |
 | `call NODE METHOD [JSON]` | Call a method; input defaults to `{}` |
 | `subscribe [NODE [PATTERN]]` | Print matching events as JSON lines until interrupted |

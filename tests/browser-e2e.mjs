@@ -826,6 +826,45 @@ async function featuresScenario() {
   await seen(page.locator('#method-result', {hasText: '"started": "web"'}));
 }
 
+// A method that may write to stdout, with a JSON Schema hint for its arguments, as an MCP_APP publishes a tool.
+async function callModesScenario() {
+  const {page} = S.A;
+  const app = pcall(`${S.research}/+`, '$.new.app', {name: 'Hinted', permissions: []}).id;
+  const object = (properties, required = []) => ({type: 'object', properties, required, additionalProperties: false});
+  pcall(app, '$.app.configure', {baseVersion: 0, manifest: {
+    handlers: {main: {run: {command: '/bin/sh', args: ['-c', 'echo "raw $1"; pappai return "{\\"got\\":\\"$1\\"}"', 'sh', '{{input.arguments.id}}']}}},
+    features: {'tools.get': {type: 'method', handler: 'main', description: 'Read one.', streams: {stdout: 'optional'},
+      schema: {input: object({arguments: {type: 'object'}, out: {type: 'string', pattern: '^/'}, raw: {type: 'boolean'},
+        answer: object({id: {type: 'string'}, action: {enum: ['accept', 'decline']}}, ['id', 'action'])})},
+      hints: {'input.arguments': {format: 'json-schema', content: {$schema: 'http://json-schema.org/draft-07/schema#', ...object({id: {$ref: '#/definitions/id'}, note: {type: 'string'}}, ['id']),
+        definitions: {id: {type: 'string', pattern: '^APT-', description: 'The ID of an appointment'}}}}}}}}});
+  pcall(app, '$.lifecycle.start');
+  await go(page, `/nodes/${app}/features/tools.get`);
+  const form = page.locator('#method-call'), modes = page.getByRole('group', {name: 'Run as'});
+  await seen(modes.getByRole('button', {name: 'Call', pressed: true}));
+  assert(await modes.getByRole('button').count() === 2, 'a call and stdio are offered');
+  const id = form.getByLabel('id', {exact: true});
+  await id.fill('5');
+  for (const absent of ['answer', 'out', 'note']) assert(await form.getByLabel(absent, {exact: true}).count() === 0 && await form.locator(`[data-field-path="/${absent}"]`).count() === 0, `${absent} waits for "Add field"`);
+  // What breaks only the hint is a warning: the method decides.
+  await seen(form.locator('.schema-warning'));
+  if (process.env.PAPPAI_E2E_SHOTS) await page.screenshot({path: path.join(process.env.PAPPAI_E2E_SHOTS, 'call.png'), fullPage: true});
+  await form.getByRole('button', {name: 'Call method'}).click();
+  await seen(page.locator('#method-result', {hasText: '"got": "5"'}));
+  // The arguments stay in the other form.
+  await id.fill('APT-7');
+  await gone(form.locator('.schema-warning'));
+  await modes.getByRole('button', {name: 'Stdio'}).click();
+  const launch = page.locator('.terminal-cli-form');
+  await until(async () => await launch.getByLabel('id', {exact: true}).inputValue() === 'APT-7', 'the arguments stay');
+  if (process.env.PAPPAI_E2E_SHOTS) await page.screenshot({path: path.join(process.env.PAPPAI_E2E_SHOTS, 'stdio.png'), fullPage: true});
+  await launch.getByRole('button', {name: 'Run', exact: true}).click();
+  await until(async () => (await page.locator('.terminal-column .xterm-rows').first().innerText()).includes('raw APT-7'), 'stdout appears on the screen');
+  await page.locator('.terminal-column').getByRole('button', {name: 'Close terminal', exact: true}).click({modifiers: ['Shift']});
+  await modes.getByRole('button', {name: 'Call', exact: true}).click();
+  await until(async () => await id.inputValue() === 'APT-7', 'the arguments stay on the way back');
+}
+
 async function leaseScenario() {
   const {page} = S.A;
   const B = S.B;
@@ -1525,7 +1564,7 @@ try {
     ['create', treeAndCreate, ['sign-in']], ['no-right', noRightPopup, ['create']],
     ['access', accessScenario, ['create']], ['files-settings', filesSettings, ['create']], ['environment', environmentScenario, ['create']],
     ['limits', limitsScenario, ['create']], ['members', membersScenario, ['create']],
-    ['app', appScenario, ['create']], ['features', featuresScenario, ['create']], ['lease', leaseScenario, ['create']],
+    ['app', appScenario, ['create']], ['features', featuresScenario, ['create']], ['call-modes', callModesScenario, ['create']], ['lease', leaseScenario, ['create']],
     ['user-stop', userStop, ['two-tabs']], ['files', filesScenario, ['sign-in']], ['holds-source', holdsSource, ['sign-in']], ['clone', cloneScenario, ['create', 'files', 'two-tabs']],
     ['terminal', terminalScenario, ['sign-in']], ['transfers', transfersScenario, ['sign-in']], ['method-terminal', methodTerminal, ['create']],
     ['accounts', accountsScenario, ['create']], ['connect', connectScenario, ['sign-in']], ['email-change', emailChange, ['sign-in']], ['console', consoleScenario, ['sign-in']],

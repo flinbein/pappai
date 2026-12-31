@@ -13,7 +13,7 @@ import uuid
 USAGE = """Usage: pappai [--socket PATH] [--as NODE [--tag NAME=VALUE]...] COMMAND
   pappai me
   pappai discover [--description]
-  pappai help NODE [FEATURE...] [--schema] [--doc] [--no-description]
+  pappai help NODE [FEATURE...] [--schema] [--doc] [--no-description]   (--schema and --doc: best for the few methods you are about to call)
   pappai checkPermissions JSON|@FILE
   pappai call NODE METHOD [JSON|@FILE] [--read PATH]... [--write PATH]... [--lease JSON|@FILE] [--timeout MS] [--restrict NODE]... [--stdin|--no-stdin] [--stdout|--no-stdout] [--tty|--no-tty] [--result FILE]
   pappai subscribe [NODE [PATTERN]]

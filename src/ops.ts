@@ -1,5 +1,5 @@
 // Built-in operations of a pappai connection.
-import type { Op } from './connection.ts';
+import type { Connection, Op } from './connection.ts';
 import type { Socket } from 'node:net';
 import { getNode } from './db.ts';
 import { validateSubscriptions } from './events.ts';
@@ -81,6 +81,8 @@ const discover: Op = (params, conn) => {
 const HELP_PARAMS = new Set(['node', 'features', 'schema', 'doc', 'description']);
 const validFeatures = (f: unknown) => f === true || (typeof f === 'string' && validPattern(f)) ||
   (Array.isArray(f) && f.every(t => t === true || (typeof t === 'string' && validPattern(t.startsWith('!') ? t.slice(1) : t))));
+const mayHelp = (conn: Connection, node: string): boolean =>
+  isOwnerAction(conn) || authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'help', node}, {isReadOnly}) === 'allowed';
 const help: Op = (params, conn) => {
   const p = object(params);
   for (const k of Object.keys(p)) if (!HELP_PARAMS.has(k)) throw new PappaiError('pappai.invalid_input', `Unknown help parameter: ${k}`, {path: `/${k}`});
@@ -91,7 +93,7 @@ const help: Op = (params, conn) => {
   const virtual = node.endsWith('/+');
   const base = conn.ctx.tree.get(virtual ? node.slice(0, -2) : node);
   if (!base) return {};
-  if (!isOwnerAction(conn) && authorize(conn.ctx.tree.snapshot(), conn.identity.nodeId, {type: 'help', node}, {isReadOnly}) !== 'allowed') return {};
+  if (!mayHelp(conn, node)) return {};
   const entries = systemCatalog(base.type, virtual);
   if (!virtual && base.type === 'app') for (const [name, f] of Object.entries(conn.ctx.tree.app(base.id).contract)) entries.set(name, f as CatalogEntry);
   // provides: descendants of a listed entry by type; an entry with a listed ancestor is nested.
@@ -179,6 +181,15 @@ const as: Op = (params, conn) => {
   return me({}, conn);
 };
 
+// A name that the contract lacks: the caller learns no more than help would tell it.
+function wrongName(conn: Connection, node: string, method: string): {near: string} | undefined {
+  if (conn.ctx.tree.get(node)?.type !== 'app' || !mayHelp(conn, node)) return;
+  const {contract} = conn.ctx.tree.app(node);
+  if (Object.hasOwn(contract, method)) return;
+  const near = Object.keys(contract).filter(name => (contract[name] as CatalogEntry).type === 'method' && name.endsWith('.' + method));
+  return {near: near.length && near.length <= 3 ? `; did you mean ${near.join(' or ')}?` : ''};
+}
+
 const CALL_PARAMS = new Set(['node', 'method', 'input', 'version', 'streamKey', 'streams', 'terminal', 'lease', 'timeoutMs', 'restrictPermissions', 'transfers']);
 const MAX_RESTRICTIONS = 16;
 const call: Op = async (params, conn) => {
@@ -199,11 +210,18 @@ const call: Op = async (params, conn) => {
   }
   const data = input ?? {};
   // Permissions first, so that a caller without them learns nothing about the node (whether it exists, its type).
-  requireCall(conn, {type: 'call', node, method, data}, restrictedBy);
+  try { requireCall(conn, {type: 'call', node, method, data}, restrictedBy); }
+  catch (e) {
+    const wrong = e instanceof PappaiError && e.code === 'pappai.permission_denied' ? wrongName(conn, node, method) : undefined;
+    if (wrong) (e as PappaiError).message += `. It has no such method${wrong.near}`;
+    throw e;
+  }
   const target = conn.ctx.tree.get(node);
-  if (!target || target.type !== 'app' || !conn.ctx.apps) throw new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}`);
+  const unknown = () => new PappaiError('pappai.not_found', `Unknown method ${method} on ${node}${wrongName(conn, node, method)?.near ?? ''}`);
+  if (!target || target.type !== 'app' || !conn.ctx.apps) throw unknown();
   // An early answer before waiting for streams; apps.call checks again against the manifest the call runs with.
   const feature = conn.ctx.tree.snapshot().nodes.get(node)?.contract[method];
+  if (!feature) throw unknown();
   if (version !== undefined && feature?.type === 'method' && (feature.version ?? '1') !== version) throw versionMismatch(method, version, String(feature.version ?? '1'));
   if (lend !== undefined && feature?.type === 'method' && feature.lease === undefined) throw leaseNotAccepted();
   if (!Array.isArray(streams) || !streams.every(c => c === 'stdin' || c === 'stdout' || c === 'terminal')) throw new PappaiError('pappai.invalid_input', 'streams lists stdin, stdout and terminal');
