@@ -90,3 +90,23 @@ test('names of variables in run.env are checked with the manifest', () => {
   for (const name of ['PAPPAI_TOKEN', 'A-B', '1A', '']) assert.equal(pathOf(run({[name]: 'x'})), `/handlers/h/run/env/${name}`);
   assert.throws(() => validateManifest(run({PAPPAI_TOKEN: 'x'})), /PAPPAI_ is reserved/);
 });
+
+test('hints describe a value and are never compiled', () => {
+  const at = '/features/echo.say/hints';
+  const pathWith = (hints: unknown, name = 'echo.say') => { const m: any = structuredClone(MANIFEST); m.features[name].hints = hints; return pathOf(m); };
+  const foreign = {$schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object', 'x-own': 1, properties: {at: {type: 'string', format: 'uri'}, pair: {prefixItems: [{}]}, p: {$ref: '#/$defs/none'}}};
+  const m: any = structuredClone(MANIFEST);
+  m.features['echo.say'].hints = {'input.arguments': {format: 'json-schema', content: foreign}, input: {format: 'typescript', content: '{text: string}'}, result: {format: 'text', content: null}};
+  m.features['echo.said'].hints = {data: {format: 'text', content: 'What was said.'}};
+  assert.deepEqual(validateManifest(m), m);
+  assert.equal(pathOf({...MANIFEST, features: {...MANIFEST.features, 'echo.say': {...MANIFEST.features['echo.say'], schema: {input: foreign}}}}), '/features/echo.say/schema');
+  assert.equal(pathWith([]), at);
+  assert.equal(pathWith({output: {format: 'text', content: ''}}), `${at}/output`);
+  assert.equal(pathWith({'input.': {format: 'text', content: ''}}), `${at}/input.`);
+  assert.equal(pathWith({data: {format: 'text', content: ''}}), `${at}/data`);
+  assert.equal(pathWith({input: {format: 'text', content: ''}}, 'echo.said'), '/features/echo.said/hints/input');
+  assert.equal(pathWith({input: {content: ''}}), `${at}/input/format`);
+  assert.equal(pathWith({input: {format: 'text'}}), `${at}/input/content`);
+  assert.equal(pathWith({input: {format: 'text', content: '', extra: 1}}), `${at}/input/extra`);
+  assert.equal(pathOf({...MANIFEST, features: {d: {type: 'document', description: 'D.', hints: {}}}}), '/features/d/hints');
+});

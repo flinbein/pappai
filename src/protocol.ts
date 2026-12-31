@@ -66,7 +66,11 @@ export class LineReader {
   #size = 0;
   #onLine: (line: string) => void;
   #maxLine: number;
-  constructor(onLine: (line: string) => void, maxLine = 16 * 1024 * 1024) {
+  #onLong?: (head: string) => boolean;
+  #skipping = false;
+  // onLong gets the start of a line that is too long and tells whether to skip the rest of it and go on.
+  constructor(onLine: (line: string) => void, maxLine = 16 * 1024 * 1024, onLong?: (head: string) => boolean) {
+    this.#onLong = onLong;
     this.#onLine = onLine;
     this.#maxLine = maxLine;
   }
@@ -74,20 +78,23 @@ export class LineReader {
     let start = 0;
     for (let i = chunk.indexOf(10); i !== -1; i = chunk.indexOf(10, start)) {
       this.#append(chunk.subarray(start, i));
+      start = i + 1;
+      if (this.#skipping) { this.#skipping = false; continue; }
       const line = Buffer.concat(this.#chunks).toString('utf8');
       this.#chunks = [];
       this.#size = 0;
-      start = i + 1;
       this.#onLine(line);
     }
     this.#append(chunk.subarray(start));
   }
   #append(part: Buffer) {
-    if (!part.length) return;
+    if (!part.length || this.#skipping) return;
     this.#size += part.length;
     if (this.#size > this.#maxLine) {
+      const head = this.#onLong && Buffer.concat([...this.#chunks, part]).subarray(0, 1024).toString('utf8');
       this.#chunks = [];
       this.#size = 0;
+      if (head !== undefined && this.#onLong!(head)) { this.#skipping = true; return; }
       throw invalid('Line too long');
     }
     this.#chunks.push(part);

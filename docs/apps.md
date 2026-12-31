@@ -26,13 +26,28 @@ Each feature has a `type` and a one-line `description`, and may have a `version`
 
 | Type | Fields |
 | --- | --- |
-| `method` | `handler`, `readOnly`, `timeoutMs`, `streams`, `lease`, `schema: {input?, result?}` |
-| `event` | `schema: {data?}` |
+| `method` | `handler`, `readOnly`, `timeoutMs`, `streams`, `lease`, `schema: {input?, result?}`, `hints` |
+| `event` | `schema: {data?}`, `hints` |
 | `document` | Only `description`, `doc` and `version`: a section of the APP's help |
 
 Names are dotted, and any feature may have children: a document `deploy` can introduce `deploy.run` and `deploy.finished`, and `help` shows only `deploy` until asked for `deploy.*`. A caller may pass `version` to `call`, and an APP to `publish`; a different version fails with `pappai.version_mismatch`. A call checks it against the manifest it actually runs with, so a configuration that changes the version while the call waits for its streams fails the call instead of running the newer method. Change the version when a method's input, result or meaning changes incompatibly. See [browsing a contract](workspace.md#browse-a-nodes-contract).
 
 A method that takes files or rights for the time of a call declares `lease`: `true`, or a string that tells callers what to pass and why. `help` shows it, and the panel offers file access, and a button that lends all the permissions of the caller, only for such methods. A [lease for one call](leases.md#a-lease-for-one-call) passed to a method without it, or to a system method, fails with `pappai.invalid_input`. The declaration does not make the lease required: the handler finds `call.lent` empty and decides.
+
+### Schemas and hints
+
+pappai checks every input, result and event by `schema`, a JSON Schema of draft-07. A manifest with a schema that pappai cannot check is refused: also one with a `format` or a keyword that it does not know.
+
+`hints` describe what pappai does not check, for the people and agents who read [`help`](workspace.md#browse-a-nodes-contract). The method checks such values itself:
+
+```json
+"schema": {"input": {"type": "object", "required": ["arguments"], "properties": {"arguments": {"type": "object"}}}},
+"hints": {"input.arguments": {"format": "typescript", "content": "{ query: string; limit?: number }"}}
+```
+
+- A key is `input` or `result` of a method, `data` of an event, or a part of them such as `input.arguments`.
+- `format` is any name, such as `json-schema`, `typescript` or `text`; `content` is a string or any JSON. A JSON Schema there may use any draft, and its references count from the hint itself.
+- Where a hint and the schema disagree, the schema decides.
 
 ## Handlers
 
@@ -59,7 +74,7 @@ A per-call process returns its result with `pappai return JSON` (the value as gi
 
 Stopping the APP, cancelling a call or a call timing out stops a per-call process with SIGINT, then SIGKILL after 10 seconds; a stopped APP's persistent processes get their channel closed and the same signals.
 
-A persistent process reads `{id, method, params: {input, call}}` lines on descriptor 3 and answers `{id, result}` or `{id, error}`. It also receives `{"method": "$.event", "params": {name, from, data, subscriptionIds}}` and `{"method": "$.cancel", "params": {id}}`. When it exits or closes descriptor 3, its pending calls fail and a later call starts it again; a handler that exits with an error five times in a minute moves the APP to `error`. On the same channel the process can send operations: `publish`, `call`, `update`, `fail` and others.
+A persistent process reads `{id, method, params: {input, call}}` lines on descriptor 3 and answers `{id, result}` or `{id, error}`. It also receives `{"method": "$.event", "params": {name, from, data, subscriptionIds}}` and `{"method": "$.cancel", "params": {id}}`. When it exits or closes descriptor 3, its pending calls fail and a later call starts it again; a handler that exits with an error five times in a minute moves the APP to `error`. An answer is one line of at most 16 MiB with `id` as its first field and then `result` or `error`: a longer one fails only its call, with `pappai.invalid_result`. Send large data to [stdout](#calls-streams-and-events) or to a file. On the same channel the process can send operations: `publish`, `call`, `update`, `fail` and others.
 
 Every handler process can use `/run/pappai/rpc.sock` as the APP. From there it may run `pappai update JSON` (change handlers and features until the APP restarts), `pappai fail REASON` (move the APP to `error`) and `pappai secret set KEY [VALUE|-] [--delete]` or `pappai secret list`. `$.secrets.set` answers `restartRequired: true` when a running persistent process substituted that secret at its start.
 

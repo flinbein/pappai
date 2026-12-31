@@ -12,7 +12,11 @@ export type Handler = {run: Run; persistent?: boolean; autorun?: boolean; subscr
 // A document is a section of help (description and markdown doc); any feature may be a group of dotted children.
 export type Feature = {type: 'method' | 'event' | 'document'; handler?: string; description: string; doc?: string; version?: string; readOnly?: boolean; timeoutMs?: number | null;
   lease?: true | string;   // the method accepts a lease for one call; a string says what to pass
-  streams?: Streams; schema?: {input?: object; result?: object; data?: object}};
+  streams?: Streams; schema?: {input?: object; result?: object; data?: object};
+  hints?: Record<string, Hint>};
+// What a value, or the part of it that the key names (input.arguments), looks like, for people and agents. pappai shows
+// it and checks nothing by it, so it may be in any language: only `schema` is a promise that pappai keeps.
+export type Hint = {format: string; content: unknown};
 export type Manifest = {handlers: Record<string, Handler>; features: Record<string, Feature>};
 
 const invalid = (message: string, path: string) => new PappaiError('pappai.invalid_input', message, {path});
@@ -68,6 +72,18 @@ function checkSchema(schema: unknown, at: string) {
   }
 }
 
+function checkHints(hints: unknown, roots: string[], at: string) {
+  if (!isObject(hints)) throw invalid('hints must be an object', at);
+  for (const [key, hint] of Object.entries(hints)) {
+    const [root, ...rest] = key.split('.');
+    if (!roots.includes(root) || rest.includes('')) throw invalid(`A hint describes ${roots.join(' or ')}, or a part such as ${roots[0]}.name`, `${at}/${key}`);
+    if (!isObject(hint)) throw invalid('A hint is {format, content}', `${at}/${key}`);
+    fields(hint, ['format', 'content'], `${at}/${key}`);
+    if (typeof hint.format !== 'string' || !hint.format) throw invalid('format names the language of the hint, such as json-schema, typescript or text', `${at}/${key}/format`);
+    if (hint.content === undefined) throw invalid('A hint needs content', `${at}/${key}/content`);
+  }
+}
+
 export function validateManifest(value: unknown): Manifest {
   if (!isObject(value)) throw invalid('A manifest is an object', '');
   fields(value, ['handlers', 'features'], '');
@@ -104,7 +120,7 @@ export function validateManifest(value: unknown): Manifest {
     const at = `/features/${name}`;
     if (!NAME.test(name)) throw invalid('Feature names use dotted parts of letters, digits, - and _; they cannot start with $', at);
     if (!isObject(f)) throw invalid('A feature must be an object', at);
-    fields(f, ['type', 'handler', 'description', 'doc', 'version', 'readOnly', 'timeoutMs', 'streams', 'schema', 'lease'], at);
+    fields(f, ['type', 'handler', 'description', 'doc', 'version', 'readOnly', 'timeoutMs', 'streams', 'schema', 'hints', 'lease'], at);
     if (f.type !== 'method' && f.type !== 'event' && f.type !== 'document') throw invalid('type is method, event or document', `${at}/type`);
     if (typeof f.description !== 'string') throw invalid('A feature needs a description', `${at}/description`);
     if ('doc' in f && typeof f.doc !== 'string') throw invalid('doc is a markdown string', `${at}/doc`);
@@ -113,12 +129,13 @@ export function validateManifest(value: unknown): Manifest {
       if (f.lease !== true && (typeof f.lease !== 'string' || !f.lease)) throw invalid('lease is true or a description', `${at}/lease`);
     }
     if (f.type === 'document') {
-      for (const k of ['handler', 'streams', 'readOnly', 'timeoutMs', 'schema']) if (k in f) throw invalid(`${k} does not apply to documents`, `${at}/${k}`);
+      for (const k of ['handler', 'streams', 'readOnly', 'timeoutMs', 'schema', 'hints']) if (k in f) throw invalid(`${k} does not apply to documents`, `${at}/${k}`);
     }
     if ('version' in f && typeof f.version !== 'string') throw invalid('version is a string', `${at}/version`);
     if ('readOnly' in f && typeof f.readOnly !== 'boolean') throw invalid('readOnly is a boolean', `${at}/readOnly`);
     if ('schema' in f) checkSchema(f.schema, `${at}/schema`);
     if (f.type === 'document') continue;
+    if ('hints' in f) checkHints(f.hints, f.type === 'method' ? ['input', 'result'] : ['data'], `${at}/hints`);
     if (f.type === 'event') {
       for (const k of ['handler', 'streams', 'readOnly', 'timeoutMs']) if (k in f) throw invalid(`${k} applies to methods`, `${at}/${k}`);
       continue;

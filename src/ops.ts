@@ -118,6 +118,7 @@ const help: Op = (params, conn) => {
       ...(e.type === 'method' && e.lease !== undefined ? {lease: e.lease} : {}),
       ...(provides.has(name) ? {provides: provides.get(name)} : {}),
       ...(schema && e.type !== 'document' && e.schema ? {schema: e.schema} : {}),
+      ...(schema && e.type !== 'document' && e.hints ? {hints: e.hints} : {}),
       ...(doc && e.doc !== undefined ? {doc: e.doc} : {}),
     };
   }

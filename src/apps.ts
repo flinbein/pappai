@@ -581,6 +581,15 @@ export class AppsRuntime {
       if (!pending) return;
       proc.pending.delete(m.id);
       if (m.error) pending.reject(methodError(m.error)); else pending.resolve(Object.hasOwn(m, 'result') ? m.result : {});
+    }, undefined, head => {
+      // An answer that is too long is the fault of one call: the others go on, if its ID can be read. The call may be
+      // cancelled by now. An operation is no answer: the process would wait for its reply for ever.
+      const id = /^\s*\{\s*"id"\s*:\s*"([^"\\]*)"\s*,\s*"(?:result|error)"/.exec(head)?.[1];
+      if (id === undefined) return false;
+      const pending = proc.pending.get(id);
+      proc.pending.delete(id);
+      pending?.reject(new PappaiError('pappai.invalid_result', 'The answer of the handler is longer than 16 MiB; send large data to stdout or to a file'));
+      return true;
     });
     socket.on('data', d => { try { reader.push(d); } catch { socket.destroy(); } });
     socket.on('error', () => {});

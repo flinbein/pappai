@@ -113,3 +113,47 @@ test('update changes the contract until restart', {skip: !linux}, async (t) => {
   await w.owner.call(id, '$.lifecycle.start');
   assert.ok(!('x.extra' in (await w.owner.req('help', {node: id, features: true})).result));
 });
+
+test('an answer that is too long fails its own call only', {skip: !linux}, async (t) => {
+  const w = appWorld();
+  t.after(() => w.stopAll());
+  // Two calls wait; the long answer comes in many pieces, between their short ones.
+  const code = String.raw`
+import json, socket
+s = socket.socket(fileno=3)
+f = s.makefile('rwb', buffering=0)
+def out(b):
+    while b: b = b[f.write(b):]
+waiting = []
+n = 0
+for line in f:
+    m = json.loads(line)
+    n += 1
+    if m.get('method') == 'x.count':
+        out((json.dumps({'id': m['id'], 'result': n}) + '\n').encode())
+        continue
+    if m.get('method') not in ('x.long', 'x.short', 'x.lost'): continue
+    waiting.append(m)
+    if len(waiting) < 2: continue
+    for m in waiting:
+        if m['method'] == 'x.long': out(('{"id": "%s", "result": "' % m['id']).encode() + b'a' * (17 * 2**20) + b'"}\n')
+        if m['method'] == 'x.lost': out(b'{"result": "' + b'a' * (17 * 2**20) + ('", "id": "%s"}\n' % m['id']).encode())
+    for m in waiting:
+        if m['method'] == 'x.short': out((json.dumps({'id': m['id'], 'result': 'fine'}) + '\n').encode())
+    waiting = []
+`;
+  const id = await w.app({handlers: {srv: {run: {command: '/usr/bin/python3', args: ['-c', code]}, persistent: true}},
+    features: {'x.long': method('srv'), 'x.short': method('srv'), 'x.lost': method('srv'), 'x.count': method('srv')}});
+  const [long, short] = await Promise.all([w.owner.call(id, 'x.long'), w.owner.call(id, 'x.short')]);
+  assert.equal(long.error?.code, 'pappai.invalid_result');
+  assert.match(long.error.message, /16 MiB/);
+  assert.equal(short.result, 'fine');
+  assert.equal((await w.owner.call(id, 'x.count')).result, 3, 'the same process goes on');
+  // The caller has gone before the answer came.
+  const gone = w.owner.req('call', {node: id, method: 'x.long', input: {}, timeoutMs: 300});
+  assert.equal((await gone).error?.code, 'pappai.timeout');
+  assert.equal((await w.owner.call(id, 'x.short')).result, 'fine');
+  // Without the ID at its start nobody knows whose answer it is: the process is taken for a broken one.
+  const [lost, other] = await Promise.all([w.owner.call(id, 'x.lost'), w.owner.call(id, 'x.short')]);
+  assert.deepEqual([lost.error?.code, other.error?.code], ['pappai.failed', 'pappai.failed']);
+});

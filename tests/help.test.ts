@@ -155,3 +155,13 @@ test('help shows that a method accepts a lease', async () => {
   assert.equal(r.other.lease, 'Pass the file to export.');
   assert.ok(!('lease' in r['deploy.run']));
 });
+
+test('hints are shown with the schemas, also without one', async () => {
+  const {help, owner, bot} = world();
+  const hints = {'input.arguments': {format: 'json-schema', content: {type: 'object', properties: {at: {type: 'string', format: 'date-time'}}}}};
+  const manifest = {handlers: {main: {run: {command: '/bin/true'}}}, features: {a: {type: 'method', handler: 'main', description: 'A.', hints}}};
+  assert.deepEqual((await owner.call(bot, '$.app.configure', {manifest})).result, {version: 1});
+  assert.ok(!('hints' in (await help({node: bot, features: 'a'})).result.a));
+  const {a} = (await help({node: bot, features: 'a', schema: true})).result;
+  assert.deepEqual([a.hints, 'schema' in a], [hints, false]);
+});

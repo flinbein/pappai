@@ -33,6 +33,15 @@ test('line reader splits and limits', () => {
   assert.throws(() => r.push(Buffer.from('123456789')), (e: any) => e.code === 'pappai.invalid_request');
 });
 
+test('line reader skips a line that is too long when it may', () => {
+  const lines: string[] = [], heads: string[] = [];
+  const r = new LineReader(l => lines.push(l), 8, head => { heads.push(head); return head.startsWith('s'); });
+  for (const part of ['ab\ns12345', '6789', '0000000000', '00\ncd\nsssssssss\ne', 'f\n']) r.push(Buffer.from(part));
+  assert.deepEqual(lines, ['ab', 'cd', 'ef']);
+  assert.deepEqual(heads, ['s123456789', 'sssssssss']);
+  assert.throws(() => r.push(Buffer.from('123456789')), (e: any) => e.code === 'pappai.invalid_request');
+});
+
 test('line reader keeps multibyte characters split across chunks', () => {
   const lines: string[] = [];
   const r = new LineReader(l => lines.push(l));
